@@ -589,24 +589,20 @@ export default function PatientsPage() {
         userRole === "admin" ||
         userRole === "fogpótlástanász" ||
         userRole === "beutalo_orvos" ? (
-          <>
-            {/* Kapacitás-jelzés: érdemes-e most új beteget felvenni (desktopon, hely miatt) */}
-            <span className="hidden lg:inline-flex">
-              <IntakeRecommendationBadge />
-            </span>
-            <button
-              onClick={handleNewPatient}
-              className="btn-primary flex items-center gap-1.5 text-sm px-3 py-1.5"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Új beteg
-            </button>
-          </>
+          <button
+            onClick={handleNewPatient}
+            className="btn-primary flex items-center gap-1.5 text-sm px-3 py-1.5"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Új beteg
+          </button>
         ) : undefined
       }
     >
       <div className="space-y-2 md:space-y-3">
-        {/* Patient Management Section - shown for all roles */}
+        {userRole !== "technikus" && (
+          <IntakeRecommendationBadge scope={scope} refreshKey={refreshKey} />
+        )}
         <>
           {/* Kombinálható betegkör-, betegút- és operatív szűrők. */}
           <div className="space-y-3">

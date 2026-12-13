@@ -5,11 +5,18 @@ import { useRouter } from 'next/navigation';
 import { getCurrentUser, type AuthUser } from '@/lib/auth';
 import { TreatmentPlanGantt } from '@/components/TreatmentPlanGantt';
 import { CapacityForecastChart } from '@/components/charts/CapacityForecastChart';
+import { IntakeWaitingList } from '@/components/widgets/IntakeRecommendationBadge';
 import { ObstacleWaitingList } from '@/components/ObstacleWaitingList';
 import { AppShell } from '@/components/layout/AppShell';
-import { BarChart3, ClipboardList, TrendingUp } from 'lucide-react';
+import { BarChart3, ClipboardList, PauseCircle, TrendingUp } from 'lucide-react';
 
-type Tab = 'waiting' | 'timeline' | 'capacity';
+const tabs = [
+  { id: 'waiting', label: 'Várólista', icon: ClipboardList },
+  { id: 'obstacles', label: 'Akadályok', icon: PauseCircle },
+  { id: 'timeline', label: 'Idővonal', icon: BarChart3 },
+  { id: 'capacity', label: 'Kapacitás', icon: TrendingUp },
+] as const;
+type Tab = (typeof tabs)[number]['id'];
 
 export default function TreatmentPlansPage() {
   const router = useRouter();
@@ -50,48 +57,24 @@ export default function TreatmentPlansPage() {
 
   return (
     <AppShell title="Kezelési tervek" backTo="/" maxWidth="xl">
-      <div className="space-y-6">
-      <p className="text-sm text-gray-500 dark:text-gray-400">Várólista, betegút és kapacitás-előrejelzés</p>
-
-      {/* Tabs */}
-      <div className="border-b border-gray-200 dark:border-gray-800">
-        <nav className="flex gap-1" aria-label="Treatment plan tabs">
-          <button
-            onClick={() => setActiveTab('waiting')}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-medium whitespace-nowrap border-b-2 transition-colors ${activeTab === 'waiting' ? 'text-medical-primary border-medical-primary' : 'text-gray-700 dark:text-gray-300 hover:text-medical-primary border-transparent hover:border-medical-primary'}`}
-          >
-            <ClipboardList className="w-4 h-4" />
-            Várólista
-          </button>
-          <button
-            onClick={() => setActiveTab('timeline')}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-medium whitespace-nowrap border-b-2 transition-colors ${
-              activeTab === 'timeline'
-                ? 'text-medical-primary border-medical-primary'
-                : 'text-gray-700 dark:text-gray-300 hover:text-medical-primary border-transparent hover:border-medical-primary'
-            }`}
-          >
-            <BarChart3 className="w-4 h-4" />
-            Idővonal
-          </button>
-          <button
-            onClick={() => setActiveTab('capacity')}
-            className={`flex items-center gap-2 px-4 py-3 text-sm font-medium whitespace-nowrap border-b-2 transition-colors ${
-              activeTab === 'capacity'
-                ? 'text-medical-primary border-medical-primary'
-                : 'text-gray-700 dark:text-gray-300 hover:text-medical-primary border-transparent hover:border-medical-primary'
-            }`}
-          >
-            <TrendingUp className="w-4 h-4" />
-            Kapacitás
-          </button>
+      <div className="space-y-4">
+        <nav className="grid grid-cols-4 border-b border-gray-200 dark:border-gray-800 sm:flex" aria-label="Kezelési tervek nézetei">
+          {tabs.map(({ id, label, icon: Icon }) => (
+            <button key={id} type="button" aria-pressed={activeTab === id} onClick={() => setActiveTab(id)}
+              className={`flex min-h-11 flex-col items-center justify-center gap-1 border-b-2 py-2 text-xs font-medium sm:flex-row sm:gap-2 sm:px-4 sm:py-3 sm:text-sm ${
+                activeTab === id
+                  ? 'border-medical-primary text-medical-primary dark:border-teal-300 dark:text-teal-300'
+                  : 'border-transparent text-gray-700 hover:border-gray-300 dark:text-gray-300'
+              }`}>
+              <Icon className="h-4 w-4" aria-hidden />
+              {label}
+            </button>
+          ))}
         </nav>
-      </div>
-
-      {/* Tab Content */}
-      {activeTab === 'waiting' && <ObstacleWaitingList />}
-      {activeTab === 'timeline' && <TreatmentPlanGantt />}
-      {activeTab === 'capacity' && <CapacityForecastChart />}
+        {activeTab === 'waiting' && <IntakeWaitingList />}
+        {activeTab === 'obstacles' && <ObstacleWaitingList />}
+        {activeTab === 'timeline' && <TreatmentPlanGantt />}
+        {activeTab === 'capacity' && <CapacityForecastChart />}
       </div>
     </AppShell>
   );

@@ -57,46 +57,40 @@ export interface ForecastAggregateResponse {
   };
 }
 
-/**
- * Intake-javaslat nézőpontja:
- * - `PERSONAL`: a bejelentkezett kezelő orvos saját kapacitása alapján.
- *   Címke a felületen pl. „Fogadhatsz új beteget?".
- * - `TEAM`: a teljes fogpótlástanász csapat aggregált (MAX) terhelése alapján.
- *   Beutaló orvosok és saját adat nélküli adminok kapják. Címke pl.
- *   „Beutalhatsz új beteget?".
- */
+/** Both dates are Budapest calendar dates, not appointment timestamps. */
+export interface IntakeEstimate {
+  minDays: number;
+  maxDays: number;
+  earliest: string;
+  latest: string;
+}
+
+export interface IntakeQueueRow {
+  rank: number;
+  patientId: string;
+  patientName: string;
+  waitingSince: string | null;
+  providerName: string | null;
+  estimate: IntakeEstimate | null;
+}
+
 export type IntakeViewMode = 'PERSONAL' | 'TEAM';
 
 export interface IntakeRecommendationResponse {
-  recommendation: 'GO' | 'CAUTION' | 'STOP';
-  reasons: string[];
-  explain: {
-    viewMode: IntakeViewMode;
-    busynessScore: number;
-    /**
-     * A félkész betegek MÉG LE NEM FOGLALT hátralévő munkája a havi kapacitás
-     * %-ában (a legterheltebb releváns orvosra). A naptári `busynessScore` mellett
-     * ez a "rejtett" terhelés, ami megakadályozza, hogy túl sok félkész beteg
-     * mellé újat vegyünk fel. 0 = nincs hátralék / nincs forecast adat.
-     */
-    backlogPct: number;
-    /** A figyelembe vett hátralévő (P80) vizitek száma a releváns scope-ban. */
-    remainingVisitsP80: number;
-    nearCriticalIfNewStarts: boolean;
-    wipCount: number;
-    wipCompletionP80Max: string | null;
-    wipP80DaysFromNow: number | null;
-    /**
-     * Becsült legkorábbi dátum (ISO), amikor új beteg fogadása/beutalása újra
-     * javasolt (CAUTION → GO, ill. STOP → CAUTION/GO). Hibrid heurisztika:
-     * MAX(legterheltebb releváns orvos jelenleg foglalt perceinek 50%-os
-     * kifutási dátuma, releváns WIP completion P80 − 28 nap). GO esetén `null`.
-     */
-    nextIntakeDate: string | null;
-  };
-  meta: {
-    serverNow: string;
-    fetchedAt: string;
-    policyVersion: number;
-  };
+  /** The scope of the hypothetical new patient. The queue is shared. */
+  viewMode: IntakeViewMode;
+  canUsePersonal: boolean;
+  today: string;
+  doctorCount: number;
+  parallelPerDoctor: number;
+  minWeeks: number;
+  maxWeeks: number;
+  activeCount: number;
+  overdueCount: number;
+  bookedCount: number;
+  blockedCount: number;
+  waitingCount: number;
+  estimate: IntakeEstimate | null;
+  /** Present only on an explicit, authorized detail request. */
+  rows?: IntakeQueueRow[];
 }
