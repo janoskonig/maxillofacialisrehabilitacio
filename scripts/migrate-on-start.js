@@ -15,6 +15,11 @@
 const { spawnSync } = require('child_process');
 const path = require('path');
 
+if (process.env.MAXREHAB_CUTOVER_ID) {
+  const migration = spawnSync(process.execPath, [path.join(__dirname, 'render-cutover.cjs')], {stdio: 'inherit'});
+  if (migration.status !== 0) process.exit(1);
+}
+
 if (process.env.AUTO_MIGRATE_ON_START !== 'true') {
   process.exit(0);
 }
