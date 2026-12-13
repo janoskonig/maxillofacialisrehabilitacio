@@ -1,9 +1,11 @@
 import { Client } from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { markOpenStaffTasksViewed } from '@/lib/user-tasks';
+import { getStaffInboxSummary } from '@/lib/staff-inbox-summary';
 import { getStaffNotifications } from '@/lib/staff-notifications';
 import { resolveTestDatabaseUrl } from './helpers/env';
 
+vi.mock('@/lib/doctor-communication', () => ({ getUnreadDoctorMessageCount: async () => 0 }));
 let client: Client;
 vi.mock('@/lib/db', () => ({ getDbPool: () => client }));
 
@@ -20,7 +22,9 @@ beforeEach(async () => {
     CREATE TEMP TABLE users (id uuid, email text, doktor_neve text);
     CREATE TEMP TABLE patients (id uuid, nev text, kezeleoorvos_user_id uuid, kezeleoorvos text);
     CREATE TEMP TABLE patient_episodes (patient_id uuid, assigned_provider_id uuid);
-    CREATE TEMP TABLE appointments (patient_id uuid, dentist_email text);
+    CREATE TEMP TABLE appointments (patient_id uuid, dentist_email text, id uuid, time_slot_id uuid, appointment_status text);
+    CREATE TEMP TABLE available_time_slots (id uuid, start_time timestamptz);
+    CREATE TEMP TABLE staff_appointment_notifications (LIKE public.staff_appointment_notifications INCLUDING DEFAULTS);
     CREATE TEMP TABLE messages (
       patient_id uuid, recipient_doctor_id uuid, sender_type text, read_at timestamptz,
       created_at timestamptz DEFAULT now(), sender_id uuid
@@ -139,6 +143,53 @@ describe('staff notification visibility', () => {
     const { items, more } = await getStaffNotifications(viewer);
     expect(items).toHaveLength(45);
     expect(items.filter(item => item.kind === 'patient' && item.count === 2)).toHaveLength(15);
-    expect(more).toEqual({ task: false, patient: true, doctor: true });
+    expect(more).toEqual({ task: false, patient: true, doctor: true, appointment: false });
+  });
+});
+
+describe('appointment feed and bell', () => {
+  it('handles a due reminder, hides future reminders from the badge and respects the recipient', async () => {
+    await client.query(`
+      INSERT INTO patients(id, nev) VALUES ('${id(10)}','Minta Anna');
+      INSERT INTO available_time_slots VALUES ('${id(20)}', now() + interval '1 day');
+      INSERT INTO appointments(patient_id, id, time_slot_id) VALUES ('${id(10)}','${id(30)}','${id(20)}');
+      INSERT INTO staff_appointment_notifications
+        (id, user_id, appointment_id, patient_id, event_type, start_time, previous_start_time,
+         created_at, seen_at, remind_at) VALUES
+        ('${id(41)}','${id(1)}','${id(30)}','${id(10)}','changed',now()+interval '1 day',
+         now()+interval '2 days',now()-interval '2 days',now()-interval '1 day',now()-interval '1 minute'),
+        ('${id(42)}','${id(1)}','${id(30)}','${id(10)}','booked',now()+interval '1 day',
+         NULL,now()-interval '1 hour',now(),now()+interval '15 minutes'),
+        ('${id(43)}','${id(1)}','${id(30)}','${id(10)}','cancelled',now()+interval '1 day',
+         NULL,now()-interval '2 hours',NULL,NULL),
+        ('${id(44)}','${id(2)}','${id(30)}','${id(10)}','booked',now()+interval '1 day',
+         NULL,now(),NULL,NULL);
+    `);
+    expect(await getStaffInboxSummary(viewer)).toMatchObject({ appointmentUnread: 2, nextReminderInMs: 900000 });
+    expect((await getStaffNotifications(viewer)).items).toMatchObject([
+      { id: id(41), kind: 'appointment', eventType: 'changed', appointmentId: id(30), title: 'Minta Anna', unread: true },
+      { id: id(43), eventType: 'cancelled', appointmentId: null, unread: true },
+      { id: id(42), unread: false },
+    ]);
+    expect((await getStaffNotifications(viewer, {remindersOnly:true})).items).toMatchObject([{id: id(42)}]);
+    expect((await getStaffNotifications({...admin, userId: id(2)})).items).toMatchObject([{id: id(44)}]);
+    await client.query('UPDATE appointments SET patient_id = $1', [id(11)]);
+    expect((await getStaffNotifications(viewer)).items[0]).toMatchObject({ appointmentId: null, title: 'Minta Anna' });
+    await client.query('UPDATE staff_appointment_notifications SET seen_at = now(), remind_at = NULL WHERE user_id = $1',[id(1)]);
+    expect(await getStaffInboxSummary(viewer)).toMatchObject({appointmentUnread: 0, nextReminderInMs: null});
+    expect(await getStaffInboxSummary({...viewer, userId:id(2)})).toMatchObject({appointmentUnread: 1});
+  });
+
+  it('keeps older appointments reachable even when created at exactly the same instant', async () => {
+    await client.query(`
+      INSERT INTO staff_appointment_notifications(user_id, appointment_id, event_type, start_time, created_at)
+      SELECT '${id(1)}', gen_random_uuid(), 'cancelled', now(), now() FROM generate_series(1,21);
+    `);
+    const first = await getStaffNotifications(viewer);
+    const second = await getStaffNotifications(viewer,{appointmentPage:1});
+    expect(first.more.appointment).toBe(true);
+    expect(second.more.appointment).toBe(false);
+    expect(new Set([...first.items,...second.items].map(i=>i.id)).size).toBe(21);
+    expect((await getStaffInboxSummary(viewer)).appointmentUnread).toBe(21);
   });
 });

@@ -21,6 +21,15 @@ if (process.env.MAXREHAB_CUTOVER_ID) {
 }
 
 if (process.env.AUTO_MIGRATE_ON_START !== 'true') {
+  // On the managed live database apply only this release's additive migration.
+  // This remains idempotent via node_migrations, independent of the retired
+  // cutover flag. Other installations keep the manual npm run migrate workflow.
+  if (process.env.RENDER === 'true' && process.env.DATABASE_URL?.split('?')[0].endsWith('/maxrehab_live')) {
+    const notifications = spawnSync(process.execPath, [
+      path.join(__dirname, 'run-all-migrations.js'), '118_staff_appointment_notifications.sql',
+    ], { stdio: 'inherit' });
+    if (notifications.status !== 0) process.exit(1);
+  }
   process.exit(0);
 }
 

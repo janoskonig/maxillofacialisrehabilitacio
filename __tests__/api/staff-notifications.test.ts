@@ -41,13 +41,13 @@ describe('GET /api/notifications', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toBe('private, no-store');
     expect(query).toHaveBeenCalledTimes(1);
-    expect(query).toHaveBeenCalledWith(expect.stringContaining('m.recipient_doctor_id'), [viewer.userId, 16]);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('m.recipient_doctor_id'), [viewer.userId, 16, 0, false]);
     await expect(res.json()).resolves.toEqual({
       items: [{
         id: task.id, kind: 'task', title: 'Visszahívás', count: 1, unread: false,
         createdAt: date.toISOString(), dueAt: date.toISOString(), taskType: 'manual',
       }],
-      more: { task: false, patient: false, doctor: false },
+      more: { task: false, patient: false, doctor: false, appointment: false },
     });
   });
 
@@ -71,7 +71,7 @@ describe('GET /api/notifications', () => {
   it('returns an empty result without suggesting more notifications', async () => {
     query.mockResolvedValueOnce({ rows: [] });
     await expect((await GET(request())).json()).resolves.toEqual({
-      items: [], more: { task: false, patient: false, doctor: false },
+      items: [], more: { task: false, patient: false, doctor: false, appointment: false },
     });
   });
 });

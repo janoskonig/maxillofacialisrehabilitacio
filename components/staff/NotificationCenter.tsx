@@ -4,9 +4,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Bell, CheckCheck, ChevronRight, ClipboardList, MessageCircle, RefreshCw, UsersRound, X } from 'lucide-react';
 import type { StaffNotification, StaffNotifications } from '@/lib/staff-notifications';
+import { AppointmentNotificationEntry } from './AppointmentNotificationEntry';
 import { canNavigateAway } from '@/hooks/useUnsavedNavigation';
 
-const filters = ['Mind', 'Új', 'Üzenetek', 'Feladatok'] as const;
+const filters = ['Mind', 'Új', 'Időpontok', 'Üzenetek', 'Feladatok'] as const;
 type Filter = typeof filters[number];
 const zone = 'Europe/Budapest';
 const calendarDay = new Intl.DateTimeFormat('sv-SE', { timeZone: zone });
@@ -64,9 +65,17 @@ export default function NotificationCenter({ onClose, unread }: { onClose: () =>
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const [filter, setFilter] = useState<Filter>('Mind');
+  const [page, setPage] = useState(0);
+  const [reminders, setReminders] = useState(false);
   const [data, setData] = useState<StaffNotifications>();
   const [error, setError] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = window.setTimeout(() => setNotice(''), 4500);
+    return () => window.clearTimeout(timeout);
+  }, [notice]);
 
   useEffect(() => {
     const panel = dialog.current!;
@@ -94,9 +103,12 @@ export default function NotificationCenter({ onClose, unread }: { onClose: () =>
   useEffect(() => {
     const ctrl = new AbortController();
     setError(false);
+    const params = new URLSearchParams();
+    if (page) params.set('appointmentPage', String(page));
+    if (reminders) params.set('reminders', '1');
     async function load() {
       try {
-        const res = await fetch('/api/notifications', { credentials: 'include', cache: 'no-store', signal: ctrl.signal });
+        const res = await fetch('/api/notifications' + (params.size ? '?' + params : ''), { credentials: 'include', cache: 'no-store', signal: ctrl.signal });
         if (!res.ok) throw new Error();
         const result = await res.json();
         if (!Array.isArray(result.items) || !result.more) throw new Error();
@@ -110,7 +122,20 @@ export default function NotificationCenter({ onClose, unread }: { onClose: () =>
     }
     void load();
     return () => ctrl.abort();
-  }, [refresh, unread]);
+  }, [refresh, unread, page, reminders]);
+
+  function selectView(next: Filter, targetPage = 0, scheduled = false) {
+    if (page !== targetPage || scheduled !== reminders) setData(undefined);
+    setNotice('');
+    setFilter(next);
+    setPage(targetPage);
+    setReminders(scheduled);
+  }
+
+  function onChanged(message: string) {
+    setNotice(message);
+    window.dispatchEvent(new Event('staff-inbox-changed'));
+  }
 
   function closePanel() {
     // Close before unmounting so the browser can restore focus to the bell.
@@ -126,12 +151,16 @@ export default function NotificationCenter({ onClose, unread }: { onClose: () =>
   const items = data?.items.filter(item => {
     if (filter === 'Új') return item.unread;
     if (filter === 'Feladatok') return item.kind === 'task';
-    if (filter === 'Üzenetek') return item.kind !== 'task';
+    if (filter === 'Időpontok') return item.kind === 'appointment';
+    if (filter === 'Üzenetek') return item.kind === 'doctor' || item.kind === 'patient';
     return true;
   });
   const more = data?.more;
-  const truncated = more && ((filter !== 'Üzenetek' && more.task) || (filter !== 'Feladatok' && (more.patient || more.doctor)));
-  const empty = { Mind: 'Nincs új üzenet vagy nyitott feladat.', 'Új': 'Nincs új értesítés.', 'Üzenetek': 'Nincs olvasatlan üzenet.', Feladatok: 'Nincs nyitott feladat.' };
+  const appointments = filter === 'Időpontok';
+  const truncated = !appointments && more && ((filter !== 'Üzenetek' && more.task) || (filter !== 'Feladatok' && (more.patient || more.doctor)));
+  const showMore = more?.appointment && (appointments || filter === 'Mind' ||
+    (filter === 'Új' && items?.filter(i => i.kind === 'appointment').length === 15));
+  const empty = { Mind: 'Nincs értesítés.', 'Időpontok': reminders ? 'Nincs beállított emlékeztető.' : 'Nincs időpontértesítés.', 'Új': 'Nincs új értesítés.', 'Üzenetek': 'Nincs olvasatlan üzenet.', Feladatok: 'Nincs nyitott feladat.' };
 
   return (
     <dialog ref={dialog} aria-labelledby="staff-notification-title" onCancel={e => { e.preventDefault(); closePanel(); }}
@@ -145,14 +174,22 @@ export default function NotificationCenter({ onClose, unread }: { onClose: () =>
             <button type="button" aria-label="Értesítések bezárása" onClick={closePanel}
               className="ml-auto -mr-2 mobile-touch-target grid place-items-center rounded-full hover:bg-slate-100 dark:hover:bg-gray-800"><X size={21}/></button>
           </div>
-          <div role="group" aria-label="Értesítések szűrése" className="flex gap-0.5 rounded-xl bg-slate-100 dark:bg-gray-800 p-1">
-            {filters.map(label => <button key={label} type="button" aria-pressed={filter === label} onClick={() => setFilter(label)}
-              className={`flex-auto mobile-touch-target px-1 text-[13px] font-semibold rounded-lg ${filter === label ? 'bg-white shadow-sm text-teal-800 dark:bg-gray-700 dark:text-teal-200' : 'text-slate-600 dark:text-gray-300'}`}>
+          <div role="group" aria-label="Értesítések szűrése" className="flex flex-wrap gap-0.5 rounded-xl bg-slate-100 dark:bg-gray-800 p-1 max-[365px]:-mx-3">
+            {filters.map(label => <button key={label} type="button" aria-pressed={filter === label} onClick={() => selectView(label)}
+              className={`flex-auto mobile-touch-target px-1 text-xs max-[365px]:text-[11.5px] max-[365px]:px-0.5 min-[380px]:text-[13px] font-semibold rounded-lg ${filter === label ? 'bg-white shadow-sm text-teal-800 dark:bg-gray-700 dark:text-teal-200' : 'text-slate-600 dark:text-gray-300'}`}>
               {label}
             </button>)}
           </div>
         </div>
-        <div key={filter} className="flex-1 overflow-y-auto overscroll-contain">
+        {appointments && <div className="flex items-center justify-between px-4 text-xs border-b dark:border-gray-700">
+          <label className="flex min-h-11 items-center gap-2 font-medium cursor-pointer">
+            <input type="checkbox" checked={reminders} onChange={e => selectView('Időpontok', 0, e.target.checked)} className="w-4 h-4 accent-teal-700" />
+            Csak a beállított emlékeztetők
+          </label>
+          {page > 0 && <button type="button" className="min-h-11 px-2 font-semibold text-medical-primary" onClick={() => selectView('Időpontok', page - 1, reminders)}>Előző</button>}
+        </div>}
+        {notice && <p role="status" className="shrink-0 py-2 px-4 font-medium bg-teal-50 dark:bg-teal-950 text-teal-900 dark:text-teal-100 text-[13px]">{notice}</p>}
+        <div key={filter + page + reminders} className="flex-1 overflow-y-auto overscroll-contain">
           {error ? <div role="alert" className="text-center px-6 py-10">
             <p>Az értesítéseket nem sikerült betölteni.</p>
             <button type="button" className="btn-secondary mt-4 inline-flex gap-2 items-center" onClick={() => setRefresh(n => n + 1)}><RefreshCw size={16} />Újrapróbálás</button>
@@ -161,8 +198,12 @@ export default function NotificationCenter({ onClose, unread }: { onClose: () =>
             <CheckCheck size={30} aria-hidden className="mx-auto mb-3 text-teal-700 dark:text-teal-300" />{empty[filter]}
           </div> : <>
             <ul className="divide-y divide-slate-100 dark:divide-gray-800">
-              {items.map(item => <Entry key={item.kind + item.id} item={item} onOpen={navigate} />)}
+              {items.map(item => item.kind === 'appointment'
+                ? <AppointmentNotificationEntry key={item.kind + item.id} item={item} onOpen={navigate} onChanged={onChanged} />
+                : <Entry key={item.kind + item.id} item={item} onOpen={navigate} />)}
             </ul>
+            {showMore && <button type="button" className="min-h-11 font-semibold w-full text-medical-primary"
+              onClick={() => selectView('Időpontok', page + 1, reminders)}>További időpontértesítések</button>}
             {truncated && <p className="px-4 py-3 text-center text-xs text-slate-600 dark:text-gray-300">A teljes listát az alábbi gombokkal érheti el.</p>}
           </>}
         </div>

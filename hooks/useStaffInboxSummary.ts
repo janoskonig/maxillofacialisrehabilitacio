@@ -6,6 +6,8 @@ import { usePathname } from 'next/navigation';
 export type StaffInboxSummaryState = {
   patientUnread: number;
   doctorUnread: number;
+  appointmentUnread?: number;
+  nextReminderInMs?: number | null;
 };
 
 export function useStaffInboxSummary(enabled: boolean) {
@@ -33,6 +35,8 @@ export function useStaffInboxSummary(enabled: boolean) {
       setSummary({
         patientUnread: data.patientUnread ?? 0,
         doctorUnread: data.doctorUnread ?? 0,
+        appointmentUnread: data.appointmentUnread ?? 0,
+        nextReminderInMs: data.nextReminderInMs ?? null,
       });
     } catch {
       if (!ctrl.signal.aborted) setSummary(null);
@@ -54,17 +58,31 @@ export function useStaffInboxSummary(enabled: boolean) {
   useEffect(() => {
     if (!enabled) return;
     const refresh = () => { void refetch(); };
+    const visible = () => { if (!document.hidden) refresh(); };
+    document.addEventListener('visibilitychange', visible);
     window.addEventListener('focus', refresh);
     window.addEventListener('staff-inbox-changed', refresh);
     const interval = window.setInterval(() => {
       if (!document.hidden) refresh();
     }, 30_000);
     return () => {
+      document.removeEventListener('visibilitychange', visible);
       window.removeEventListener('focus', refresh);
       window.removeEventListener('staff-inbox-changed', refresh);
       window.clearInterval(interval);
     };
   }, [enabled, refetch]);
+
+  useEffect(() => {
+    const delay = summary?.nextReminderInMs;
+    // The existing poll will recalculate later deadlines. Only add a timer when
+    // the reminder is due before the next refresh.
+    if (!enabled || delay == null || delay > 30_000 || delay < 0) return;
+    const timer = window.setTimeout(() => {
+      if (!document.hidden) void refetch();
+    }, delay + 100);
+    return () => window.clearTimeout(timer);
+  }, [enabled, summary, refetch]);
 
   return { summary, loading, refetch };
 }

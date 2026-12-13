@@ -63,7 +63,7 @@ export function AppShell({ title, authenticatedUser, backTo, actions, maxWidth =
   const inbox = useStaffInboxSummary(Boolean(user));
   const taskSummary = tasks.summary;
   const inboxSummary = inbox.summary;
-  const unread = (taskSummary?.unviewed ?? 0) + (inboxSummary?.patientUnread ?? 0) + (inboxSummary?.doctorUnread ?? 0);
+  const unread = (taskSummary?.unviewed ?? 0) + (inboxSummary?.patientUnread ?? 0) + (inboxSummary?.doctorUnread ?? 0) + (inboxSummary?.appointmentUnread ?? 0);
 
   const handleLogout = async () => {
     if (!await canNavigateAway()) return;

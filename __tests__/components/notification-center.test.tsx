@@ -75,7 +75,7 @@ it('provides retry after a failed fetch and an empty state when caught up', asyn
   get.mockResolvedValueOnce(new Response(null, {status: 503})).mockResolvedValueOnce(Response.json({items: [], more: {}}));
   mount();
   fireEvent.click(await screen.findByText('Újrapróbálás'));
-  expect(await screen.findByText(/Nincs új üzenet/)).toBeTruthy();
+  expect(await screen.findByText('Nincs értesítés.')).toBeTruthy();
 });
 
 it('shares only pending user checks and ignores stale responses after logout', async () => {
@@ -91,4 +91,28 @@ it('shares only pending user checks and ignores stale responses after logout', a
   expect(await getCurrentUser()).toEqual({id:'new'});
   get.mockResolvedValueOnce(new Response(null, {status: 401}));
   expect(await getCurrentUser()).toBeNull();
+});
+
+it('separates calendar events from messages and refreshes the bell after acknowledgment', async () => {
+  const item = { id: 'event', kind: 'appointment', eventType: 'booked', title: 'Minta foglalás',
+    appointmentId: 'appt', count: 1, unread: true, startTime: '2027-01-21T08:30:00Z', createdAt: '2026-03-30T12:30:00Z' };
+  const changed = vi.fn();
+  window.addEventListener('staff-inbox-changed', changed);
+  try {
+    get.mockResolvedValueOnce(Response.json({items:[...sample.items, item],more:sample.more}))
+      .mockResolvedValueOnce(Response.json({success:true}))
+      .mockResolvedValueOnce(Response.json({items:[{...item, unread:false}],more:sample.more}));
+    mount();
+    await screen.findByText('Minta foglalás');
+    const filters = within(screen.getByRole('group'));
+    fireEvent.click(filters.getByText('Üzenetek'));
+    expect(screen.queryByText('Minta foglalás')).toBeNull();
+    fireEvent.click(filters.getByText('Időpontok'));
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button',{name:'Láttam'}));
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(screen.queryByRole('button',{name:'Láttam'})).toBeNull());
+    expect(get.mock.calls[1][0]).toBe('/api/notifications/appointments/event');
+    expect(get.mock.calls[2][0]).toBe('/api/notifications');
+  } finally { window.removeEventListener('staff-inbox-changed', changed); }
 });
