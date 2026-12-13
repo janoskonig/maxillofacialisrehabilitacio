@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { Shield, X } from 'lucide-react';
 
@@ -33,6 +34,18 @@ export function hasSentryConsent(): boolean {
 }
 
 export function CookieConsent() {
+  const pathname = usePathname();
+  // Standalone chat pages render the same choices in their own header.
+  if (pathname === '/messages' || pathname === '/patient-portal/messages') return null;
+  return <CookiePreferences />;
+}
+
+export function ChatCookieConsent() {
+  return <CookiePreferences inHeader />;
+}
+
+function CookiePreferences({ inHeader = false }: { inHeader?: boolean }) {
+  const dialog = useRef<HTMLDialogElement>(null);
   const [visible, setVisible] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [errorTracking, setErrorTracking] = useState(false);
@@ -84,8 +97,7 @@ export function CookieConsent() {
 
   if (!visible) return null;
 
-  return (
-    <div className="fixed bottom-0 left-0 right-0 z-[9999] p-4 max-md:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px)+0.25rem)]">
+  const choices = (
       <div className="max-w-2xl mx-auto bg-white dark:bg-gray-900 rounded-lg shadow-lg border border-gray-200 dark:border-gray-800 p-4 sm:p-6">
         <div className="flex items-start gap-3">
           <Shield className="w-5 h-5 text-medical-primary flex-shrink-0 mt-0.5" />
@@ -167,6 +179,36 @@ export function CookieConsent() {
           </button>
         </div>
       </div>
+  );
+
+  if (inHeader) {
+    return (
+      <>
+        <button
+          type="button"
+          className="chat-cookie-notice mobile-touch-target inline-flex items-center gap-1 px-1 text-sm font-medium text-medical-primary dark:text-blue-200"
+          aria-haspopup="dialog"
+          aria-label="Sütik és adatvédelem"
+          title="Sütik és adatvédelem"
+          onClick={() => dialog.current?.showModal()}
+        >
+          <Shield size={16} aria-hidden />
+          Sütik<span className="hidden lg:inline">és adatvédelem</span>
+        </button>
+        <dialog
+          ref={dialog}
+          aria-label="Sütik és adatvédelem"
+          className="m-auto p-0 rounded-lg backdrop:bg-black/50 w-[min(42rem,96vw)] max-w-none max-h-[90dvh] overflow-y-auto"
+        >
+          {choices}
+        </dialog>
+      </>
+    );
+  }
+
+  return (
+    <div className="fixed bottom-0 left-0 right-0 z-[9999] p-4 max-md:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px)+0.25rem)]">
+      {choices}
     </div>
   );
 }

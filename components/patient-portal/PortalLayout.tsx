@@ -2,10 +2,12 @@
 
 import { ReactNode, useState, useEffect, useLayoutEffect } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
+import { ChatCookieConsent } from '@/components/CookieConsent';
 import { Logo } from '@/components/Logo';
 import { LogOut, LayoutDashboard, Calendar, FileText, User, MessageCircle, ClipboardList, AlertTriangle } from 'lucide-react';
 import { useToast } from '@/contexts/ToastContext';
 import { PortalBottomNav } from './PortalBottomNav';
+import { useChatViewport } from '@/hooks/useKeyboardInset';
 import { SkipLink } from '@/components/layout/SkipLink';
 import {
   applyPortalScaleToHtml,
@@ -26,6 +28,8 @@ interface PortalLayoutProps {
 export function PortalLayout({ children }: PortalLayoutProps) {
   const router = useRouter();
   const pathname = usePathname();
+  const chatViewport = pathname === '/patient-portal/messages';
+  const viewportRef = useChatViewport(chatViewport);
   const { showToast } = useToast();
   const [patientName, setPatientName] = useState<string | null>(null);
   const [ohipPending, setOhipPending] = useState(false);
@@ -156,6 +160,7 @@ export function PortalLayout({ children }: PortalLayoutProps) {
   }, []);
 
   const handleLogout = async () => {
+    window.dispatchEvent(new Event('chat-logout'));
     try {
       const response = await fetch('/api/patient-portal/auth/logout', {
         method: 'POST',
@@ -174,7 +179,10 @@ export function PortalLayout({ children }: PortalLayoutProps) {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
+    <div
+      ref={viewportRef}
+      className={`bg-gray-50 dark:bg-gray-950 ${chatViewport ? 'chat-viewport flex flex-col' : 'min-h-screen'}`}
+    >
       <SkipLink />
       {/* Header */}
       <header className="bg-white dark:bg-gray-900 shadow-sm border-b sticky top-0 z-30 max-sm:mobile-safe-top">
@@ -194,6 +202,7 @@ export function PortalLayout({ children }: PortalLayoutProps) {
               </div>
             </div>
             <div className="flex items-center gap-2 flex-shrink-0">
+              {chatViewport && <ChatCookieConsent />}
               <button
                 onClick={() => changeDisplayScale(NEXT_PORTAL_SCALE[displayScale])}
                 className="btn-secondary flex items-center gap-1.5 text-sm px-3 py-2"
@@ -314,7 +323,7 @@ export function PortalLayout({ children }: PortalLayoutProps) {
 
       {/* Consent obligation banner */}
       {consent?.needsAction && pathname !== '/patient-portal/profile' && (
-        <div className="bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800">
+        <div className="portal-consent-banner bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800">
           <div className="max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 py-3 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
             <div className="flex items-start gap-2 flex-1 min-w-0">
               <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
@@ -340,7 +349,9 @@ export function PortalLayout({ children }: PortalLayoutProps) {
       <main
         id="main-content"
         tabIndex={-1}
-        className="max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 py-4 sm:py-6 pb-mobile-nav-portal sm:pb-6 outline-none"
+        className={chatViewport
+          ? 'chat-main flex-1 min-h-0 w-full max-w-7xl mx-auto outline-none'
+          : 'max-w-7xl mx-auto px-3 sm:px-4 lg:px-8 py-4 sm:py-6 pb-mobile-nav-portal sm:pb-6 outline-none'}
       >
         {children}
       </main>

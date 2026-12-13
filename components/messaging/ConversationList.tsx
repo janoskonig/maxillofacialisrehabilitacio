@@ -56,11 +56,14 @@ export function ConversationList({
         ? Math.min(idx + 1, filtered.length - 1)
         : Math.max(idx - 1, 0);
     const next = filtered[nextIdx];
-    if (next) onSelect(next.id);
+    if (next) {
+      listRef.current?.children[nextIdx]?.scrollIntoView?.({ block: 'nearest' });
+      onSelect(next.id);
+    }
   };
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="min-w-0">
       {showFilter && (
         <div className="px-3 pt-2 pb-1">
           <div className="flex items-center gap-2 bg-gray-100 dark:bg-gray-800 rounded-lg px-3 py-2">
@@ -71,14 +74,14 @@ export function ConversationList({
               onChange={(e) => setQuery(e.target.value)}
               placeholder={filterPlaceholder}
               aria-label={filterPlaceholder}
-              className="flex-1 bg-transparent border-0 focus:ring-0 focus:outline-none text-sm text-gray-900 dark:text-gray-100 placeholder:text-gray-400"
+              className="flex-1 min-w-0 bg-transparent border-0 focus:ring-0 focus:outline-none text-sm text-gray-900 dark:text-gray-100 placeholder:text-gray-400"
             />
           </div>
         </div>
       )}
 
       {filtered.length === 0 ? (
-        <div className="flex-1 flex items-center justify-center p-6 text-center text-sm text-gray-400 dark:text-gray-500">
+        <div className="flex items-center justify-center p-3 text-center text-sm text-gray-400 dark:text-gray-500">
           {emptyState ?? (query.trim() ? 'Nincs találat.' : 'Nincs beszélgetés.')}
         </div>
       ) : (
@@ -88,7 +91,7 @@ export function ConversationList({
           aria-label="Beszélgetések"
           tabIndex={0}
           onKeyDown={handleKeyDown}
-          className="flex-1 overflow-y-auto focus:outline-none"
+          className="min-w-0 focus:outline-none"
         >
           {filtered.map((vm) => (
             <ConversationListItem key={vm.id} vm={vm} active={vm.id === selectedId} onSelect={onSelect} />

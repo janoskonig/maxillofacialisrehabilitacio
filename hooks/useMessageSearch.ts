@@ -82,9 +82,11 @@ export function useMessageSearch(
       try {
         const res = await fetch(buildSearchUrl(channel, nextFilters), {
           credentials: 'include',
+          headers: { 'X-Chat-Portal': window.location.pathname.startsWith('/patient-portal/') ? '1' : '0' },
           signal: ac.signal,
         });
         const data = await res.json();
+        if (ac.signal.aborted) return;
         if (!res.ok) {
           throw new Error(data.error || 'Keresés sikertelen');
         }
@@ -92,6 +94,7 @@ export function useMessageSearch(
         setHits(parseHitDates(result.hits ?? []));
         setTotal(result.total ?? 0);
       } catch (err) {
+        if (ac.signal.aborted) return;
         if (err instanceof Error && err.name === 'AbortError') return;
         setHits([]);
         setTotal(0);
@@ -110,6 +113,7 @@ export function useMessageSearch(
       void runSearch(filters);
     }, DEBOUNCE_MS);
     return () => {
+      abortRef.current?.abort();
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
   }, [filters, enabled, runSearch]);

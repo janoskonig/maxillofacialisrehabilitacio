@@ -12,7 +12,7 @@ import {
 } from 'react';
 import type { MessageChannel, MessageSearchHit } from '@/lib/types/messaging';
 import { MessageSearchModal } from '@/components/messaging/MessageSearchModal';
-import { scrollToMessageWithRetry } from '@/lib/messaging/search-navigation';
+import { highlightMessageElement } from '@/lib/messaging/search-navigation';
 
 export interface MessageSearchScope {
   patientId?: string;
@@ -28,6 +28,7 @@ export interface MessageSearchHandler {
   /** Aktív beszélgetés konténer (scroll kereséshez). */
   messagesContainerRef?: React.RefObject<HTMLElement | null>;
   scrollToMessage: (messageId: string) => boolean;
+  loadTarget?: (id: string) => Promise<void>;
   focusComposer: () => void;
   prepareHit: (hit: MessageSearchHit) => Promise<void>;
 }
@@ -82,7 +83,9 @@ export function MessageSearchProvider({
     return list.find((h) => h.channel === ch) ?? list[list.length - 1] ?? null;
   }, [handlerVersion, channelOverride, preferredChannel]);
 
+  const navigation = useRef(0);
   const openSearch = useCallback((channel?: MessageChannel) => {
+    navigation.current++;
     setChannelOverride(channel ?? null);
     setIsOpen(true);
   }, []);
@@ -90,7 +93,7 @@ export function MessageSearchProvider({
   const closeSearch = useCallback(() => {
     setIsOpen(false);
     setChannelOverride(null);
-    activeHandler?.focusComposer();
+    if (!window.matchMedia?.('(pointer: coarse)').matches) activeHandler?.focusComposer();
   }, [activeHandler]);
 
   const navigateToHit = useCallback(
@@ -100,24 +103,35 @@ export function MessageSearchProvider({
         activeHandler;
       if (!handler) return;
 
+      const token = ++navigation.current;
       setIsOpen(false);
+      setChannelOverride(null);
       await handler.prepareHit(hit);
-      const container = handler.messagesContainerRef?.current ?? null;
-      const scrollFn = (messageId: string) => {
-        if (container) {
-          const el = container.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
-          if (!el) return false;
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          el.classList.add('ring-2', 'ring-amber-400', 'rounded-lg');
-          window.setTimeout(() => {
-            el.classList.remove('ring-2', 'ring-amber-400', 'rounded-lg');
-          }, 1600);
-          return true;
-        }
-        return handler.scrollToMessage(messageId);
+      const current = () => token === navigation.current && handlersRef.current.get(handler.id) === handler;
+      const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      const matches = () => {
+        const scope = handler.scope;
+        if (hit.channel === 'doctor') return hit.groupId ? scope.groupId === hit.groupId :
+          !!scope.recipientId && (scope.recipientId === hit.senderId || scope.recipientId === hit.recipientId);
+        return hit.patientId === scope.patientId && (!scope.doctorId ||
+          scope.doctorId === (hit.senderType === 'patient' ? hit.recipientDoctorId : hit.senderId));
       };
-      await scrollToMessageWithRetry(scrollFn, hit.id);
-      handler.focusComposer();
+      // A komponens regisztrációja stabil, a scope és a ref az aktuális
+      // renderhez tartozik. A célzott oldal csak az első GET után indul.
+      const deadline = Date.now() + 30000;
+      do {
+        await frame();
+        if (!current()) return;
+        const el = handler.messagesContainerRef?.current;
+        if (matches() && (!handler.messagesContainerRef || (el && el.getAttribute('aria-busy') !== 'true'))) {
+          await handler.loadTarget?.(hit.id);
+          await frame();
+          if (!current() || !matches()) return;
+          if (el) highlightMessageElement(hit.id, el);
+          else handler.scrollToMessage(hit.id);
+          return;
+        }
+      } while (Date.now() < deadline);
     },
     [activeHandler],
   );

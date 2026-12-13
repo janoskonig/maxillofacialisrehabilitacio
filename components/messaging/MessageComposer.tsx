@@ -12,9 +12,9 @@
  * a portál felületet is.
  */
 
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
-import { Send } from 'lucide-react';
-import { useKeyboardInset } from '@/hooks/useKeyboardInset';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Plus, Send, X } from 'lucide-react';
+import { useChatWidth } from './useChatWidth';
 
 interface MessageComposerProps {
   value: string;
@@ -59,7 +59,69 @@ interface MessageComposerProps {
   onPasteFiles?: (files: File[]) => void;
 }
 
-const MAX_TEXTAREA_PX = 140;
+function ComposerAttachments({ compact, children, disabled }: {
+  compact: boolean;
+  children: ReactNode;
+  disabled: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const id = useId();
+
+  useEffect(() => {
+    if (!compact || disabled) setOpen(false);
+    if (!open) return;
+    const dismiss = (event: Event) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setOpen(false);
+      trigger.current?.focus({ preventScroll: true });
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('focusin', dismiss);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('focusin', dismiss);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [compact, disabled, open]);
+
+  return (
+    <div ref={root} className="relative shrink-0 self-end">
+      {compact && (
+        <button
+          type="button"
+          ref={trigger}
+          disabled={disabled}
+          aria-label="Csatolás"
+          aria-expanded={open}
+          aria-controls={id}
+          className="mobile-touch-target grid place-items-center rounded-full bg-white dark:bg-gray-700 text-medical-primary dark:text-blue-200"
+          onClick={() => setOpen(!open)}
+        >
+          {open ? <X size={20} /> : <Plus size={22} />}
+        </button>
+      )}
+      {/* Keep the slot mounted. Its pickers and native file inputs must
+          remain available after the originating button closes the menu. */}
+      <div
+        id={id}
+        data-mode={!compact ? 'inline' : open ? 'open' : 'closed'}
+        className="chat-attachments"
+        onClick={(event) => {
+          if (open && (event.target as Element).closest('button')) setOpen(false);
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
 
 export function MessageComposer({
   value,
@@ -83,22 +145,41 @@ export function MessageComposer({
 }: MessageComposerProps) {
   const internalRef = useRef<HTMLTextAreaElement>(null);
   const textareaRef = externalRef ?? internalRef;
-  const keyboardInset = useKeyboardInset();
+  const { ref, wide } = useChatWidth(35);
+  const hint = useId();
+  const label = hasAttachments ? placeholder : 'Üzenet…';
 
-  // Auto-növekvő magasság (max korláttal).
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_PX)}px`;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value]);
+  // Reflow on pane width changes and text edits, including pasted drafts.
+  const fit = useCallback(() => {
+    const field = textareaRef.current;
+    if (!field) return;
+    field.style.height = 'auto';
+    field.style.height = `${field.scrollHeight}px`;
+  }, [textareaRef]);
+  useLayoutEffect(fit, [fit, value, label]);
+  useLayoutEffect(() => {
+    const field = textareaRef.current;
+    if (!field || typeof ResizeObserver === 'undefined') return;
+    let width = field.clientWidth;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (width === field.clientWidth) return;
+      width = field.clientWidth;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
+    });
+    observer.observe(field);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [fit, textareaRef]);
 
-  // Fókusz beszélgetés megnyitásakor / váltásakor.
   useEffect(() => {
-    if (autoFocusKey) textareaRef.current?.focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoFocusKey]);
+    if (autoFocusKey && !window.matchMedia?.('(any-pointer: coarse), (hover: none)').matches) {
+      textareaRef.current?.focus({ preventScroll: true });
+    }
+  }, [autoFocusKey, textareaRef]);
 
   const canSend = (value.trim().length > 0 || hasAttachments) && !sending && !disabled;
 
@@ -115,27 +196,27 @@ export function MessageComposer({
       onEscape?.();
       return;
     }
-    if (sendOnEnter && e.key === 'Enter' && !e.shiftKey) {
+    if (sendOnEnter && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       if (canSend) onSend();
     }
   };
 
   return (
-    <div
-      className="border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 transition-[padding] duration-150"
-      style={{
-        // Soft-keyboard fölé emelés: ha nyitva van a billentyűzet, annyival
-        // told fel a beviteli sort; egyébként a notch/home-indikátor safe-area.
-        paddingBottom: keyboardInset > 0 ? keyboardInset : 'env(safe-area-inset-bottom)',
-      }}
-    >
-      {replyBar}
-      {pendingBar}
-      <div className="p-2 sm:p-3">
-        <div className="flex items-end gap-1.5 bg-gray-100 dark:bg-gray-800 rounded-3xl pl-2 pr-1.5 py-1">
-          {attachSlot && <div className="flex items-center gap-0.5 self-end">{attachSlot}</div>}
-          <div className="flex-1 relative min-w-0">
+    <div ref={ref} className="chat-composer flex flex-col min-h-0 min-w-0 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
+      <div className="chat-previews min-h-0 overflow-y-auto overscroll-contain">
+        {replyBar}
+        {pendingBar}
+      </div>
+      <div className="shrink-0 p-1.5 sm:p-2">
+        <div className="flex items-end gap-1.5 bg-gray-100 dark:bg-gray-800 rounded-3xl px-1 py-1">
+          {attachSlot && (
+            <ComposerAttachments compact={!wide} disabled={disabled || sending}>
+              {attachSlot}
+            </ComposerAttachments>
+          )}
+          <div className="chat-field flex-1 relative min-w-0 self-center">
+            <span className="sr-only" id={hint}>{placeholder}</span>
             <textarea
               ref={textareaRef}
               value={value}
@@ -149,9 +230,11 @@ export function MessageComposer({
               onSelect={(e) => onCursorChange?.((e.target as HTMLTextAreaElement).selectionStart)}
               rows={1}
               disabled={disabled}
-              placeholder={placeholder}
+              placeholder={label}
+              aria-describedby={hint}
+              title={placeholder}
               aria-label="Üzenet szövege"
-              className="w-full resize-none bg-transparent border-0 focus:ring-0 focus:outline-none text-sm text-gray-900 dark:text-gray-100 placeholder:text-gray-400 dark:placeholder:text-gray-500 py-2 max-h-[140px]"
+              className="block w-full resize-none overflow-y-auto bg-transparent border-0 focus:ring-0 focus:outline-none text-sm text-gray-900 dark:text-gray-100 placeholder:text-gray-400 dark:placeholder:text-gray-500 py-2 max-h-[140px]"
             />
             {overlay}
           </div>
@@ -160,7 +243,8 @@ export function MessageComposer({
             onClick={onSend}
             disabled={!canSend}
             aria-label="Küldés"
-            className="flex-shrink-0 w-11 h-11 sm:w-9 sm:h-9 rounded-full bg-medical-primary text-white flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed enabled:hover:bg-medical-primary-dark transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-medical-primary focus-visible:ring-offset-2"
+            onMouseDown={(e) => e.preventDefault()}
+            className="mobile-touch-target flex-shrink-0 w-11 h-11 rounded-full bg-medical-primary text-white flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed enabled:hover:bg-medical-primary-dark transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-medical-primary focus-visible:ring-offset-2"
           >
             <Send className="w-4 h-4" />
           </button>

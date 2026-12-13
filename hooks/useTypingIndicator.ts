@@ -62,7 +62,9 @@ export function useTypingIndicator({
       const c = conversation;
       if (!c) return false;
       if (c.groupId) return p.groupId === c.groupId;
-      if (c.patientId) return p.patientId === c.patientId;
+      if (c.patientId) return p.patientId === c.patientId && (c.recipientId
+        ? p.userType === 'doctor' && p.userId === c.recipientId
+        : p.userType === 'patient' && p.userId === c.patientId);
       if (c.recipientId) return !p.groupId && !p.patientId && p.userId === c.recipientId;
       return false;
     },

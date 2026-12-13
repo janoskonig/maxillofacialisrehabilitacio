@@ -2,7 +2,9 @@
 
 import { createContext, useContext, useEffect, useState, useCallback, ReactNode } from 'react';
 import type { Socket } from 'socket.io-client';
-import { getCurrentUser } from '@/lib/auth';
+import { usePathname } from 'next/navigation';
+import { useMemo } from 'react';
+import { ChatMemory, createChatMemory } from '@/hooks/useChatState';
 
 interface SocketContextType {
   socket: Socket | null;
@@ -20,99 +22,75 @@ const SocketContext = createContext<SocketContextType>({
 
 const PUBLIC_PATHS = ['/login', '/register', '/forgot-password', '/reset-password', '/privacy', '/privacy-hu', '/terms', '/terms-hu'];
 
-function isPublicPath(): boolean {
-  if (typeof window === 'undefined') return false;
-  return PUBLIC_PATHS.some(p => window.location.pathname === p || window.location.pathname.startsWith(p + '/'));
-}
-
 export function SocketProvider({ children }: { children: ReactNode }) {
+  const path = usePathname() ?? '';
+  const isPublic = !path || PUBLIC_PATHS.some(p => path === p || path.startsWith(p + '/')) ||
+    path === '/patient-portal' || path.startsWith('/patient-portal/auth');
+  const mode = isPublic ? null : path.startsWith('/patient-portal/') ? 'patient' : 'doctor';
+  const [logoutVersion, setLogoutVersion] = useState(0);
+  const memory = useMemo(() => createChatMemory(), [mode, logoutVersion]);
   const [socket, setSocket] = useState<Socket | null>(null);
   const [isConnected, setIsConnected] = useState(false);
 
   useEffect(() => {
-    if (isPublicPath()) return;
-
-    let newSocket: Socket | null = null;
-    let retryTimeout: NodeJS.Timeout | null = null;
+    setSocket(null);
+    setIsConnected(false);
+    if (!mode) return;
     let cancelled = false;
-    
-    const initializeSocket = async () => {
-      const user = await getCurrentUser();
-      if (!user) {
-        return null;
-      }
-
-      if (newSocket && newSocket.connected) {
-        return newSocket;
-      }
-
-      const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || window.location.origin;
-
-      // Lusta betöltés: a socket.io-client (~1.5 MB) csak akkor kerül a bundle-be,
-      // amikor ténylegesen kapcsolódunk — a publikus oldalakon (login stb.) nem.
-      const { io } = await import('socket.io-client');
-
-      const socket = io(baseUrl, {
-        path: '/socket.io',
-        transports: ['websocket', 'polling'],
-        withCredentials: true,
-        autoConnect: true,
-      });
-
-      socket.on('connect', () => {
-        setIsConnected(true);
-      });
-
-      socket.on('disconnect', () => {
-        setIsConnected(false);
-      });
-
-      socket.on('connect_error', (error) => {
-        console.error('[Socket Client] Connection error:', error);
-        setIsConnected(false);
-      });
-
-      return socket;
+    let client: Socket | undefined;
+    let retry: ReturnType<typeof setTimeout>;
+    let refresh: ReturnType<typeof setTimeout>;
+    const clearRefresh = () => clearTimeout(refresh);
+    const scheduleRefresh = () => {
+      clearRefresh();
+      refresh = setTimeout(() => {
+        if (!document.hidden) window.dispatchEvent(new Event('staff-inbox-changed'));
+      }, 800);
     };
-
-    const scheduleRetry = (attempt: number) => {
-      if (cancelled) return;
-      const delay = Math.min(10_000 * Math.pow(2, attempt), 60_000);
-      retryTimeout = setTimeout(async () => {
-        if (cancelled) return;
-        const socket = await initializeSocket();
-        if (socket) {
-          newSocket = socket;
-          setSocket(socket);
-        } else {
-          scheduleRetry(attempt + 1);
-        }
-      }, delay);
-    };
-
-    initializeSocket().then(socket => {
-      if (cancelled) {
-        socket?.close();
-        return;
-      }
-      if (socket) {
-        newSocket = socket;
-        setSocket(socket);
-      } else {
-        scheduleRetry(0);
-      }
-    });
-
-    return () => {
+    const close = () => {
       cancelled = true;
-      if (retryTimeout) {
-        clearTimeout(retryTimeout);
-      }
-      if (newSocket) {
-        newSocket.close();
-      }
+      clearTimeout(retry);
+      clearRefresh();
+      client?.io.off('reconnect', scheduleRefresh);
+      client?.removeAllListeners();
+      client?.disconnect();
+      setSocket(null);
+      setIsConnected(false);
     };
-  }, []);
+    const logout = () => { close(); setLogoutVersion(v => v + 1); };
+    window.addEventListener('chat-logout', logout);
+    window.addEventListener('staff-inbox-changed', clearRefresh);
+    // A hitelesítést a szerver végzi a kiválasztott felület sütijével.
+    // Az útvonal csak a szerepkört választja ki, felhasználóazonosítót nem ad.
+    void import('socket.io-client').then(({ io }) => {
+      if (cancelled) return;
+      client = io(process.env.NEXT_PUBLIC_BASE_URL || window.location.origin, {
+        path: '/socket.io', transports: ['websocket', 'polling'],
+        withCredentials: true, auth: { mode },
+      });
+      setSocket(client);
+      if (mode === 'doctor') {
+        // A rögtön elolvasott üzenet nyugtája kiváltja a külön frissítést.
+        client.on('new-message', scheduleRefresh);
+        client.on('new-doctor-message', scheduleRefresh);
+        client.io.on('reconnect', scheduleRefresh);
+      }
+      client.on('connect', () => setIsConnected(true));
+      client.on('disconnect', () => setIsConnected(false));
+      client.on('connect_error', () => {
+        setIsConnected(false);
+        if (!client?.active && !cancelled) {
+          clearTimeout(retry);
+          retry = setTimeout(() => client?.connect(), 15000);
+        }
+      });
+    }).catch(() => { if (!cancelled) setIsConnected(false); });
+    return () => {
+      window.removeEventListener('chat-logout', logout);
+      window.removeEventListener('staff-inbox-changed', clearRefresh);
+      close();
+    };
+  }, [mode]);
 
   const joinRoom = useCallback((patientId: string) => {
     if (socket && isConnected) {
@@ -128,7 +106,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
 
   return (
     <SocketContext.Provider value={{ socket, isConnected, joinRoom, leaveRoom }}>
-      {children}
+      <ChatMemory.Provider value={memory}>{children}</ChatMemory.Provider>
     </SocketContext.Provider>
   );
 }

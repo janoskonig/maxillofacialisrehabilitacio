@@ -12,7 +12,7 @@ import { RecipientSelector } from './RecipientSelector';
 import { useSocket } from '@/contexts/SocketContext';
 import { MessagesShell } from './mobile/MessagesShell';
 import { useBreakpoint } from '@/hooks/useBreakpoint';
-import { useDoctorMessages } from '@/hooks/useDoctorMessages';
+import { useDoctorMessages, type UseDoctorMessagesReturn } from '@/hooks/useDoctorMessages';
 import { usePresence } from '@/hooks/usePresence';
 import { useTypingIndicator } from '@/hooks/useTypingIndicator';
 import { aggregateGroupSenderDeliveryStatus } from '@/lib/messaging/group-delivery-status';
@@ -28,18 +28,18 @@ import { ContextLinkComposerButton } from './messaging/ContextLinkComposerButton
 import { PendingContextLinksBar } from './messaging/PendingContextLinksBar';
 import type { PendingContextLink } from './messaging/ContextLinkAttachPicker';
 import { useMessageContextActions } from '@/hooks/useMessageContextActions';
-import type { MessageContextLink } from '@/lib/types/messaging';
 import type { DoctorMessage } from '@/lib/types';
 import { useReplyThreadCollapse } from './messaging/useReplyThreadCollapse';
 import { filterMessagesByThreadCollapse } from '@/lib/messaging/reply-thread-visibility';
 import { MessageSearchButton } from './messaging/MessageSearchButton';
+import { useChatDraft } from '@/hooks/useChatState';
+import { highlightMessageElement, scrollToMessageWithRetry } from '@/lib/messaging/search-navigation';
 import { useRegisterMessageSearch } from '@/hooks/useRegisterMessageSearch';
 import type { MessageSearchHandler } from '@/contexts/MessageSearchContext';
 import type { MessageSearchHit } from '@/lib/types/messaging';
 import { humanizeMessagePreview } from '@/lib/messaging/message-preview-text';
-import { getCurrentUser } from '@/lib/auth';
 import { usePendingChatImages } from '@/hooks/usePendingChatImages';
-import { sendPendingChatImages, type ChatImageTarget } from '@/lib/messaging/chat-image-upload';
+import type { ChatImageTarget } from '@/lib/messaging/chat-image-upload';
 import { ImageAttachComposerButton } from './messaging/ImageAttachComposerButton';
 import { PendingChatImagesBar } from './messaging/PendingChatImagesBar';
 import { ChatImageSaveTargetDialog } from './messaging/ChatImageSaveTargetDialog';
@@ -52,10 +52,10 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
   const { socket, isConnected } = useSocket();
 
   const {
-    conversations, messages, setMessages, doctors, groupParticipants, unreadCount,
+    conversations, messages, setMessages, groupParticipants, unreadCount,
     currentUserId, isGroupCreator,
     selectedDoctorId, selectedDoctorName, selectedGroupId, selectedGroupName,
-    loading, sending, deletingGroup,
+    loading, threadLoading, deletingGroup, canSaveImagesToPatient, history, loadTarget,
     replyState, startReplyTo,
     selectDoctor, selectGroup, clearSelection, sendMessage, retryMessage, resolveMention,
     createGroupConversation, renameGroup, deleteGroup,
@@ -82,42 +82,13 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
   });
 
   // ── UI-only state ───────────────────────────────────────────────────
-  const [newMessage, setNewMessage] = useState('');
-  const [cursorPosition, setCursorPosition] = useState(0);
-  // Automatikus felismerésből megerősített, az üzenethez kötendő betegek.
-  const [confirmedPatients, setConfirmedPatients] = useState<RecognizedPatient[]>([]);
   const [showCreateGroupModal, setShowCreateGroupModal] = useState(false);
   const [newChatRecipients, setNewChatRecipients] = useState<Array<{ id: string; name: string; email: string; intezmeny: string | null }>>([]);
   const [showNewChat, setShowNewChat] = useState(false);
   const [editingGroupName, setEditingGroupName] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [showAllParticipants, setShowAllParticipants] = useState(false);
-  const [pendingContextLinks, setPendingContextLinks] = useState<PendingContextLink[]>([]);
-  const { attachLink, removeLink } = useMessageContextActions('doctor');
-
-  // Chat-képek: küldés előtt megkérdezzük, hogy a kép egy beteg dokumentumai
-  // közé is kerüljön-e (címke: chat), vagy csak az üzenetben legyen elérhető.
-  const pendingImages = usePendingChatImages();
-  const { clear: clearPendingImages } = pendingImages;
-  const [imageDialog, setImageDialog] = useState<{ files: File[] } | { retarget: true } | null>(null);
-  const [imagesSending, setImagesSending] = useState(false);
-  const [currentUserRole, setCurrentUserRole] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    getCurrentUser()
-      .then((user) => {
-        if (!cancelled) setCurrentUserRole(user?.role ?? null);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  // Beteg-dokumentum feltöltésre jogosult szerepkörök (lásd /api/patients/[id]/documents POST).
-  const canSaveImagesToPatient =
-    currentUserRole === 'admin' ||
-    currentUserRole === 'fogpótlástanász' ||
-    currentUserRole === 'beutalo_orvos';
+  const { removeLink } = useMessageContextActions('doctor');
 
   // ── Refs ────────────────────────────────────────────────────────────
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -127,31 +98,24 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
   const breakpoint = useBreakpoint();
   const isMobile = breakpoint === 'mobile';
 
-  const conversationKey = useMemo(() => {
-    if (selectedGroupId) return `group:${selectedGroupId}`;
-    if (selectedDoctorId) return `doc:${selectedDoctorId}`;
-    return null;
-  }, [selectedGroupId, selectedDoctorId]);
+  const conversationKey = selectedGroupId
+    ? `group:${selectedGroupId}`
+    : selectedDoctorId ? `doc:${selectedDoctorId}` : null;
 
-  // Beszélgetésváltáskor a küldésre váró képek nem vihetők át.
-  useEffect(() => {
-    clearPendingImages();
-    setImageDialog(null);
-  }, [conversationKey, clearPendingImages]);
-
-  // Idézet / keresés kattintásra: az eredeti `data-message-id` targethez ugrunk.
+  const { collapsedRoots, isCollapsed, toggleThread, resetThreads } = useReplyThreadCollapse();
   const scrollToMessage = useCallback((messageId: string): boolean => {
-    const el = messagesContainerRef.current?.querySelector<HTMLElement>(
-      `[data-message-id="${messageId}"]`,
-    );
-    if (!el) return false;
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    el.classList.add('ring-2', 'ring-medical-primary', 'rounded-2xl');
-    window.setTimeout(() => {
-      el.classList.remove('ring-2', 'ring-medical-primary', 'rounded-2xl');
-    }, 1600);
-    return true;
+    const container = messagesContainerRef.current;
+    return !!container && highlightMessageElement(messageId, container);
   }, []);
+
+  const jumpToMessage = useCallback(async (id: string) => {
+    if (scrollToMessage(id)) return;
+    const container = messagesContainerRef.current;
+    resetThreads();
+    await loadTarget(id);
+    await scrollToMessageWithRetry((target) =>
+      container !== messagesContainerRef.current || scrollToMessage(target), id);
+  }, [scrollToMessage, resetThreads, loadTarget]);
 
   const searchHandler = useMemo<MessageSearchHandler>(() => ({
     id: 'doctor-messages-inbox',
@@ -162,16 +126,19 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
     },
     messagesContainerRef: messagesContainerRef as RefObject<HTMLElement | null>,
     scrollToMessage,
+    loadTarget,
     focusComposer: () => textareaRef.current?.focus(),
     prepareHit: async (hit: MessageSearchHit) => {
       if (hit.channel !== 'doctor') return;
+      setShowNewChat(false);
+      setNewChatRecipients([]);
+      resetThreads();
       if (hit.groupId) {
         if (selectedGroupId !== hit.groupId) {
           const conv = conversations.find(
             (c) => c.type === 'group' && c.groupId === hit.groupId,
           );
           selectGroup(hit.groupId, conv?.groupName ?? null);
-          await new Promise((r) => setTimeout(r, 400));
         }
         return;
       }
@@ -182,13 +149,14 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
           (c) => c.type === 'individual' && c.doctorId === peerId,
         );
         selectDoctor(peerId, conv?.doctorName ?? 'Orvos');
-        await new Promise((r) => setTimeout(r, 400));
       }
     },
   }), [
     conversations,
     currentUserId,
     scrollToMessage,
+    loadTarget,
+    resetThreads,
     selectDoctor,
     selectGroup,
     selectedDoctorId,
@@ -196,8 +164,6 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
   ]);
 
   useRegisterMessageSearch(searchHandler);
-
-  const { collapsedRoots, isCollapsed, toggleThread, resetThreads } = useReplyThreadCollapse();
 
   const visibleMessages = useMemo(
     () => filterMessagesByThreadCollapse(messages, collapsedRoots),
@@ -213,7 +179,7 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
   const scrollToFirstReply = useCallback(
     (parentId: string) => {
       const firstReply = messages.find((m) => m.replyToMessageId === parentId);
-      if (firstReply) scrollToMessage(firstReply.id);
+      if (firstReply) requestAnimationFrame(() => scrollToMessage(firstReply.id));
     },
     [messages, scrollToMessage],
   );
@@ -231,7 +197,10 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
 
   useEffect(() => {
     resetThreads();
-    setConfirmedPatients([]);
+    setEditingGroupName(false);
+    setNewGroupName('');
+    setShowAllParticipants(false);
+    setShowCreateGroupModal(false);
   }, [conversationKey, resetThreads]);
 
   // ── Bubble adapter (csatorna-független shape) ───────────────────────
@@ -272,125 +241,6 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
 
   // ── Event handlers ──────────────────────────────────────────────────
 
-  const attachPendingLinksTo = async (messageId: string, snapshot: PendingContextLink[]) => {
-    const attached: MessageContextLink[] = [];
-    for (const p of snapshot) {
-      const link = await attachLink(messageId, p.entityType, p.entityId);
-      if (link) attached.push(link);
-    }
-    if (attached.length > 0) {
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === messageId
-            ? { ...m, contextLinks: [...(m.contextLinks ?? []), ...attached] }
-            : m,
-        ),
-      );
-    }
-  };
-
-  const handleSendMessage = async (messageText?: string) => {
-    // Képek várnak küldésre: képenként megy egy üzenet (az első a képaláírással).
-    if (!messageText && pendingImages.hasImages) {
-      await handleSendPendingImages();
-      return;
-    }
-
-    const textToSend = messageText || newMessage.trim();
-    if (!textToSend || (!selectedDoctorId && !selectedGroupId)) {
-      if (!messageText) {
-        showToast('Kérjük, válasszon beszélgetést és írjon üzenetet', 'error');
-      }
-      return;
-    }
-
-    const pendingSnapshot = [...pendingContextLinks];
-    // A megerősített betegek csak a fő szerkesztőmező üzenetére vonatkoznak
-    // (a dokumentum-kérés gyors-válaszoknál nincs felismerés).
-    const confirmedForSend = messageText ? undefined : confirmedPatients.map((p) => p.id);
-    const messageId = await sendMessage(textToSend, confirmedForSend);
-    if (messageId) {
-      if (pendingSnapshot.length > 0) {
-        await attachPendingLinksTo(messageId, pendingSnapshot);
-        setPendingContextLinks([]);
-      }
-      if (!messageText) {
-        setNewMessage('');
-        setConfirmedPatients([]);
-      }
-      replyState.clearReply();
-    }
-  };
-
-  /**
-   * Képek küldése: képenként feltöltés a választott célhelyre (beteg
-   * dokumentum vagy beteg nélküli melléklet), majd üzenet a markerrel. Az első
-   * kép viszi a képaláírást, a megerősített betegeket és a függő linkeket.
-   */
-  const handleSendPendingImages = async () => {
-    if (!selectedDoctorId && !selectedGroupId) {
-      showToast('Kérjük, válasszon beszélgetést', 'error');
-      return;
-    }
-    const caption = newMessage.trim();
-    const confirmedForSend = confirmedPatients.map((p) => p.id);
-    const pendingLinksSnapshot = [...pendingContextLinks];
-
-    setImagesSending(true);
-    try {
-      const allSent = await sendPendingChatImages({
-        images: pendingImages.images,
-        caption,
-        chatType: 'doctor-doctor',
-        defaultTarget: { kind: 'doctor-attachment' },
-        update: pendingImages.update,
-        remove: pendingImages.remove,
-        onError: (message) => showToast(message, 'error'),
-        sendText: async (text, index) => {
-          const messageId = await sendMessage(text, index === 0 ? confirmedForSend : undefined);
-          if (!messageId) return false;
-          if (index === 0 && pendingLinksSnapshot.length > 0) {
-            await attachPendingLinksTo(messageId, pendingLinksSnapshot);
-            setPendingContextLinks([]);
-          }
-          return true;
-        },
-      });
-      if (allSent) {
-        setNewMessage('');
-        setConfirmedPatients([]);
-        replyState.clearReply();
-      }
-    } finally {
-      setImagesSending(false);
-    }
-  };
-
-  const handleImagesSelected = (files: File[]) => {
-    if (!selectedDoctorId && !selectedGroupId) return;
-    setImageDialog({ files });
-  };
-
-  const handleImageTargetChosen = (target: ChatImageTarget) => {
-    if (imageDialog && 'files' in imageDialog) {
-      const added = pendingImages.add(imageDialog.files, target);
-      if (added === 0) showToast('Csak képfájl csatolható az üzenethez', 'error');
-    } else {
-      pendingImages.setTargetForAll(target);
-    }
-    setImageDialog(null);
-    textareaRef.current?.focus();
-  };
-
-  const pendingImagesNote = (() => {
-    const target = pendingImages.images[0]?.target;
-    if (!target) return null;
-    if (target.kind === 'patient-document') {
-      return `Mentés a beteg dokumentumai közé: ${target.patientName || 'kiválasztott beteg'}`;
-    }
-    return 'Csak az üzenetben lesz elérhető (nem kerül beteghez)';
-  })();
-
   const handleRemoveContextLink = async (messageId: string, linkId: string) => {
     const ok = await removeLink(messageId, linkId);
     if (!ok) return;
@@ -417,7 +267,11 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
     } else if (id.startsWith('doc:')) {
       const did = id.slice('doc:'.length);
       const conv = conversations.find((c) => c.type === 'individual' && c.doctorId === did);
-      if (conv) selectDoctor(did, conv.doctorName);
+      if (conv) {
+        setShowNewChat(false);
+        setNewChatRecipients([]);
+        selectDoctor(did, conv.doctorName);
+      }
     }
   }, [conversations, handleSelectGroup, selectDoctor]);
 
@@ -527,7 +381,7 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
 
   if (loading) {
     return (
-      <div className="flex h-[calc(100vh-200px)] sm:h-[700px] border border-gray-200 dark:border-gray-800 rounded-lg overflow-hidden bg-white dark:bg-gray-900">
+      <div className="flex h-full min-h-0 border border-gray-200 dark:border-gray-800 rounded-lg overflow-hidden bg-white dark:bg-gray-900">
         <div className="flex-1 flex items-center justify-center">
           <div className="text-center">
             <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-medical-primary mx-auto mb-4" />
@@ -587,11 +441,7 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
     };
   });
 
-  const selectedConversationId = selectedGroupId
-    ? `group:${selectedGroupId}`
-    : selectedDoctorId
-      ? `doc:${selectedDoctorId}`
-      : null;
+  const selectedConversationId = conversationKey;
 
   const conversationsListContent = (
     <ConversationList
@@ -663,7 +513,7 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
         {(() => {
           const hasGroupName = Boolean(selectedGroupName?.trim());
           return selectedGroupId && groupParticipants.length > 0 && (!isMobile || !hasGroupName) ? (
-            <div className="mt-1 flex items-center gap-2 flex-wrap">
+            <div className="chat-participants mt-1 flex items-center gap-2 flex-wrap">
               <span className="text-xs text-gray-600 dark:text-gray-400">Résztvevők:</span>
               {(showAllParticipants ? groupParticipants : groupParticipants.slice(0, 2)).map((participant) => (
                 <span
@@ -693,10 +543,11 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
   const detailContent = (
     <>
       <MessageThread
+        {...history}
         containerRef={messagesContainerRef}
         messages={bubbleMessages}
         currentUserId={currentUserId}
-        loading={loading}
+        loading={threadLoading}
         scrollAnchorKey={conversationKey}
         typingLabel={typingLabel}
         showSenderName={!!selectedGroupId}
@@ -724,15 +575,15 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
             contextLinks={bubble.contextLinks}
             mentionedPatients={bubble.mentionedPatients}
             onSendMessage={async (messageText) => {
-              await handleSendMessage(messageText);
+              await sendMessage(messageText, [], [], null);
             }}
           />
         )}
         onReply={(bubble) => {
           const orig = messageById.get(bubble.id);
-          if (orig && !orig.pending) startReplyTo(orig);
+          if (orig && !orig.pending && orig.deliveryStatus !== 'failed') startReplyTo(orig);
         }}
-        onQuoteClick={scrollToMessage}
+        onQuoteClick={jumpToMessage}
         onReplyThreadToggle={handleReplyThreadToggle}
         isThreadCollapsed={isCollapsed}
         onRetry={(bubble) => {
@@ -741,108 +592,19 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
         }}
       />
 
-      <MessageComposer
-        value={newMessage}
-        onChange={setNewMessage}
-        onSend={() => handleSendMessage()}
-        sending={sending || imagesSending}
-        hasAttachments={pendingImages.hasImages}
-        onPasteFiles={handleImagesSelected}
-        sendOnEnter={!isMobile}
-        autoFocusKey={conversationKey}
-        textareaRef={textareaRef}
-        onCursorChange={setCursorPosition}
-        onTyping={notifyTyping}
-        onEscape={replyState.isReplying ? replyState.clearReply : undefined}
-        placeholder={
-          pendingImages.hasImages
-            ? 'Képaláírás (opcionális)…'
-            : 'Írja be üzenetét... (a beteg nevét automatikusan felismerjük)'
-        }
-        replyBar={
-          replyState.isReplying && replyState.replyTarget ? (
-            <ReplyComposerBar
-              quote={replyState.replyTarget}
-              onClose={replyState.clearReply}
-              senderLabelOverride={
-                replyState.replyTarget.senderId === currentUserId
-                  ? 'Te'
-                  : replyState.replyTarget.senderName ?? undefined
-              }
-            />
-          ) : undefined
-        }
-        pendingBar={
-          <>
-            <PendingChatImagesBar
-              images={pendingImages.images}
-              onRemove={pendingImages.remove}
-              note={pendingImagesNote}
-              onChangeTarget={() => setImageDialog({ retarget: true })}
-              disabled={imagesSending}
-            />
-            <PatientRecognitionBar
-              text={newMessage}
-              confirmed={confirmedPatients}
-              onConfirm={(p) =>
-                setConfirmedPatients((prev) =>
-                  prev.some((x) => x.id === p.id) ? prev : [...prev, p],
-                )
-              }
-              onRemove={(id) =>
-                setConfirmedPatients((prev) => prev.filter((x) => x.id !== id))
-              }
-            />
-            {pendingContextLinks.length > 0 ? (
-              <PendingContextLinksBar
-                links={pendingContextLinks}
-                onRemove={(i) => setPendingContextLinks((prev) => prev.filter((_, idx) => idx !== i))}
-              />
-            ) : null}
-          </>
-        }
-        attachSlot={
-          <>
-            <ImageAttachComposerButton
-              disabled={sending || imagesSending}
-              onFilesSelected={handleImagesSelected}
-            />
-            <DocumentLinkComposerButton
-              chatType="doctor-doctor"
-              messageText={newMessage}
-              disabled={sending || imagesSending}
-              onInsert={setNewMessage}
-            />
-            <ContextLinkComposerButton
-              pendingLinks={pendingContextLinks}
-              disabled={sending}
-              onAddPending={(link) => setPendingContextLinks((prev) => [...prev, link])}
-            />
-          </>
-        }
-        overlay={
-          <PatientMention
-            text={newMessage}
-            cursorPosition={cursorPosition}
-            onSelect={(mentionFormat) => {
-              const textBefore = newMessage.substring(0, cursorPosition);
-              const lastAtIndex = textBefore.lastIndexOf('@');
-              if (lastAtIndex !== -1) {
-                const textAfter = newMessage.substring(cursorPosition);
-                const newText = `${newMessage.substring(0, lastAtIndex)}${mentionFormat} ${textAfter}`;
-                setNewMessage(newText);
-                setTimeout(() => {
-                  if (textareaRef.current) {
-                    const newPos = lastAtIndex + mentionFormat.length + 1;
-                    textareaRef.current.setSelectionRange(newPos, newPos);
-                    setCursorPosition(newPos);
-                  }
-                }, 0);
-              }
-            }}
-          />
-        }
-      />
+      {currentUserId && conversationKey && (
+        <DoctorComposer
+          key={`${currentUserId}:${conversationKey}`}
+          currentUserId={currentUserId}
+          conversationKey={conversationKey}
+          textareaRef={textareaRef}
+          replyState={replyState}
+          sendMessage={sendMessage}
+          notifyTyping={notifyTyping}
+          isMobile={isMobile}
+          canSaveImagesToPatient={canSaveImagesToPatient}
+        />
+      )}
     </>
   );
 
@@ -917,7 +679,187 @@ export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
         }}
         existingGroupId={selectedGroupId}
       />
+    </>
+  );
+}
 
+/** A kulcs váltásakor a csatolmányok, választók és a betegfelismerés is megszűnnek. */
+function DoctorComposer({
+  conversationKey, currentUserId, textareaRef, replyState, sendMessage,
+  notifyTyping, isMobile, canSaveImagesToPatient,
+}: Pick<UseDoctorMessagesReturn, 'sendMessage' | 'replyState' | 'canSaveImagesToPatient'> & {
+  conversationKey: string;
+  currentUserId: string;
+  textareaRef: RefObject<HTMLTextAreaElement>;
+  notifyTyping: () => void;
+  isMobile: boolean;
+}) {
+  const { showToast } = useToast();
+  const [draftVersion, setDraftVersion] = useState(0);
+  const [newMessage, setNewMessage] = useChatDraft(`${currentUserId}:doctor:${conversationKey}`);
+  const [cursorPosition, setCursorPosition] = useState(0);
+  // Automatikus felismerésből megerősített, az üzenethez kötendő betegek.
+  const [confirmedPatients, setConfirmedPatients] = useState<RecognizedPatient[]>([]);
+  const [pendingContextLinks, setPendingContextLinks] = useState<PendingContextLink[]>([]);
+
+  // Chat-képek: küldés előtt megkérdezzük, hogy a kép egy beteg dokumentumai
+  // közé is kerüljön-e (címke: chat), vagy csak az üzenetben legyen elérhető.
+  const pendingImages = usePendingChatImages();
+  const [imageDialog, setImageDialog] = useState<{ files: File[] } | { retarget: true } | null>(null);
+
+  const handleSendMessage = async () => {
+    const text = newMessage.trim();
+    if (!text && !pendingImages.hasImages) return;
+    const confirmedIds = confirmedPatients.map((patient) => patient.id);
+    const quote = replyState.replyTarget;
+    const links = pendingContextLinks;
+    setNewMessage('');
+    setCursorPosition(0);
+    setConfirmedPatients([]);
+    setPendingContextLinks([]);
+    setDraftVersion((version) => version + 1);
+    replyState.clearReply();
+
+    if (!pendingImages.hasImages) {
+      await sendMessage(text, confirmedIds, links, quote);
+      return;
+    }
+    // Az előnézetet azonnal felszabadítjuk. A képek és az első képaláírás
+    // újrapróbálása a hozzájuk tartozó buborékból történik.
+    const images = pendingImages.images;
+    pendingImages.clear();
+    for (let i = 0; i < images.length; i++) {
+      const { file, target } = images[i];
+      await sendMessage(i === 0 ? text : '', i === 0 ? confirmedIds : [],
+        i === 0 ? links : [], i === 0 ? quote : null, { file, target });
+    }
+  };
+
+  const handleImagesSelected = (files: File[]) => {
+    setImageDialog({ files });
+  };
+
+  const handleImageTargetChosen = (target: ChatImageTarget) => {
+    if (imageDialog && 'files' in imageDialog) {
+      const added = pendingImages.add(imageDialog.files, target);
+      if (added === 0) showToast('Csak képfájl csatolható az üzenethez', 'error');
+    } else {
+      pendingImages.setTargetForAll(target);
+    }
+    setImageDialog(null);
+    textareaRef.current?.focus();
+  };
+
+  const pendingImagesNote = (() => {
+    const target = pendingImages.images[0]?.target;
+    if (!target) return null;
+    if (target.kind === 'patient-document') {
+      return `Mentés a beteg dokumentumai közé: ${target.patientName || 'kiválasztott beteg'}`;
+    }
+    return 'Csak az üzenetben lesz elérhető (nem kerül beteghez)';
+  })();
+
+  return (
+    <>
+      <MessageComposer
+        value={newMessage}
+        onChange={setNewMessage}
+        onSend={handleSendMessage}
+        hasAttachments={pendingImages.hasImages}
+        onPasteFiles={handleImagesSelected}
+        sendOnEnter={!isMobile}
+        autoFocusKey={conversationKey}
+        textareaRef={textareaRef}
+        onCursorChange={setCursorPosition}
+        onTyping={notifyTyping}
+        onEscape={replyState.isReplying ? replyState.clearReply : undefined}
+        placeholder={
+          pendingImages.hasImages
+            ? 'Képaláírás (opcionális)…'
+            : 'Írja be üzenetét... (a beteg nevét automatikusan felismerjük)'
+        }
+        replyBar={
+          replyState.isReplying && replyState.replyTarget ? (
+            <ReplyComposerBar
+              quote={replyState.replyTarget}
+              onClose={replyState.clearReply}
+              senderLabelOverride={
+                replyState.replyTarget.senderId === currentUserId
+                  ? 'Te'
+                  : replyState.replyTarget.senderName ?? undefined
+              }
+            />
+          ) : undefined
+        }
+        pendingBar={
+          <>
+            <PendingChatImagesBar
+              images={pendingImages.images}
+              onRemove={pendingImages.remove}
+              note={pendingImagesNote}
+              onChangeTarget={() => setImageDialog({ retarget: true })}
+            />
+            <PatientRecognitionBar
+              key={draftVersion}
+              text={newMessage}
+              confirmed={confirmedPatients}
+              onConfirm={(p) =>
+                setConfirmedPatients((prev) =>
+                  prev.some((x) => x.id === p.id) ? prev : [...prev, p],
+                )
+              }
+              onRemove={(id) =>
+                setConfirmedPatients((prev) => prev.filter((x) => x.id !== id))
+              }
+            />
+            {pendingContextLinks.length > 0 ? (
+              <PendingContextLinksBar
+                links={pendingContextLinks}
+                onRemove={(i) => setPendingContextLinks((prev) => prev.filter((_, idx) => idx !== i))}
+              />
+            ) : null}
+          </>
+        }
+        attachSlot={
+          <>
+            <ImageAttachComposerButton
+              onFilesSelected={handleImagesSelected}
+            />
+            <DocumentLinkComposerButton
+              chatType="doctor-doctor"
+              messageText={newMessage}
+              onInsert={setNewMessage}
+            />
+            <ContextLinkComposerButton
+              pendingLinks={pendingContextLinks}
+              onAddPending={(link) => setPendingContextLinks((prev) => [...prev, link])}
+            />
+          </>
+        }
+        overlay={
+          <PatientMention
+            text={newMessage}
+            cursorPosition={cursorPosition}
+            onSelect={(mentionFormat) => {
+              const textBefore = newMessage.substring(0, cursorPosition);
+              const lastAtIndex = textBefore.lastIndexOf('@');
+              if (lastAtIndex !== -1) {
+                const textAfter = newMessage.substring(cursorPosition);
+                const newText = `${newMessage.substring(0, lastAtIndex)}${mentionFormat} ${textAfter}`;
+                setNewMessage(newText);
+                const input = textareaRef.current;
+                setTimeout(() => {
+                  if (input && textareaRef.current === input) {
+                    const newPos = lastAtIndex + mentionFormat.length + 1;
+                    textareaRef.current.setSelectionRange(newPos, newPos);
+                    setCursorPosition(newPos);
+                  }
+                }, 0);
+              }
+            }}
+          />
+        }
+      />
       <ChatImageSaveTargetDialog
         isOpen={imageDialog !== null}
         imageCount={

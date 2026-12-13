@@ -135,13 +135,7 @@ export function PatientMention({ text, cursorPosition, onSelect }: PatientMentio
   return (
     <div
       ref={suggestionsRef}
-      className="absolute z-50 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-lg shadow-lg max-h-60 overflow-y-auto"
-      style={{
-        bottom: '100%',
-        left: 0,
-        marginBottom: '4px',
-        minWidth: '200px',
-      }}
+      className="chat-mentions absolute bottom-full mb-1 -inset-x-12 z-50 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-lg shadow-lg overflow-y-auto [overflow-wrap:anywhere]"
     >
       {suggestions.map((patient, index) => (
         <div

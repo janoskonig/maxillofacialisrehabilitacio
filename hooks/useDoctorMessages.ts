@@ -1,8 +1,12 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from 'react';
 import { DoctorMessage, DoctorConversation } from '@/lib/types';
 import { getCurrentUser } from '@/lib/auth';
+import { uploadChatImage, type ChatImageTarget } from '@/lib/messaging/chat-image-upload';
+import { insertDocumentLinkIntoMessage } from '@/lib/messaging/document-link-marker';
+import { useMessageContextActions } from '@/hooks/useMessageContextActions';
+import type { PendingContextLink } from '@/components/messaging/ContextLinkAttachPicker';
 import { useToast } from '@/contexts/ToastContext';
 import type { Socket } from 'socket.io-client';
 import { useReplyState, type ReplyState } from '@/components/messaging/useReplyState';
@@ -13,7 +17,7 @@ import {
   isDoctorDirectDeliveryEvent,
   isDoctorGroupDeliveryEvent,
 } from '@/components/messaging/delivery-status-socket';
-import { incrementParentReplyCount } from '@/components/messaging/reply-count-socket';
+import { useChatMemory, useChatRows, useChatRefresh, markChatRead } from '@/hooks/useChatState';
 
 export interface Doctor {
   id: string;
@@ -49,17 +53,12 @@ export interface UseDoctorMessagesReturn {
   selectedGroupName: string | null;
 
   loading: boolean;
-  sending: boolean;
+  threadLoading: boolean;
+  history: ReturnType<typeof useChatRows<DoctorMessage>>['history'];
+  loadTarget: (messageId: string) => Promise<void>;
+  canSaveImagesToPatient: boolean;
   deletingGroup: boolean;
-  pendingMessageId: string | null;
 
-  /**
-   * Reply state (Slice 0.5). A hook saját maga birtokolja a `replyTarget`-et
-   * — a komponens a `replyState.setReplyTarget(...)`-val állítja be (a
-   * buborékon a „Válasz” gomb), és a hook `sendMessage`-e automatikusan
-   * beleszerkeszti a POST body-jába a `replyToMessageId`-t, majd sikeres
-   * küldés után törli.
-   */
   replyState: ReplyState;
   /** Kényelmi setter: meglévő `DoctorMessage`-ből épít `QuotedMessagePreview`-t. */
   startReplyTo: (message: DoctorMessage) => void;
@@ -67,7 +66,10 @@ export interface UseDoctorMessagesReturn {
   selectDoctor: (doctorId: string, doctorName: string) => void;
   selectGroup: (groupId: string, groupName: string | null) => void;
   clearSelection: () => void;
-  sendMessage: (text: string, confirmedPatientIds?: string[]) => Promise<string | null>;
+  sendMessage: (
+    text: string, confirmedPatientIds?: string[], links?: PendingContextLink[],
+    quote?: QuotedMessagePreview | null, image?: MessageImage,
+  ) => Promise<string | null>;
   /** Fázis 4.1: sikertelen (429 / hálózat) üzenet újraküldése ugyanazzal a clientMessageId-val. */
   retryMessage: (message: DoctorMessage) => Promise<boolean>;
   /** 064: egy kétértelmű beteg-említés feloldása egy elküldött üzeneten. */
@@ -77,20 +79,39 @@ export interface UseDoctorMessagesReturn {
   deleteGroup: () => Promise<boolean>;
   refreshConversations: () => Promise<void>;
   refreshGroupParticipants: () => Promise<void>;
-  setSelectedGroupName: React.Dispatch<React.SetStateAction<string | null>>;
+}
+
+type MessageImage = { file: File; target: ChatImageTarget | null };
+
+interface OutgoingMessage extends DoctorMessage {
+  upload?: MessageImage & { caption: string };
+  pendingLinks?: PendingContextLink[];
+}
+
+function belongsToConversation(message: DoctorMessage, viewer: string, peer: string | null, group: string | null) {
+  if (group) return message.groupId === group;
+  return !!peer && !message.groupId && (
+    (message.senderId === peer && message.recipientId === viewer) ||
+    (message.senderId === viewer && message.recipientId === peer)
+  );
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOptions): UseDoctorMessagesReturn {
   const { showToast } = useToast();
+  const { attachLink } = useMessageContextActions('doctor');
+  const sending = useRef(new Set<string>());
+  const participantRequest = useRef<AbortController | null>(null);
+  const listRequest = useRef(0);
+  const [canSaveImagesToPatient, setCanSaveImagesToPatient] = useState(false);
 
   // ── Data state ──────────────────────────────────────────────────────
   const [conversations, setConversations] = useState<DoctorConversation[]>([]);
-  const [messages, setMessages] = useState<DoctorMessage[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [groupParticipants, setGroupParticipants] = useState<GroupParticipant[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const unreadCount = useMemo(() =>
+    conversations.reduce((sum, conversation) => sum + (conversation.unreadCount ?? 0), 0), [conversations]);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [isGroupCreator, setIsGroupCreator] = useState(false);
 
@@ -102,9 +123,33 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
 
   // ── Loading state ───────────────────────────────────────────────────
   const [loading, setLoading] = useState(true);
-  const [sending, setSending] = useState(false);
+  const [threadLoading, setThreadLoading] = useState(false);
+  const [readRevision, setReadRevision] = useState(0);
+  const memory = useChatMemory();
+  const failedLinks = useSyncExternalStore(
+    useCallback((notify) => memory.subscribe('doctor-link-failures', notify), [memory]),
+    () => memory.failedDoctorLinks, () => memory.failedDoctorLinks,
+  );
   const [deletingGroup, setDeletingGroup] = useState(false);
-  const [pendingMessageId, setPendingMessageId] = useState<string | null>(null);
+  const threadKey = selectedGroupId ? `group:${selectedGroupId}` : selectedDoctorId ? `doc:${selectedDoctorId}` : null;
+  const activeThread = useRef<string | null>(null);
+  const selectionVersion = useRef(0);
+  const query = selectedGroupId ? `groupId=${selectedGroupId}` : `recipientId=${selectedDoctorId}`;
+  const url = `/api/doctor-messages?${query}`;
+  const key = currentUserId && threadKey ? `${currentUserId}:doctor:${threadKey}` : null;
+  const { messages: rows, setMessages, startLoad, replaceLoaded, receive, acceptSaved, isActive, history, loadTarget } =
+    useChatRows<DoctorMessage>(key, { url });
+
+  // A mentett üzenet kézbesítése és a külön kérésben csatolt linkek állapota
+  // független. Egy olvasási esemény vagy új GET ne tüntesse el az újrapróbálást.
+  const messages = useMemo(() => {
+    if (!failedLinks.size) return rows;
+    return rows.map((row) => {
+      if (row.senderId !== currentUserId || !row.clientMessageId || row.id.startsWith('pending-')) return row;
+      const pendingLinks = failedLinks.get(key + '/' + row.clientMessageId);
+      return pendingLinks ? { ...row, pendingLinks, deliveryStatus: 'failed' as const } : row;
+    });
+  }, [rows, failedLinks, currentUserId, key]);
 
   // A conversations legfrissebb pillanatképe a socket-handlerek számára.
   const conversationsRef = useRef<DoctorConversation[]>([]);
@@ -136,6 +181,7 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
   // ── Fetch helpers ───────────────────────────────────────────────────
 
   const fetchConversations = async () => {
+    const request = ++listRequest.current;
     try {
       const response = await fetch('/api/doctor-messages?conversations=true', {
         credentials: 'include',
@@ -147,136 +193,73 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
       }
 
       const data = await response.json();
-      setConversations(data.conversations || []);
+      if (request === listRequest.current) setConversations(data.conversations || []);
     } catch (error) {
       console.error('Hiba a konverzációk betöltésekor:', error);
       showToast('Hiba történt a konverzációk betöltésekor', 'error');
     }
   };
 
-  const fetchUnreadCount = async () => {
-    try {
-      const response = await fetch('/api/doctor-messages/unread-count', {
-        credentials: 'include',
-      });
-
-      if (!response.ok) {
-        throw new Error('Hiba az olvasatlan üzenetek számának lekérdezésekor');
-      }
-
-      const data = await response.json();
-      setUnreadCount(data.count || 0);
-    } catch (error) {
-      console.error('Hiba az olvasatlan üzenetek számának lekérdezésekor:', error);
-    }
-  };
-
-  // Célzott, lokális frissítés bejövő (nem aktív szálú) üzenetnél — két
-  // hálózati hívás (fetchConversations + fetchUnreadCount) helyett. Csak akkor
-  // esik vissza teljes újratöltésre, ha a szál még nincs a listában.
-  const applyIncomingDoctorMessageToConversations = (
-    msg: DoctorMessage,
-    match: { groupId?: string | null; doctorId?: string },
-  ) => {
-    const isMatch = (c: DoctorConversation) =>
-      match.groupId
-        ? c.type === 'group' && c.groupId === match.groupId
-        : c.type !== 'group' && c.doctorId === match.doctorId;
-
-    if (!conversationsRef.current.some(isMatch)) {
-      fetchConversations();
-      fetchUnreadCount();
+  // A socket és a POST ugyanabban a sorrendben és fordítva is befuthat.
+  const updatePreview = (message: DoctorMessage) => {
+    const own = message.senderId === currentUserId;
+    const peer = own ? message.recipientId : message.senderId;
+    const matches = (conversation: DoctorConversation) => message.groupId
+      ? conversation.type === 'group' && conversation.groupId === message.groupId
+      : conversation.type !== 'group' && conversation.doctorId === peer;
+    const previous = conversationsRef.current.find(matches);
+    if (!previous) {
+      void fetchConversations();
       return;
     }
-
-    setConversations((prev) => {
-      const idx = prev.findIndex(isMatch);
-      if (idx === -1) return prev;
-      const existing = prev[idx];
-      const updated: DoctorConversation = {
-        ...existing,
-        lastMessage: {
-          ...msg,
-          createdAt: new Date(msg.createdAt),
-          readAt: msg.readAt ? new Date(msg.readAt) : null,
-        },
-        unreadCount: existing.unreadCount + 1,
-      };
-      return [updated, ...prev.slice(0, idx), ...prev.slice(idx + 1)];
-    });
-    setUnreadCount((prev) => prev + 1);
+    const last = previous.lastMessage;
+    if (last && (last.id === message.id || +new Date(last.createdAt) > +new Date(message.createdAt))) return;
+    const increment = !own && !message.readAt ? 1 : 0;
+    const updated = { ...previous, lastMessage: message, unreadCount: (previous.unreadCount ?? 0) + increment };
+    const next = [updated, ...conversationsRef.current.filter((item) => !matches(item))];
+    ++listRequest.current;
+    conversationsRef.current = next;
+    setConversations(next);
   };
 
   const fetchMessages = async () => {
-    if (!selectedDoctorId) return;
-
+    if (!currentUserId || !threadKey || activeThread.current !== threadKey) return;
+    const request = startLoad();
     try {
-      const response = await fetch(`/api/doctor-messages?recipientId=${selectedDoctorId}`, {
-        credentials: 'include',
+      const response = await fetch(url, {
+        credentials: 'include', signal: request.signal, headers: { 'X-Chat-Page': 'latest' },
       });
-
-      if (!response.ok) {
-        throw new Error('Hiba az üzenetek betöltésekor');
-      }
-
+      if (!response.ok) throw new Error('Hiba az üzenetek betöltésekor');
       const data = await response.json();
-      const msgs = (data.messages || []) as DoctorMessage[];
-      setMessages(msgs.filter((m: DoctorMessage) => !m.pending));
+      if (!request.isCurrent()) return;
+      const rows = ((data.messages ?? []) as DoctorMessage[]).filter((message) =>
+        belongsToConversation(message, currentUserId, selectedDoctorId, selectedGroupId),
+      );
+      replaceLoaded(rows, data.hasMore);
+      setReadRevision((revision) => revision + 1);
     } catch (error) {
-      console.error('Hiba az üzenetek betöltésekor:', error);
-      showToast('Hiba történt az üzenetek betöltésekor', 'error');
+      if (request.isCurrent()) showToast('Hiba történt az üzenetek betöltésekor', 'error');
     } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchGroupMessages = async () => {
-    if (!selectedGroupId) return;
-
-    try {
-      const response = await fetch(`/api/doctor-messages?groupId=${selectedGroupId}`, {
-        credentials: 'include',
-      });
-
-      if (!response.ok) {
-        throw new Error('Hiba a csoportos beszélgetés üzeneteinek betöltésekor');
-      }
-
-      const data = await response.json();
-      const msgs = (data.messages || []) as DoctorMessage[];
-      const filteredMessages = msgs.filter((m: DoctorMessage) => !m.pending);
-      setMessages(filteredMessages);
-    } catch (error) {
-      console.error('Hiba a csoportos beszélgetés üzeneteinek betöltésekor:', error);
-      showToast('Hiba történt az üzenetek betöltésekor', 'error');
-    } finally {
-      setLoading(false);
+      if (request.isCurrent()) setThreadLoading(false);
     }
   };
 
   const fetchGroupParticipants = async () => {
-    if (!selectedGroupId) return;
-
+    if (!selectedGroupId || !isActive()) return;
+    participantRequest.current?.abort();
+    const request = new AbortController();
+    participantRequest.current = request;
     try {
       const response = await fetch(`/api/doctor-messages/groups/${selectedGroupId}/participants`, {
-        credentials: 'include',
+        credentials: 'include', signal: request.signal,
       });
-
-      if (!response.ok) {
-        throw new Error('Hiba a résztvevők betöltésekor');
-      }
-
+      if (!response.ok) throw new Error('Hiba a résztvevők betöltésekor');
       const data = await response.json();
+      if (request.signal.aborted || !isActive()) return;
       setGroupParticipants(data.participants || []);
-
-      if (data.createdBy && currentUserId) {
-        setIsGroupCreator(data.createdBy === currentUserId);
-      } else {
-        setIsGroupCreator(false);
-      }
+      setIsGroupCreator(!!currentUserId && data.createdBy === currentUserId);
     } catch (error) {
-      console.error('Hiba a résztvevők betöltésekor:', error);
-      setIsGroupCreator(false);
+      if (!request.signal.aborted && isActive()) setIsGroupCreator(false);
     }
   };
 
@@ -303,170 +286,89 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
 
   // A hivatkozott szál megnyitása ne töltse le újra a teljes listát.
   useEffect(() => {
+    let cancelled = false;
     const loadData = async () => {
       const user = await getCurrentUser();
+      if (cancelled) return;
       if (!user || !user.id) {
         setLoading(false);
         return;
       }
 
       setCurrentUserId(user.id);
-      await Promise.all([fetchConversations(), fetchUnreadCount()]);
-      setLoading(false);
+      setCanSaveImagesToPatient(['admin', 'fogpótlástanász', 'beutalo_orvos'].includes(user.role));
+      await fetchConversations();
+      if (!cancelled) setLoading(false);
     };
     loadData();
     fetchDoctors();
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useChatRefresh(isConnected, () => {
+    if (!currentUserId) return;
+    void fetchConversations();
+    void fetchMessages();
+  });
+
   useEffect(() => {
-    // Slice 0.7: polling lefojtva 120s safety netre — a primer kézbesítés
-    // a Socket.io `new-doctor-message` / `doctor-message-read` eseményekből
-    // jön (lásd lentebb a subscribe useEffect-ben).
-    const interval = setInterval(async () => {
-      fetchConversations();
-      fetchUnreadCount();
-      if (selectedDoctorId) {
-        fetchMessages();
-      } else if (selectedGroupId) {
-        fetchGroupMessages();
+    if (!key) return;
+    void fetchMessages();
+    if (selectedGroupId) void fetchGroupParticipants();
+    return () => participantRequest.current?.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+
+  // A lapozással be nem töltött sorokra nem küldünk olvasási nyugtát.
+  const reading = useRef(new Set<string>());
+  const unreadIds = currentUserId && !threadLoading
+    ? messages.filter((m) =>
+        UUID_RE.test(m.id) && !m.pending && m.senderId !== currentUserId &&
+        belongsToConversation(m, currentUserId, selectedDoctorId, selectedGroupId) &&
+        (selectedGroupId ? !m.readBy?.some((reader) => reader.userId === currentUserId) : !m.readAt),
+      ).map((m) => m.id).join(',')
+    : '';
+
+  useEffect(() => {
+    if (!unreadIds || !currentUserId) return;
+    const markVisible = async () => {
+      if (document.hidden || !isActive()) return;
+      const ids = unreadIds.split(',').filter((id) => !reading.current.has(id));
+      if (!ids.length) return;
+      ids.forEach((id) => reading.current.add(id));
+      try {
+        const acknowledged = new Set(await markChatRead('doctor', ids, {
+          recipientId: selectedDoctorId ?? undefined, groupId: selectedGroupId ?? undefined,
+        }));
+        if (!acknowledged.size) return;
+        const readAt = new Date();
+        setMessages((prev) => prev.map((m) => {
+          if (!acknowledged.has(m.id)) return m;
+          if (!selectedGroupId) return { ...m, readAt: m.readAt ?? readAt };
+          if (m.readBy?.some((r) => r.userId === currentUserId)) return m;
+          return { ...m, readBy: [...(m.readBy ?? []), { userId: currentUserId, userName: null, readAt }] };
+        }));
+        setConversations((prev) => prev.map((c) => {
+          const selected = selectedGroupId ? c.groupId === selectedGroupId : c.doctorId === selectedDoctorId;
+          return selected ? { ...c, unreadCount: Math.max(0, (c.unreadCount ?? 0) - acknowledged.size) } : c;
+        }));
+        window.dispatchEvent(new Event('staff-inbox-changed'));
+      } catch {
+        // A szerver által nem igazolt sorok olvasatlanok maradnak a következő frissítésig.
+      } finally {
+        ids.forEach((id) => reading.current.delete(id));
       }
-    }, 120_000);
-    return () => clearInterval(interval);
+    };
+    const timeout = setTimeout(markVisible, 500);
+    document.addEventListener('visibilitychange', markVisible);
+    return () => {
+      clearTimeout(timeout);
+      document.removeEventListener('visibilitychange', markVisible);
+    };
+    // Újrarenderelés vagy sikertelen kérés ne indítsa folyamatosan újra az időzítőt.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedDoctorId, selectedGroupId]);
-
-  // Fetch messages when doctor/group selection changes
-  useEffect(() => {
-    if (selectedDoctorId) {
-      setSelectedGroupId(null);
-      setSelectedGroupName(null);
-      setGroupParticipants([]);
-      fetchMessages();
-    } else if (selectedGroupId) {
-      setSelectedDoctorId(null);
-      setSelectedDoctorName(null);
-      fetchGroupMessages();
-      fetchGroupParticipants();
-    } else {
-      setMessages([]);
-    }
-    // Reply target conversation-specific — másik szálra váltáskor ne
-    // szivárogjon át a kiválasztott idézet.
-    replyState.clearReply();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedDoctorId, selectedGroupId]);
-
-  // Auto-mark messages as read when a conversation is open
-  useEffect(() => {
-    if (!currentUserId || loading || messages.length === 0) return;
-    if (!selectedDoctorId && !selectedGroupId) return;
-
-    const timeoutId = setTimeout(() => {
-      const unreadMessages = messages.filter(m => {
-        if (m.pending || m.id.startsWith('pending-')) return false;
-        if (!UUID_RE.test(m.id)) return false;
-
-        if (selectedDoctorId && !selectedGroupId) {
-          return !m.groupId && m.senderId === selectedDoctorId && m.recipientId === currentUserId && !m.readAt;
-        }
-
-        if (selectedGroupId) {
-          return m.groupId === selectedGroupId && m.senderId !== currentUserId &&
-            (!m.readBy || m.readBy.length === 0 || !m.readBy.some(r => r.userId === currentUserId));
-        }
-
-        return false;
-      });
-
-      if (unreadMessages.length > 0) {
-        // Optimistic update
-        setMessages(prevMessages =>
-          prevMessages.map(m => {
-            const isUnread = unreadMessages.some(um => um.id === m.id);
-            if (!isUnread) return m;
-
-            if (selectedGroupId) {
-              const alreadyRead = m.readBy?.some(r => r.userId === currentUserId);
-              if (alreadyRead) return m;
-
-              return {
-                ...m,
-                readBy: [
-                  ...(m.readBy || []),
-                  {
-                    userId: currentUserId,
-                    userName: null,
-                    readAt: new Date(),
-                  }
-                ]
-              };
-            } else {
-              return { ...m, readAt: new Date() };
-            }
-          })
-        );
-
-        // Fire API calls in parallel
-        Promise.all(
-          unreadMessages.map(msg => {
-            return fetch(`/api/doctor-messages/${msg.id}/read`, {
-              method: 'PUT',
-              credentials: 'include',
-            })
-            .then(async (response) => {
-              if (!response.ok) {
-                const errorData = await response.json().catch(() => ({}));
-                throw new Error(errorData.error || `HTTP ${response.status}`);
-              }
-
-              if (selectedGroupId) {
-                const resp = await fetch(`/api/doctor-messages?groupId=${selectedGroupId}`, {
-                  credentials: 'include',
-                });
-                if (resp.ok) {
-                  const data = await resp.json();
-                  const updatedMessage = data.messages?.find((m: DoctorMessage) => m.id === msg.id);
-                  if (updatedMessage) {
-                    setMessages(prevMessages =>
-                      prevMessages.map(m =>
-                        m.id === msg.id ? updatedMessage : m
-                      )
-                    );
-                  }
-                }
-              }
-            })
-            .catch(err => {
-              console.error(`[DoctorMessages] Hiba az üzenet ${msg.id} olvasottnak jelölésekor:`, err);
-              // Rollback optimistic update
-              setMessages(prevMessages =>
-                prevMessages.map(m => {
-                  if (m.id !== msg.id) return m;
-
-                  if (selectedGroupId) {
-                    return {
-                      ...m,
-                      readBy: m.readBy?.filter(r => r.userId !== currentUserId) || []
-                    };
-                  } else {
-                    return { ...m, readAt: null };
-                  }
-                })
-              );
-            });
-          })
-        ).then(() => {
-          void fetchConversations();
-          void fetchUnreadCount();
-          window.dispatchEvent(new Event('staff-inbox-changed'));
-        });
-      }
-    }, 500);
-
-    return () => clearTimeout(timeoutId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedDoctorId, selectedGroupId, loading, currentUserId, messages.length]);
+  }, [key, unreadIds, readRevision]);
 
   // WebSocket: listen for doctor-message-read events (group + 1:1 from 0.7).
   useEffect(() => {
@@ -524,7 +426,7 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
         socket.emit('leave-room', { groupId: `doctor-group:${selectedGroupId}` });
       }
     };
-  }, [socket, isConnected, selectedGroupId, selectedDoctorId]);
+  }, [socket, isConnected, selectedGroupId, selectedDoctorId, setMessages]);
 
   // Slice 0.7: élő new-doctor-message kézbesítés. A `user:{me}` szobához a
   // szerver auto-joinol, group szobához a fenti effect csatlakoztat.
@@ -533,39 +435,16 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
 
     const handleNewDoctorMessage = (data: { message: DoctorMessage; groupId: string | null }) => {
       const msg = data.message;
-      if (!msg || !msg.id) return;
-      if (msg.senderId === currentUserId) {
-        // A saját pending üzenetet a POST callback már lecserélte —
-        // duplikációt elkerülünk.
-        return;
+      if (!msg?.id || !currentUserId) return;
+      const message = {
+        ...msg, groupId: data.groupId ?? msg.groupId ?? null,
+        createdAt: new Date(msg.createdAt), readAt: msg.readAt ? new Date(msg.readAt) : null,
+      };
+      if (!message.groupId && message.senderId !== currentUserId && message.recipientId !== currentUserId) return;
+      updatePreview(message);
+      if (belongsToConversation(message, currentUserId, selectedDoctorId, selectedGroupId)) {
+        receive(message);
       }
-
-      if (data.groupId) {
-        // Group: csak ha jelenleg a megfelelő szálban vagyunk.
-        if (data.groupId !== selectedGroupId) {
-          applyIncomingDoctorMessageToConversations(msg, { groupId: data.groupId });
-          return;
-        }
-      } else {
-        // 1:1: csak ha jelenleg a feladóval beszélünk.
-        if (!selectedDoctorId || msg.senderId !== selectedDoctorId) {
-          applyIncomingDoctorMessageToConversations(msg, { doctorId: msg.senderId });
-          return;
-        }
-      }
-
-      setMessages(prev => {
-        if (prev.some(m => m.id === msg.id)) return prev;
-        const withNew = [
-          ...prev,
-          {
-            ...msg,
-            createdAt: new Date(msg.createdAt),
-            readAt: msg.readAt ? new Date(msg.readAt) : null,
-          },
-        ];
-        return incrementParentReplyCount(withNew, msg.replyToMessageId);
-      });
     };
 
     socket.on('new-doctor-message', handleNewDoctorMessage);
@@ -603,7 +482,7 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
     return () => {
       socket.off('doctor-message-mention-resolved', handleMentionResolved);
     };
-  }, [socket, isConnected]);
+  }, [socket, isConnected, setMessages]);
 
   // Fázis 2: realtime deliveryStatus (delivered / read) a küldő bubble-ön.
   useEffect(() => {
@@ -625,225 +504,146 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
     return () => {
       socket.off('message-delivery-status', handleDeliveryStatus);
     };
-  }, [socket, isConnected, selectedGroupId, selectedDoctorId]);
+  }, [socket, isConnected, selectedGroupId, selectedDoctorId, setMessages]);
 
   // ── Actions ─────────────────────────────────────────────────────────
 
-  const selectDoctor = (doctorId: string, doctorName: string) => {
-    if (selectedDoctorId === doctorId) return;
-    setMessages([]);
-    setSelectedDoctorId(doctorId);
-    setSelectedDoctorName(doctorName);
-    setSelectedGroupId(null);
-    setSelectedGroupName(null);
+  const { clearReply } = replyState;
+  const choose = useCallback((peer: string | null, group: string | null, name: string | null) => {
+    const next = group ? `group:${group}` : peer ? `doc:${peer}` : null;
+    if (activeThread.current === next) return;
+    activeThread.current = next;
+    selectionVersion.current++;
+    participantRequest.current?.abort();
+    setThreadLoading(!!next);
+    setSelectedDoctorId(peer);
+    setSelectedDoctorName(peer ? name : null);
+    setSelectedGroupId(group);
+    setSelectedGroupName(group ? name : null);
     setGroupParticipants([]);
-    setLoading(true);
+    setIsGroupCreator(false);
+    clearReply();
+  }, [clearReply]);
+
+  const selectDoctor = useCallback((id: string, name: string) => choose(id, null, name), [choose]);
+  const selectGroup = useCallback((id: string, name: string | null) => choose(null, id, name), [choose]);
+  const clearSelection = useCallback(() => choose(null, null, null), [choose]);
+
+  const rememberLinkFailures = (clientId: string, links: PendingContextLink[]) => {
+    const slot = key + '/' + clientId;
+    if (!links.length && !memory.failedDoctorLinks.has(slot)) return;
+    const next = new Map(memory.failedDoctorLinks);
+    if (links.length) next.set(slot, links);
+    else next.delete(slot);
+    memory.failedDoctorLinks = next;
+    memory.publish('doctor-link-failures');
   };
 
-  const selectGroup = (groupId: string, groupName: string | null) => {
-    if (selectedGroupId === groupId) return;
-    setMessages([]);
-    setSelectedGroupId(groupId);
-    setSelectedGroupName(groupName);
-    setSelectedDoctorId(null);
-    setSelectedDoctorName(null);
-    setLoading(true);
+  const attachLinks = async (id: string, clientId: string, links: PendingContextLink[]) => {
+    const attached = await Promise.all(links.map((link) => attachLink(id, link.entityType, link.entityId)));
+    const remaining = links.filter((_, index) => !attached[index]);
+    rememberLinkFailures(clientId, remaining);
+    setMessages((prev) => prev.map((m) => {
+      if (m.id !== id) return m;
+      const byId = new Map((m.contextLinks ?? []).map((link) => [link.id, link]));
+      for (const link of attached) if (link) byId.set(link.id, link);
+      return { ...m, contextLinks: Array.from(byId.values()) };
+    }));
+    return remaining.length === 0;
   };
 
-  const clearSelection = () => {
-    setSelectedDoctorId(null);
-    setSelectedDoctorName(null);
-    setSelectedGroupId(null);
-    setSelectedGroupName(null);
-    setGroupParticipants([]);
-    setMessages([]);
-  };
-
-  const sendMessage = async (text: string, confirmedPatientIds?: string[]): Promise<string | null> => {
-    if (!text.trim() || (!selectedDoctorId && !selectedGroupId)) return null;
-
-    const replyTargetSnapshot = replyState.replyTarget;
-    const replyToMessageId = replyTargetSnapshot?.id ?? null;
-
-    // Slice 0.8: kliens-oldali idempotencia kulcs. A `pending-` prefix
-    // miatt a meglévő `.startsWith('pending-')` szűrők (auto-read effect,
-    // fetchMessages) változatlanul működnek; a szerver `(sender_id,
-    // client_message_id)` UNIQUE kulcsa biztosítja, hogy a retry NEM
-    // duplikál.
-    const randomPart = (typeof crypto !== 'undefined' && crypto.randomUUID)
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const tempId = `pending-${randomPart}`;
-
+  // Az elküldött példány tartalmazza a címzettet, az idézetet és az összes
+  // kapcsolódó adatot. A válasz sosem módosítja a következő piszkozatot.
+  const postMessage = async (outgoing: OutgoingMessage): Promise<string | null> => {
+    const { id, recipientId, groupId, pendingLinks } = outgoing;
+    if (sending.current.has(id)) return null;
+    sending.current.add(id);
     try {
-      setSending(true);
-
-      const pendingMessage: DoctorMessage = {
-        id: tempId,
-        senderId: currentUserId || '',
-        recipientId: selectedDoctorId || '',
-        senderEmail: '',
-        senderName: null,
-        subject: null,
-        message: text,
-        readAt: null,
-        createdAt: new Date(),
-        pending: true,
-        replyToMessageId,
-        quotedMessage: replyTargetSnapshot ?? null,
-        // Megőrizzük a megerősített beteg-ID-kat, hogy a retry is elküldje őket.
-        mentionedPatientIds: confirmedPatientIds,
-      };
-
-      setMessages(prev => [...prev, pendingMessage]);
-      setPendingMessageId(tempId);
-
+      if (outgoing.upload) {
+        const { file, target, caption } = outgoing.upload;
+        const marker = await uploadChatImage(file, target ?? { kind: 'doctor-attachment' }, {
+          chatType: 'doctor-doctor', description: caption,
+        });
+        // Ha csak a POST hibázik, már nem kell ismét feltölteni a fájlt.
+        outgoing = { ...outgoing, upload: undefined, message: insertDocumentLinkIntoMessage(caption, marker) };
+        setMessages((prev) => prev.map((m) => m.id === id ? outgoing : m));
+      }
       const response = await fetch('/api/doctor-messages', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
-          recipientId: selectedDoctorId || undefined,
-          groupId: selectedGroupId || undefined,
+          recipientId: recipientId || undefined,
+          groupId: groupId || undefined,
           subject: null,
-          message: text,
-          replyToMessageId,
-          clientMessageId: tempId,
-          confirmedPatientIds: confirmedPatientIds ?? [],
+          message: outgoing.message,
+          replyToMessageId: outgoing.replyToMessageId,
+          clientMessageId: id,
+          confirmedPatientIds: outgoing.mentionedPatientIds ?? [],
         }),
       });
-
-      if (!response.ok) {
-        const error = await response.json().catch(() => ({}));
-        setPendingMessageId(null);
-
-        if (response.status === 429) {
-          setMessages(prev =>
-            prev.map(m =>
-              m.id === tempId
-                ? { ...m, pending: false, deliveryStatus: 'failed' }
-                : m,
-            ),
-          );
-          showToast(error.error || 'Túl sok üzenet — próbáld újra később.', 'error');
-          return null;
-        }
-
-        // Bármilyen más hiba esetén eltakarítjuk a pending buborékot.
-        setMessages(prev => prev.filter(m => m.id !== tempId));
-        throw new Error(error.error || 'Hiba az üzenet küldésekor');
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.message?.id) {
+        throw new Error(data.error || (response.status === 429
+          ? 'Túl sok üzenet, próbálja újra később.'
+          : 'Hiba az üzenet küldésekor'));
       }
-
-      const data = await response.json();
-      const savedId = data.message?.id as string | undefined;
-
-      setMessages(prev =>
-        prev.map(m =>
-          m.id === tempId
-            ? {
-                ...data.message,
-                pending: false,
-                contextLinks: data.message?.contextLinks ?? [],
-              }
-            : m,
-        ),
-      );
-      setPendingMessageId(null);
-      replyState.clearReply();
-
-      showToast('Üzenet sikeresen elküldve', 'success');
-
-      setTimeout(() => {
-        if (selectedDoctorId) {
-          fetchMessages();
-        } else if (selectedGroupId) {
-          fetchGroupMessages();
-        }
-        fetchConversations();
-      }, 500);
-
-      return savedId ?? null;
-    } catch (error: any) {
-      console.error('Hiba az üzenet küldésekor:', error);
-      showToast(error.message || 'Hiba történt az üzenet küldésekor', 'error');
+      const saved: OutgoingMessage = { ...data.message, pending: false, clientMessageId: id, pendingLinks: undefined };
+      acceptSaved(id, saved);
+      updatePreview(saved);
+      if (pendingLinks?.length) await attachLinks(saved.id, id, pendingLinks);
+      return saved.id;
+    } catch (error) {
+      // Elveszett POST-válasznál a szerver már menthette az üzenetet.
+      if (pendingLinks?.length) rememberLinkFailures(id, pendingLinks);
+      setMessages((prev) => prev.map((m) => m.id === id
+        ? { ...m, pending: false, deliveryStatus: 'failed' } : m,
+      ));
+      if (isActive()) showToast(error instanceof Error ? error.message : 'Hiba az üzenet küldésekor', 'error');
       return null;
     } finally {
-      setSending(false);
+      sending.current.delete(id);
     }
   };
 
-  const retryMessage = async (failedMessage: DoctorMessage): Promise<boolean> => {
-    if (!failedMessage.id.startsWith('pending-')) return false;
-    if (!selectedDoctorId && !selectedGroupId) return false;
+  const sendMessage: UseDoctorMessagesReturn['sendMessage'] = async (
+    text, confirmedPatientIds, links, quote = replyState.replyTarget, image,
+  ) => {
+    if ((!text.trim() && !image) || !currentUserId || !key) return null;
+    const id = `pending-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
+    const outgoing: OutgoingMessage = {
+      id, clientMessageId: id, senderId: currentUserId,
+      recipientId: selectedDoctorId, groupId: selectedGroupId,
+      senderEmail: '', senderName: null, subject: null, readAt: null,
+      message: image ? [text, '📷 Kép'].filter(Boolean).join('\n') : text,
+      upload: image ? { ...image, caption: text } : undefined,
+      createdAt: new Date(), pending: true,
+      replyToMessageId: quote?.id ?? null,
+      quotedMessage: quote,
+      mentionedPatientIds: confirmedPatientIds,
+      pendingLinks: links,
+    };
+    setMessages((prev) => [...prev, outgoing]);
+    return postMessage(outgoing);
+  };
 
-    const text = failedMessage.message;
-    const replyToMessageId = failedMessage.replyToMessageId ?? null;
-    const clientMessageId = failedMessage.id;
-    const confirmedPatientIds = failedMessage.mentionedPatientIds ?? [];
-
-    try {
-      setSending(true);
-      setMessages(prev =>
-        prev.map(m =>
-          m.id === clientMessageId
-            ? { ...m, pending: true, deliveryStatus: undefined }
-            : m,
-        ),
-      );
-
-      const response = await fetch('/api/doctor-messages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          recipientId: selectedDoctorId || undefined,
-          groupId: selectedGroupId || undefined,
-          subject: null,
-          message: text,
-          replyToMessageId,
-          clientMessageId,
-          confirmedPatientIds,
-        }),
-      });
-
-      if (!response.ok) {
-        const error = await response.json().catch(() => ({}));
-        setMessages(prev =>
-          prev.map(m =>
-            m.id === clientMessageId
-              ? { ...m, pending: false, deliveryStatus: 'failed' }
-              : m,
-          ),
-        );
-        if (response.status === 429) {
-          showToast(error.error || 'Túl sok üzenet — próbáld újra később.', 'error');
-        } else {
-          showToast(error.error || 'Újraküldés sikertelen', 'error');
-        }
-        return false;
+  const retryMessage = async (failed: OutgoingMessage): Promise<boolean> => {
+    if (!currentUserId || failed.senderId !== currentUserId || failed.deliveryStatus !== 'failed' ||
+        !belongsToConversation(failed, currentUserId, selectedDoctorId, selectedGroupId) ||
+        sending.current.has(failed.id)) return false;
+    if (!failed.id.startsWith('pending-')) {
+      // Már mentett üzenet esetén csak a sikertelenül csatolt linkeket ismételjük.
+      if (!failed.pendingLinks?.length || !failed.clientMessageId) return false;
+      sending.current.add(failed.id);
+      try {
+        return await attachLinks(failed.id, failed.clientMessageId, failed.pendingLinks);
+      } finally {
+        sending.current.delete(failed.id);
       }
-
-      const data = await response.json();
-      setMessages(prev =>
-        prev.map(m =>
-          m.id === clientMessageId ? { ...data.message, pending: false } : m,
-        ),
-      );
-      showToast('Üzenet sikeresen elküldve', 'success');
-      return true;
-    } catch (error: unknown) {
-      setMessages(prev =>
-        prev.map(m =>
-          m.id === clientMessageId
-            ? { ...m, pending: false, deliveryStatus: 'failed' }
-            : m,
-        ),
-      );
-      showToast('Újraküldés sikertelen', 'error');
-      return false;
-    } finally {
-      setSending(false);
     }
+    const outgoing = { ...failed, pending: true, deliveryStatus: undefined };
+    setMessages((prev) => prev.map((m) => m.id === outgoing.id ? outgoing : m));
+    return !!(await postMessage(outgoing));
   };
 
   // 064: egy kétértelmű beteg-említés feloldása az elküldött üzeneten. A választott
@@ -889,7 +689,7 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
 
   const createGroupConversation = async (participantIds: string[]): Promise<{ groupId: string } | null> => {
     try {
-      setLoading(true);
+      const version = selectionVersion.current;
       const response = await fetch('/api/doctor-messages/groups', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -906,12 +706,13 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
       }
 
       const data = await response.json();
+      void fetchConversations();
+      if (version !== selectionVersion.current) return null;
       showToast('Csoportos beszélgetés létrehozva', 'success');
       return { groupId: data.groupId };
     } catch (error: any) {
       console.error('Hiba a beszélgetés indításakor:', error);
       showToast(error.message || 'Hiba történt a beszélgetés indításakor', 'error');
-      setLoading(false);
       return null;
     }
   };
@@ -934,6 +735,7 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
         throw new Error(error.error || 'Hiba a csoportos beszélgetés átnevezésekor');
       }
 
+      if (!isActive()) return false;
       setSelectedGroupName(newName.trim() || null);
       showToast('Csoportos beszélgetés átnevezve', 'success');
       fetchConversations();
@@ -961,10 +763,7 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
       }
 
       showToast('Csoportos beszélgetés törölve', 'success');
-      setSelectedGroupId(null);
-      setSelectedGroupName(null);
-      setGroupParticipants([]);
-      setMessages([]);
+      if (isActive()) clearSelection();
       fetchConversations();
       return true;
     } catch (error: any) {
@@ -994,9 +793,11 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
     selectedGroupName,
 
     loading,
-    sending,
+    threadLoading,
+    canSaveImagesToPatient,
+    history,
+    loadTarget,
     deletingGroup,
-    pendingMessageId,
 
     replyState,
     startReplyTo,
@@ -1012,6 +813,5 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
     deleteGroup,
     refreshConversations: fetchConversations,
     refreshGroupParticipants: fetchGroupParticipants,
-    setSelectedGroupName,
   };
 }

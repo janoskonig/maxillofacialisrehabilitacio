@@ -191,7 +191,7 @@ export function ChatMessageBubble({
     <div
       data-message-id={message.id}
       role="article"
-      className={`group flex w-full gap-2 ${isFromMe ? 'justify-end' : 'justify-start'} ${className ?? ''}`}
+      className={`group flex w-full min-w-0 gap-2 [overflow-wrap:anywhere] ${isFromMe ? 'justify-end' : 'justify-start'} ${className ?? ''}`}
     >
       {/* Bal oldali avatar-sáv (csak nem-saját) — avatar csak a blokk alján. */}
       {!isFromMe && (
@@ -200,15 +200,14 @@ export function ChatMessageBubble({
         </div>
       )}
 
-      <div className={`flex flex-col min-w-0 max-w-[85%] sm:max-w-[80%] ${isFromMe ? 'items-end' : 'items-start'}`}>
+      <div className={`flex flex-col min-w-0 max-w-[95%] sm:max-w-[85%] ${isFromMe ? 'items-end' : 'items-start'}`}>
         {!isFromMe && showSenderLabel && isFirstInGroup && message.senderName && (
           <div className="text-xs font-medium text-gray-700 dark:text-gray-300 mb-1 px-1">{message.senderName}</div>
         )}
 
-        <div className="relative inline-flex w-fit max-w-full items-end">
-          {/* Reply akció gomb a buborék mellett — abszolút, hogy ne szűkítse a buborékot */}
+        <div className="relative inline-flex w-fit max-w-full min-w-0 items-end gap-1">
           {onReply && isFromMe && (
-            <ReplyActionButton onClick={() => onReply(message)} side="left" />
+            <ReplyActionButton onClick={() => onReply(message)} />
           )}
 
           <div className={`min-w-0 max-w-full px-3 py-2 ${bubbleStyle} ${cornerStyle}`}>
@@ -285,7 +284,7 @@ export function ChatMessageBubble({
               </div>
             )}
 
-          <div className={`text-xs mt-1 flex items-center gap-1.5 ${timeStyle}`}>
+          <div className={`text-xs mt-1 flex flex-wrap items-center gap-1.5 ${timeStyle}`}>
             <span>{format(createdAt, 'HH:mm', { locale: hu })}</span>
             {isFromMe && (
               <span className="ml-1 flex items-center gap-1">
@@ -306,7 +305,7 @@ export function ChatMessageBubble({
               <button
                 type="button"
                 onClick={() => onRetry(message)}
-                className="inline-flex items-center gap-1 ml-1 underline-offset-2 hover:underline"
+                className="inline-flex items-center gap-1 min-w-0 underline-offset-2 hover:underline"
               >
                 <RotateCcw className="w-3 h-3" /> Újraküldés
               </button>
@@ -317,7 +316,7 @@ export function ChatMessageBubble({
         </div>
 
         {onReply && !isFromMe && (
-          <ReplyActionButton onClick={() => onReply(message)} side="right" />
+          <ReplyActionButton onClick={() => onReply(message)} />
         )}
       </div>
 
@@ -345,14 +344,12 @@ function resolveDeliveryVisual(message: ChatBubbleMessage): DeliveryStatus {
   return 'sent';
 }
 
-function ReplyActionButton({ onClick, side }: { onClick: () => void; side: 'left' | 'right' }) {
+function ReplyActionButton({ onClick }: { onClick: () => void }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`absolute top-1/2 -translate-y-1/2 z-10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity p-1 rounded-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-800 text-gray-500 dark:text-gray-400 hover:text-blue-600 hover:border-blue-300 dark:hover:border-blue-700 shadow-sm ${
-        side === 'left' ? 'right-full mr-1' : 'left-full ml-1'
-      }`}
+      className="chat-reply mobile-touch-target shrink-0 self-center grid place-items-center rounded-full text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-blue-600 transition-opacity"
       aria-label="Válasz erre az üzenetre"
       title="Válasz"
     >

@@ -15,7 +15,7 @@ export function applyDeliveryStatusUpdate<T extends MessageWithDelivery>(
   event: MessageDeliveryStatusEvent,
 ): T[] {
   return messages.map((m) => {
-    if (m.id !== event.messageId) return m;
+    if (m.id !== event.messageId || m.deliveryStatus === 'failed' || (event.deliveryStatus === 'delivered' && (m.readAt || m.deliveryStatus === 'read'))) return m;
     return {
       ...m,
       deliveryStatus: event.deliveryStatus,

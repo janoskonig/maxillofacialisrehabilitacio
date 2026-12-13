@@ -17,12 +17,6 @@ export function MessageSearchModal() {
   const { filters, hits, total, loading, error, setQuery, patchFilters, resetFilters } =
     useMessageSearch(preferredChannel, {
       enabled: isOpen,
-      defaultFilters: {
-        patientId: defaultScope?.patientId,
-        recipientId: defaultScope?.recipientId,
-        groupId: defaultScope?.groupId,
-        doctorId: defaultScope?.doctorId,
-      },
     });
 
   useEffect(() => {

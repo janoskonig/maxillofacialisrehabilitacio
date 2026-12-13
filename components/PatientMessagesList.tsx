@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback, useMemo, type RefObject } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { MessageCircle, Search, User, X } from 'lucide-react';
 import { useToast } from '@/contexts/ToastContext';
 import { useRouter } from 'next/navigation';
@@ -10,67 +10,21 @@ import { useSocket } from '@/contexts/SocketContext';
 import { MessagesShell } from './mobile/MessagesShell';
 import { useBreakpoint } from '@/hooks/useBreakpoint';
 import { useTypingIndicator } from '@/hooks/useTypingIndicator';
-import { type ChatBubbleMessage } from './messaging/ChatMessageBubble';
 import { Avatar } from './messaging/Avatar';
 import { MessageThread } from './messaging/MessageThread';
 import { MessageComposer } from './messaging/MessageComposer';
 import { ConversationList, type ConversationVM } from './messaging/ConversationList';
 import { ReplyComposerBar } from './messaging/ReplyComposerBar';
-import { useReplyState } from './messaging/useReplyState';
-import { buildQuotedMessagePreview } from '@/lib/message-reply';
-import type { QuotedMessagePreview, MessageDeliveryStatusEvent } from '@/lib/types/messaging';
-import {
-  applyDeliveryStatusUpdate,
-  isPatientChannelDeliveryEvent,
-} from './messaging/delivery-status-socket';
-import { incrementParentReplyCount } from './messaging/reply-count-socket';
-import { useReplyThreadCollapse } from './messaging/useReplyThreadCollapse';
-import { filterMessagesByThreadCollapse } from '@/lib/messaging/reply-thread-visibility';
 import { DocumentLinkComposerButton } from './messaging/DocumentLinkComposerButton';
 import { ContextLinkComposerButton } from './messaging/ContextLinkComposerButton';
 import { PendingContextLinksBar } from './messaging/PendingContextLinksBar';
-import type { PendingContextLink } from './messaging/ContextLinkAttachPicker';
-import { useMessageContextActions } from '@/hooks/useMessageContextActions';
-import type { MessageContextLink, MessageSearchHit } from '@/lib/types/messaging';
 import { MessageSearchButton } from './messaging/MessageSearchButton';
-import { useRegisterMessageSearch } from '@/hooks/useRegisterMessageSearch';
-import type { MessageSearchHandler } from '@/contexts/MessageSearchContext';
 import { humanizeMessagePreview } from '@/lib/messaging/message-preview-text';
-import { usePendingChatImages } from '@/hooks/usePendingChatImages';
-import { sendPendingChatImages } from '@/lib/messaging/chat-image-upload';
 import { ImageAttachComposerButton } from './messaging/ImageAttachComposerButton';
 import { PendingChatImagesBar } from './messaging/PendingChatImagesBar';
-
-interface Message {
-  id: string;
-  patientId: string;
-  senderType: 'doctor' | 'patient';
-  senderId: string;
-  senderEmail: string;
-  subject: string | null;
-  message: string;
-  readAt: Date | null;
-  createdAt: Date;
-  pending?: boolean;
-  replyToMessageId?: string | null;
-  quotedMessage?: QuotedMessagePreview | null;
-  replyCount?: number;
-  deliveryStatus?: 'sent' | 'delivered' | 'read' | 'failed';
-  contextLinks?: MessageContextLink[];
-}
-
-interface Patient {
-  id: string;
-  nev: string;
-  email: string | null;
-}
-
-interface Conversation {
-  patientId: string;
-  patientName: string;
-  lastMessage: Message | null;
-  unreadCount: number;
-}
+import { usePatientThreadView } from '@/hooks/usePatientThreadView';
+import { usePatientConversations } from '@/hooks/usePatientConversations';
+import { usePatientChatSearch } from '@/hooks/usePatientChatSearch';
 
 export function PatientMessagesList({ initialConversationId, onLeaveLinkedThread }: {
   initialConversationId?: string | null;
@@ -78,796 +32,64 @@ export function PatientMessagesList({ initialConversationId, onLeaveLinkedThread
 }) {
   const router = useRouter();
   const { showToast } = useToast();
-  const { socket, isConnected, joinRoom, leaveRoom } = useSocket();
-  
-  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
-  const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
-  const [selectedPatientName, setSelectedPatientName] = useState<string | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadingMessages, setLoadingMessages] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [newMessage, setNewMessage] = useState('');
-  const [unreadCount, setUnreadCount] = useState(0);
+  const { socket, isConnected } = useSocket();
+  const [user, setUser] = useState<Awaited<ReturnType<typeof getCurrentUser>>>(null);
+  const currentUserId = user?.id ?? null;
+  const isAdmin = user?.role === 'admin';
+  const canSendImages = isAdmin || user?.role === 'fogpótlástanász' || user?.role === 'beutalo_orvos';
+  const isMobile = useBreakpoint() === 'mobile';
+  const [selected, setSelected] = useState<{ id: string; name: string } | null>(null);
   const [showPatientSelector, setShowPatientSelector] = useState(false);
   const [patientSearchQuery, setPatientSearchQuery] = useState('');
-  const [availablePatients, setAvailablePatients] = useState<Patient[]>([]);
-  const [loadingPatients, setLoadingPatients] = useState(false);
-  
-  const messagesContainerRef = useRef<HTMLDivElement>(null);
-  const messagesLoadedRef = useRef<Set<string>>(new Set());
-  // A conversations legfrissebb pillanatképe a socket-handlerek számára (renderfüggetlen).
-  const conversationsRef = useRef<Conversation[]>([]);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const [pendingContextLinks, setPendingContextLinks] = useState<PendingContextLink[]>([]);
-  const { attachLink, removeLink } = useMessageContextActions('patient');
-
-  // Chat-képek: a kiválasztott beteg dokumentumai közé kerülnek (címke: chat),
-  // az üzenet a dokumentum-markert hordozza.
-  const pendingImages = usePendingChatImages();
-  const { clear: clearPendingImages } = pendingImages;
-  const [currentUserRole, setCurrentUserRole] = useState<string | null>(null);
-  // Beteg-dokumentum feltöltésre jogosult szerepkörök (lásd /api/patients/[id]/documents POST).
-  const canSendImages =
-    currentUserRole === 'admin' ||
-    currentUserRole === 'fogpótlástanász' ||
-    currentUserRole === 'beutalo_orvos';
-
-  // Hooks must be called unconditionally at the top level
-  const breakpoint = useBreakpoint();
-  const isMobile = breakpoint === 'mobile';
-
-  // Slice 0.6: reply state — staff inbox (több beteg-szál, váltáskor reset).
-  const replyState = useReplyState();
+  const search = usePatientChatSearch(showPatientSelector, patientSearchQuery);
+  const selectedPatientId = showPatientSelector ? null : selected?.id ?? null;
+  const selectedPatientName = selected?.name ?? null;
 
   useEffect(() => {
-    replyState.clearReply();
-    setPendingContextLinks([]);
-    clearPendingImages();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedPatientId]);
-
-  const startReplyTo = useCallback((message: Message) => {
-    const quote: QuotedMessagePreview = buildQuotedMessagePreview({
-      id: message.id,
-      channel: 'patient',
-      senderId: message.senderId,
-      senderName: message.senderType === 'doctor'
-        ? message.senderEmail || 'Orvos'
-        : selectedPatientName || 'Beteg',
-      message: message.message,
-      createdAt: message.createdAt,
+    let cancelled = false;
+    void getCurrentUser().then(next => {
+      if (cancelled) return;
+      if (next?.id) setUser(next);
+      else router.push('/login');
     });
-    replyState.setReplyTarget(quote);
-    textareaRef.current?.focus();
-  }, [selectedPatientName, replyState]);
+    return () => { cancelled = true; };
+  }, [router]);
 
-  const scrollToMessage = useCallback((messageId: string): boolean => {
-    const el = messagesContainerRef.current?.querySelector<HTMLElement>(
-      `[data-message-id="${messageId}"]`,
-    );
-    if (!el) return false;
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    el.classList.add('ring-2', 'ring-blue-400', 'rounded-lg');
-    window.setTimeout(() => {
-      el.classList.remove('ring-2', 'ring-blue-400', 'rounded-lg');
-    }, 1600);
-    return true;
+  const { conversations, loading, updatePreview, reduceUnread } = usePatientConversations({
+    viewerId: currentUserId, isAdmin,
+  });
+  const select = useCallback((id: string, name: string) => {
+    setSelected(prev => prev?.id === id && prev.name === name ? prev : { id, name });
+    setShowPatientSelector(false);
+    setPatientSearchQuery('');
   }, []);
+  const handleSelectPatient = useCallback((id: string) => {
+    const conv = conversations.find(c => c.id === id);
+    if (conv) select(id, conv.name);
+  }, [conversations, select]);
 
-  const scrollToFirstReply = useCallback(
-    (parentId: string) => {
-      const firstReply = messages.find((m) => m.replyToMessageId === parentId);
-      if (firstReply) scrollToMessage(firstReply.id);
+  const {
+    key, threadProps, newMessage, setNewMessage, unreadCount, replyState, pendingImages,
+    pendingContextLinks, setPendingContextLinks, handleRemoveContextLink, handleImagesSelected,
+    handleSendMessage, sending, textareaRef, autoFocusKey,
+  } = usePatientThreadView({
+    patientId: selectedPatientId, viewerId: currentUserId, isAdmin, name: selectedPatientName,
+    onSaved: row => updatePreview(row, selectedPatientName),
+    onRead: count => { if (selectedPatientId) reduceUnread(selectedPatientId, count); },
+    searchId: 'patient-messages-inbox',
+    prepareHit: async hit => {
+      if (hit.channel !== 'patient' || !hit.patientId) return;
+      const conv = conversations.find(c => c.id === hit.patientId);
+      select(hit.patientId, conv?.name ?? hit.patientName ?? 'Beteg');
     },
-    [messages, scrollToMessage],
-  );
-
-  const { collapsedRoots, isCollapsed, toggleThread, resetThreads } = useReplyThreadCollapse();
-  const visibleMessages = useMemo(
-    () => filterMessagesByThreadCollapse(messages, collapsedRoots),
-    [messages, collapsedRoots],
-  );
-  const handleReplyThreadToggle = useCallback(
-    (parentId: string) => {
-      const wasCollapsed = isCollapsed(parentId);
-      toggleThread(parentId);
-      if (wasCollapsed) scrollToFirstReply(parentId);
-    },
-    [isCollapsed, toggleThread, scrollToFirstReply],
-  );
-
-  const messageById = useMemo(() => {
-    const map = new Map<string, Message>();
-    for (const m of messages) map.set(m.id, m);
-    return map;
-  }, [messages]);
-
-  // Gépel-indikátor (a beteg szálban). Jelenlét nincs — a beteg nem staff.
+  });
   const typingConversation = useMemo(
-    () => (selectedPatientId ? { patientId: selectedPatientId } : null),
+    () => selectedPatientId ? { patientId: selectedPatientId } : null,
     [selectedPatientId],
   );
   const { typingLabel, notifyTyping } = useTypingIndicator({
-    socket,
-    isConnected,
-    conversation: typingConversation,
-    currentUserId,
-    peerName: selectedPatientName,
+    socket, isConnected, conversation: typingConversation, currentUserId, peerName: selectedPatientName,
   });
-
-  // Csatorna-független buborék-shape. Orvos üzenetei JOBBRA (saját), beteg BALRA.
-  const bubbleMessages = useMemo<ChatBubbleMessage[]>(
-    () =>
-      visibleMessages.map((message) => {
-        const isFromMe = currentUserId
-          ? message.senderType === 'doctor' && message.senderId === currentUserId
-          : message.senderType === 'doctor';
-        const isPending = message.pending === true;
-        const isFailed = message.deliveryStatus === 'failed';
-        const senderName = isFromMe
-          ? message.senderEmail || 'Én'
-          : selectedPatientName || 'Beteg';
-
-        return {
-          id: message.id,
-          message: message.message,
-          createdAt: message.createdAt,
-          senderId: message.senderId,
-          senderName,
-          isFromMe,
-          replyToMessageId: message.replyToMessageId ?? null,
-          quotedMessage: message.quotedMessage ?? null,
-          replyCount: message.replyCount ?? 0,
-          deliveryStatus: isPending
-            ? 'pending'
-            : isFailed
-              ? 'failed'
-              : message.deliveryStatus ?? (message.readAt ? 'read' : 'sent'),
-          readAt: message.readAt ?? null,
-          contextLinks: message.contextLinks ?? [],
-        };
-      }),
-    [visibleMessages, currentUserId, selectedPatientName],
-  );
-
-  useEffect(() => {
-    resetThreads();
-  }, [selectedPatientId, resetThreads]);
-
-  // Get current user
-  useEffect(() => {
-    const fetchUser = async () => {
-      try {
-        const user = await getCurrentUser();
-        if (user && user.id) {
-          setCurrentUserId(user.id);
-        }
-        if (user) {
-          setCurrentUserRole(user.role);
-        }
-      } catch (error) {
-        console.error('Hiba a felhasználó betöltésekor:', error);
-      }
-    };
-    fetchUser();
-  }, []);
-
-  // Fetch conversations via single batch API call
-  const fetchConversations = useCallback(async () => {
-    try {
-      const response = await fetch('/api/messages/conversations', {
-        credentials: 'include',
-      });
-
-      if (!response.ok) {
-        throw new Error('Hiba a konverzációk betöltésekor');
-      }
-
-      const data = await response.json();
-      const conversationsList: Conversation[] = (data.conversations || []).map((c: any) => ({
-        patientId: c.patientId,
-        patientName: c.patientName,
-        lastMessage: c.lastMessage
-          ? {
-              id: c.lastMessage.id,
-              patientId: c.lastMessage.patientId,
-              senderType: c.lastMessage.senderType,
-              senderId: c.lastMessage.senderId,
-              senderEmail: c.lastMessage.senderEmail,
-              subject: c.lastMessage.subject,
-              message: c.lastMessage.message,
-              readAt: c.lastMessage.readAt ? new Date(c.lastMessage.readAt) : null,
-              createdAt: new Date(c.lastMessage.createdAt),
-            }
-          : null,
-        unreadCount: c.unreadCount ?? 0,
-      }));
-
-      setConversations(conversationsList);
-    } catch (error) {
-      console.error('Hiba a konverzációk betöltésekor:', error);
-      showToast('Hiba történt a konverzációk betöltésekor', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [showToast]);
-
-  // conversationsRef szinkronban tartása (a socket-handlerek a ref-et olvassák).
-  useEffect(() => {
-    conversationsRef.current = conversations;
-  }, [conversations]);
-
-  // Célzott, lokális frissítés bejövő üzenetnél — teljes refetch helyett.
-  // Csak akkor esik vissza teljes újratöltésre, ha a beszélgetés még ismeretlen (új szál).
-  const applyIncomingMessageToConversations = useCallback(
-    (message: Message, patientId: string, isActiveConversation: boolean) => {
-      const known = conversationsRef.current.some((c) => c.patientId === patientId);
-      if (!known) {
-        fetchConversations();
-        return;
-      }
-      setConversations((prev) => {
-        const idx = prev.findIndex((c) => c.patientId === patientId);
-        if (idx === -1) return prev;
-        const existing = prev[idx];
-        const incrementUnread =
-          !isActiveConversation && message.senderType === 'patient' && !message.readAt;
-        const updated: Conversation = {
-          ...existing,
-          lastMessage: message,
-          unreadCount: incrementUnread ? existing.unreadCount + 1 : existing.unreadCount,
-        };
-        // A frissített beszélgetés a lista tetejére kerül (mint a szerver rendezése).
-        return [updated, ...prev.slice(0, idx), ...prev.slice(idx + 1)];
-      });
-    },
-    [fetchConversations],
-  );
-
-  // Fetch available patients for new chat
-  const fetchAvailablePatients = useCallback(async () => {
-    if (!showPatientSelector) return;
-    
-    setLoadingPatients(true);
-    try {
-      const response = await fetch('/api/patients?limit=1000', {
-        credentials: 'include',
-      });
-
-      if (!response.ok) {
-        throw new Error('Hiba a betegek betöltésekor');
-      }
-
-      const data = await response.json();
-      const patientsWithEmail = (data.patients || []).filter(
-        (p: Patient) => p.email && p.email.trim() !== ''
-      );
-      setAvailablePatients(patientsWithEmail);
-    } catch (error) {
-      console.error('Hiba a betegek betöltésekor:', error);
-      showToast('Hiba történt a betegek betöltésekor', 'error');
-    } finally {
-      setLoadingPatients(false);
-    }
-  }, [showPatientSelector, showToast]);
-
-  // Fetch patients when selector is shown
-  useEffect(() => {
-    if (showPatientSelector) {
-      fetchAvailablePatients();
-    }
-  }, [showPatientSelector, fetchAvailablePatients]);
-
-  // Initial load
-  useEffect(() => {
-    fetchConversations();
-
-    // Biztonsági poll a socket-frissítések mellé — de csak ha a fül látható,
-    // így háttérben nincs felesleges hálózati/CPU terhelés.
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      fetchConversations();
-    }, 15_000);
-
-    return () => clearInterval(interval);
-  }, [fetchConversations]);
-
-  // Fetch messages for selected patient
-  const fetchMessages = useCallback(async (patientId: string) => {
-    if (!patientId) return;
-
-    setLoadingMessages(true);
-    try {
-      const response = await fetch(`/api/messages?patientId=${patientId}`, {
-        credentials: 'include',
-      });
-
-      if (!response.ok) {
-        throw new Error('Hiba az üzenetek betöltésekor');
-      }
-
-      const data = await response.json();
-      const loadedMessages = (data.messages || []).reverse() as Message[];
-      
-      loadedMessages.forEach(msg => messagesLoadedRef.current.add(msg.id));
-      
-      setMessages(loadedMessages);
-      
-      const unread = loadedMessages.filter(
-        (m: Message) => m.senderType === 'patient' && !m.readAt
-      ).length;
-      setUnreadCount(unread);
-    } catch (error) {
-      console.error('Hiba az üzenetek betöltésekor:', error);
-      showToast('Hiba történt az üzenetek betöltésekor', 'error');
-    } finally {
-      setLoadingMessages(false);
-    }
-  }, [showToast]);
-
-  // Load messages and setup WebSocket when patient selected
-  useEffect(() => {
-    if (selectedPatientId) {
-      fetchMessages(selectedPatientId);
-      
-      if (isConnected) {
-        joinRoom(selectedPatientId);
-        return () => leaveRoom(selectedPatientId);
-      }
-      // Kapcsolat nélkül csak az épp megnyitott szálat frissítsük.
-      const interval = setInterval(() => {
-        if (!document.hidden) void fetchMessages(selectedPatientId);
-      }, 15_000);
-      return () => clearInterval(interval);
-    } else {
-      setMessages([]);
-      messagesLoadedRef.current.clear();
-    }
-  }, [selectedPatientId, isConnected, joinRoom, leaveRoom, fetchMessages]);
-
-  // WebSocket: Listen for new messages
-  useEffect(() => {
-    if (!socket || !selectedPatientId) return;
-
-    const handleNewMessage = (data: { message: Message; patientId: string }) => {
-      const normalizedMessage: Message = {
-        ...data.message,
-        createdAt: new Date(data.message.createdAt),
-        readAt: data.message.readAt ? new Date(data.message.readAt) : null,
-      };
-
-      if (data.patientId !== selectedPatientId) {
-        // Másik beteg szála: csak az érintett beszélgetést frissítjük lokálisan.
-        applyIncomingMessageToConversations(normalizedMessage, data.patientId, false);
-        return;
-      }
-
-      if (messagesLoadedRef.current.has(data.message.id)) {
-        return;
-      }
-
-      messagesLoadedRef.current.add(data.message.id);
-
-      setMessages(prev => {
-        if (prev.some(m => m.id === data.message.id)) {
-          return prev;
-        }
-        const withNew = [...prev, {
-          ...data.message,
-          createdAt: new Date(data.message.createdAt),
-          readAt: data.message.readAt ? new Date(data.message.readAt) : null,
-        }];
-        return incrementParentReplyCount(withNew, data.message.replyToMessageId);
-      });
-
-      if (data.message.senderType === 'patient' && !data.message.readAt) {
-        setUnreadCount(prev => prev + 1);
-      }
-
-      // A nyitott beszélgetés utolsó üzenetét lokálisan frissítjük (nincs hálózati kör).
-      applyIncomingMessageToConversations(normalizedMessage, data.patientId, true);
-    };
-
-    const handleMessageRead = (data: { messageId: string; patientId: string }) => {
-      if (data.patientId !== selectedPatientId) return;
-
-      setMessages(prev =>
-        prev.map(m =>
-          m.id === data.messageId
-            ? { ...m, readAt: new Date(), deliveryStatus: 'read' as const }
-            : m
-        )
-      );
-
-      setUnreadCount(prev => Math.max(0, prev - 1));
-    };
-
-    const handleDeliveryStatus = (event: MessageDeliveryStatusEvent) => {
-      if (!selectedPatientId || !isPatientChannelDeliveryEvent(event, selectedPatientId)) return;
-      setMessages((prev) => applyDeliveryStatusUpdate(prev, event));
-    };
-
-    socket.on('new-message', handleNewMessage);
-    socket.on('message-read', handleMessageRead);
-    socket.on('message-delivery-status', handleDeliveryStatus);
-
-    return () => {
-      socket.off('new-message', handleNewMessage);
-      socket.off('message-read', handleMessageRead);
-      socket.off('message-delivery-status', handleDeliveryStatus);
-    };
-  }, [socket, selectedPatientId, applyIncomingMessageToConversations]);
-
-  // Auto-mark patient messages as read when conversation opens
-  // Egyszerűbb és megbízhatóbb: amikor a beszélgetés megnyílik, jelöljük olvasottnak az összes olvasatlant
-  useEffect(() => {
-    if (messages.length === 0 || loadingMessages || !selectedPatientId) {
-      console.log('[PatientMessagesList] Auto-mark skipped:', { loadingMessages, messagesLength: messages.length, selectedPatientId });
-      return;
-    }
-
-    console.log('[PatientMessagesList] Auto-mark triggered:', { selectedPatientId, messagesCount: messages.length });
-
-    // Várunk egy kicsit, hogy biztosan renderelődtek az üzenetek
-    const timeoutId = setTimeout(() => {
-      // Mark all unread patient messages as read immediately when loaded
-      const unreadPatientMessages = messages.filter(
-        m => m.patientId === selectedPatientId && m.senderType === 'patient' &&
-             !m.readAt && 
-             !m.pending && 
-             !m.id.startsWith('pending-') &&
-             /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(m.id)
-      );
-      
-      console.log('[PatientMessagesList] Unread messages found:', unreadPatientMessages.length, unreadPatientMessages.map(m => ({ id: m.id, readAt: m.readAt })));
-      
-      if (unreadPatientMessages.length > 0) {
-        // Mark as read optimistically
-        setMessages(prevMessages => 
-          prevMessages.map(m => 
-            unreadPatientMessages.some(um => um.id === m.id) 
-              ? { ...m, readAt: new Date() } 
-              : m
-          )
-        );
-        
-        setUnreadCount(prev => Math.max(0, prev - unreadPatientMessages.length));
-        
-        // Send API requests to mark as read
-        Promise.all(
-          unreadPatientMessages.map(msg => {
-            console.log('[PatientMessagesList] Marking message as read:', msg.id);
-            return fetch(`/api/messages/${msg.id}/read`, {
-              method: 'PUT',
-              credentials: 'include',
-            })
-            .then(async (response) => {
-              if (!response.ok) {
-                const errorData = await response.json().catch(() => ({}));
-                throw new Error(errorData.error || `HTTP ${response.status}`);
-              }
-              console.log('[PatientMessagesList] Message marked as read successfully:', msg.id);
-            })
-            .catch(err => {
-              console.error(`[PatientMessagesList] Hiba az üzenet ${msg.id} olvasottnak jelölésekor:`, err);
-              // Revert on error
-              setMessages(prevMessages => 
-                prevMessages.map(m => 
-                  m.id === msg.id ? { ...m, readAt: null } : m
-                )
-              );
-              setUnreadCount(prev => prev + 1);
-            });
-          })
-        ).then(() => {
-          fetchConversations(); // Refresh conversations after marking as read
-          window.dispatchEvent(new Event('staff-inbox-changed'));
-        });
-      }
-    }, 500); // 500ms delay, hogy biztosan renderelődtek az üzenetek
-
-    return () => clearTimeout(timeoutId);
-    // A sikertelen, visszaállított jelölést ne küldjük újra folyamatosan.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedPatientId, loadingMessages, messages.length, fetchConversations]);
-
-  const postPatientMessage = useCallback(
-    async (
-      tempId: string,
-      text: string,
-      replyToMessageId: string | null,
-      targetPatientId: string,
-    ): Promise<string | null> => {
-      const response = await fetch('/api/messages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          patientId: targetPatientId,
-          subject: null,
-          message: text,
-          replyToMessageId,
-          clientMessageId: tempId,
-        }),
-      });
-
-      if (!response.ok) {
-        const error = await response.json().catch(() => ({}));
-        if (response.status === 429) {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === tempId ? { ...m, pending: false, deliveryStatus: 'failed' } : m,
-            ),
-          );
-          showToast(error.error || 'Túl sok üzenet — próbáld újra később.', 'error');
-          return null;
-        }
-        setMessages((prev) => prev.filter((m) => m.id !== tempId));
-        throw new Error(error.error || 'Hiba az üzenet küldésekor');
-      }
-
-      const data = await response.json();
-      if (data.message) {
-        messagesLoadedRef.current.add(data.message.id);
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === tempId
-              ? {
-                  ...data.message,
-                  createdAt: new Date(data.message.createdAt),
-                  readAt: data.message.readAt ? new Date(data.message.readAt) : null,
-                  pending: false,
-                  contextLinks: data.message.contextLinks ?? [],
-                }
-              : m,
-          ),
-        );
-        return data.message.id as string;
-      }
-      return null;
-    },
-    [showToast],
-  );
-
-  /**
-   * Egy szöveges üzenet küldése optimista buborékkal. `attachPending` = az
-   * első (vagy egyetlen) üzenethez kötjük a függő kontextus-linkeket.
-   * `false` = a POST 429-cel elutasította (a buborék „sikertelen” marad);
-   * más hibánál dob (a hívó toastol).
-   */
-  const sendTextMessage = async (textToSend: string, attachPending: boolean): Promise<boolean> => {
-    if (!selectedPatientId) return false;
-
-    const replyTargetSnapshot = replyState.replyTarget;
-    const replyToMessageId = replyTargetSnapshot?.id ?? null;
-
-    const randomPart =
-      typeof crypto !== 'undefined' && crypto.randomUUID
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const tempId = `pending-${randomPart}`;
-
-    const pendingMessage: Message = {
-      id: tempId,
-      patientId: selectedPatientId,
-      senderType: 'doctor',
-      senderId: currentUserId || '',
-      senderEmail: '',
-      subject: null,
-      message: textToSend,
-      readAt: null,
-      createdAt: new Date(),
-      pending: true,
-      replyToMessageId,
-      quotedMessage: replyTargetSnapshot ?? null,
-    };
-    setMessages((prev) => [...prev, pendingMessage]);
-
-    const pendingSnapshot = attachPending ? [...pendingContextLinks] : [];
-    const messageId = await postPatientMessage(
-      tempId,
-      textToSend,
-      replyToMessageId,
-      selectedPatientId,
-    );
-    if (!messageId) return false;
-
-    if (pendingSnapshot.length > 0) {
-      const attached: MessageContextLink[] = [];
-      for (const p of pendingSnapshot) {
-        const link = await attachLink(messageId, p.entityType, p.entityId);
-        if (link) attached.push(link);
-      }
-      if (attached.length > 0) {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === messageId
-              ? { ...m, contextLinks: [...(m.contextLinks ?? []), ...attached] }
-              : m,
-          ),
-        );
-      }
-      setPendingContextLinks([]);
-    }
-    replyState.clearReply();
-    return true;
-  };
-
-  const handleSendMessage = async () => {
-    // Képek várnak küldésre: képenként megy egy üzenet (az első a képaláírással).
-    if (pendingImages.hasImages) {
-      await handleSendPendingImages();
-      return;
-    }
-
-    const textToSend = newMessage.trim();
-    if (!textToSend || !selectedPatientId) {
-      showToast('Kérjük, válasszon beteget és írjon üzenetet', 'error');
-      return;
-    }
-
-    try {
-      setSending(true);
-      const ok = await sendTextMessage(textToSend, true);
-      if (!ok) return;
-
-      setNewMessage('');
-      showToast('Üzenet sikeresen elküldve', 'success');
-      fetchConversations();
-    } catch (error: unknown) {
-      console.error('Hiba az üzenet küldésekor:', error);
-      const message = error instanceof Error ? error.message : 'Hiba történt az üzenet küldésekor';
-      showToast(message, 'error');
-    } finally {
-      setSending(false);
-    }
-  };
-
-  /**
-   * Képek küldése a betegnek: a kép a beteg dokumentumai közé kerül (címke:
-   * chat), majd az üzenet a dokumentum-markerrel megy el. Az első kép viszi a
-   * képaláírást és a függő kontextus-linkeket.
-   */
-  const handleSendPendingImages = async () => {
-    if (!selectedPatientId) {
-      showToast('Kérjük, válasszon beteget', 'error');
-      return;
-    }
-    const caption = newMessage.trim();
-    const target = {
-      kind: 'patient-document' as const,
-      patientId: selectedPatientId,
-      patientName: selectedPatientName,
-    };
-
-    setSending(true);
-    try {
-      const allSent = await sendPendingChatImages({
-        images: pendingImages.images,
-        caption,
-        chatType: 'patient-doctor',
-        defaultTarget: target,
-        update: pendingImages.update,
-        remove: pendingImages.remove,
-        onError: (message) => showToast(message, 'error'),
-        sendText: async (text, index) => {
-          try {
-            return await sendTextMessage(text, index === 0);
-          } catch (error: unknown) {
-            console.error('Hiba a kép üzenet küldésekor:', error);
-            return false;
-          }
-        },
-      });
-      if (allSent) {
-        setNewMessage('');
-        showToast('Kép elküldve és a beteg dokumentumai közé mentve', 'success');
-        fetchConversations();
-      }
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const handleImagesSelected = (files: File[]) => {
-    if (!selectedPatientId) return;
-    const added = pendingImages.add(files, {
-      kind: 'patient-document',
-      patientId: selectedPatientId,
-      patientName: selectedPatientName,
-    });
-    if (added === 0) showToast('Csak képfájl csatolható az üzenethez', 'error');
-  };
-
-  const retryFailedMessage = useCallback(
-    async (failedMessage: Message): Promise<void> => {
-      if (!failedMessage.id.startsWith('pending-') || !selectedPatientId) return;
-
-      try {
-        setSending(true);
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === failedMessage.id
-              ? { ...m, pending: true, deliveryStatus: undefined }
-              : m,
-          ),
-        );
-
-        const messageId = await postPatientMessage(
-          failedMessage.id,
-          failedMessage.message,
-          failedMessage.replyToMessageId ?? null,
-          selectedPatientId,
-        );
-        if (messageId) {
-          replyState.clearReply();
-          showToast('Üzenet sikeresen elküldve', 'success');
-          fetchConversations();
-        }
-      } catch (error: unknown) {
-        console.error('Hiba az üzenet újraküldésekor:', error);
-        const message = error instanceof Error ? error.message : 'Újraküldés sikertelen';
-        showToast(message, 'error');
-      } finally {
-        setSending(false);
-      }
-    },
-    [postPatientMessage, replyState, selectedPatientId, showToast, fetchConversations],
-  );
-
-  const handleRemoveContextLink = useCallback(
-    async (messageId: string, linkId: string) => {
-      const ok = await removeLink(messageId, linkId);
-      if (!ok) return;
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === messageId
-            ? { ...m, contextLinks: (m.contextLinks ?? []).filter((l) => l.id !== linkId) }
-            : m,
-        ),
-      );
-    },
-    [removeLink],
-  );
-
-  const searchHandler = useMemo<MessageSearchHandler>(
-    () => ({
-      id: 'patient-messages-inbox',
-      channel: 'patient',
-      scope: { patientId: selectedPatientId ?? undefined },
-      messagesContainerRef: messagesContainerRef as RefObject<HTMLElement | null>,
-      scrollToMessage,
-      focusComposer: () => textareaRef.current?.focus(),
-      prepareHit: async (hit: MessageSearchHit) => {
-        if (hit.channel !== 'patient' || !hit.patientId) return;
-        if (selectedPatientId !== hit.patientId) {
-          const conv = conversations.find((c) => c.patientId === hit.patientId);
-          setSelectedPatientId(hit.patientId);
-          setSelectedPatientName(conv?.patientName ?? hit.patientName ?? 'Beteg');
-          messagesLoadedRef.current.clear();
-          await fetchMessages(hit.patientId);
-        }
-      },
-    }),
-    [
-      conversations,
-      fetchMessages,
-      scrollToMessage,
-      selectedPatientId,
-    ],
-  );
-
-  useRegisterMessageSearch(searchHandler);
-
-  const handleSelectPatient = useCallback((patientId: string) => {
-    const conv = conversations.find((c) => c.patientId === patientId);
-    if (!conv) return;
-    setSelectedPatientId(conv.patientId);
-    setSelectedPatientName(conv.patientName);
-    messagesLoadedRef.current.clear();
-  }, [conversations]);
 
   const pendingConversation = useRef(initialConversationId);
   useEffect(() => {
@@ -881,7 +103,7 @@ export function PatientMessagesList({ initialConversationId, onLeaveLinkedThread
 
   if (loading) {
     return (
-      <div className="flex h-[calc(100vh-200px)] sm:h-[700px] border border-gray-200 dark:border-gray-800 rounded-lg overflow-hidden bg-white dark:bg-gray-900">
+      <div className="flex h-full min-h-0 border border-gray-200 dark:border-gray-800 rounded-lg overflow-hidden bg-white dark:bg-gray-900">
         <div className="flex-1 flex items-center justify-center">
           <div className="text-center">
             <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-medical-primary mx-auto mb-4"></div>
@@ -903,13 +125,13 @@ export function PatientMessagesList({ initialConversationId, onLeaveLinkedThread
 
   // Conversations → view model
   const conversationItems: ConversationVM[] = conversations.map((conv) => ({
-    id: conv.patientId,
-    title: conv.patientName,
+    id: conv.id,
+    title: conv.name,
     preview: conv.lastMessage?.message ? humanizeMessagePreview(conv.lastMessage.message) : null,
     previewPrefix: conv.lastMessage?.senderType === 'doctor' ? 'Ön:' : null,
     timestamp: conv.lastMessage?.createdAt ?? null,
     unreadCount: conv.unreadCount,
-    avatar: { name: conv.patientName, seed: conv.patientId },
+    avatar: { name: conv.name, seed: conv.id },
   }));
 
   const conversationsListContent = (
@@ -952,13 +174,8 @@ export function PatientMessagesList({ initialConversationId, onLeaveLinkedThread
   const detailContent = (
     <>
       <MessageThread
-        containerRef={messagesContainerRef}
-        messages={bubbleMessages}
-        currentUserId={currentUserId}
-        loading={loadingMessages}
-        scrollAnchorKey={selectedPatientId}
+        {...threadProps}
         typingLabel={typingLabel}
-        showSenderName={false}
         canRemoveContextLinks
         onRemoveContextLink={handleRemoveContextLink}
         emptyState={
@@ -979,34 +196,21 @@ export function PatientMessagesList({ initialConversationId, onLeaveLinkedThread
             senderId={bubble.senderId}
             currentUserId={currentUserId || undefined}
             contextLinks={bubble.contextLinks}
-            onSendMessage={async (messageText) => {
-              setNewMessage(messageText);
-              await handleSendMessage();
-            }}
+            onSendMessage={handleSendMessage}
           />
         )}
-        onReply={(bubble) => {
-          const orig = messageById.get(bubble.id);
-          if (orig && !orig.pending && orig.deliveryStatus !== 'failed') startReplyTo(orig);
-        }}
-        onQuoteClick={scrollToMessage}
-        onReplyThreadToggle={handleReplyThreadToggle}
-        isThreadCollapsed={isCollapsed}
-        onRetry={(bubble) => {
-          const orig = messageById.get(bubble.id);
-          if (orig) void retryFailedMessage(orig);
-        }}
       />
 
       <MessageComposer
+        key={key}
         value={newMessage}
         onChange={setNewMessage}
-        onSend={handleSendMessage}
+        onSend={() => void handleSendMessage()}
         sending={sending}
         hasAttachments={pendingImages.hasImages}
         onPasteFiles={canSendImages ? handleImagesSelected : undefined}
         sendOnEnter={!isMobile}
-        autoFocusKey={selectedPatientId}
+        autoFocusKey={autoFocusKey}
         textareaRef={textareaRef}
         onTyping={notifyTyping}
         onEscape={replyState.isReplying ? replyState.clearReply : undefined}
@@ -1078,6 +282,7 @@ export function PatientMessagesList({ initialConversationId, onLeaveLinkedThread
               setShowPatientSelector(false);
               setPatientSearchQuery('');
             }}
+            aria-label="Bezárás"
             className="p-1 hover:bg-gray-200 dark:hover:bg-gray-700 rounded transition-colors mobile-touch-target"
           >
             <X className="w-5 h-5" />
@@ -1094,43 +299,33 @@ export function PatientMessagesList({ initialConversationId, onLeaveLinkedThread
             autoFocus
           />
         </div>
-        {patientSearchQuery && (
+        {patientSearchQuery.trim() && (
           <div className="max-h-60 overflow-y-auto border border-gray-200 dark:border-gray-800 rounded bg-white dark:bg-gray-900">
-            {loadingPatients ? (
-              <div className="p-4 text-center text-gray-500 dark:text-gray-400 text-sm">Betöltés...</div>
-            ) : availablePatients.length === 0 ? (
-              <div className="p-4 text-center text-gray-500 dark:text-gray-400 text-sm">Nincs találat</div>
-            ) : (
-              availablePatients
-                .filter(p => 
-                  p.nev.toLowerCase().includes(patientSearchQuery.toLowerCase()) ||
-                  (p.email && p.email.toLowerCase().includes(patientSearchQuery.toLowerCase()))
-                )
-                .slice(0, 10)
-                .map((patient) => (
-                  <div
-                    key={patient.id}
-                    onClick={() => {
-                      if (!patient.email || patient.email.trim() === '') {
-                        showToast('Ennek a betegnek nincs email címe, ezért nem küldhet üzenetet', 'error');
-                        return;
-                      }
-                      setSelectedPatientId(patient.id);
-                      setSelectedPatientName(patient.nev);
-                      setShowPatientSelector(false);
-                      setPatientSearchQuery('');
-                      messagesLoadedRef.current.clear();
-                      // Refresh conversations to include new patient
-                      setTimeout(() => fetchConversations(), 500);
-                    }}
-                    className="p-2 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50 border-b border-gray-100 dark:border-gray-800 last:border-b-0 mobile-touch-target"
-                  >
-                    <div className="font-medium text-sm">{patient.nev}</div>
-                    {patient.email && (
-                      <div className="text-xs text-gray-500 dark:text-gray-400">{patient.email}</div>
-                    )}
-                  </div>
-                ))
+            {search.patients.map(patient => (
+              <button
+                type="button"
+                key={patient.id}
+                onClick={() => {
+                  if (!patient.email?.trim()) {
+                    showToast('Ennek a betegnek nincs e-mail-címe.', 'error');
+                    return;
+                  }
+                  select(patient.id, patient.nev);
+                }}
+                className="w-full text-left p-2 hover:bg-gray-50 dark:hover:bg-gray-800/50 border-b border-gray-100 dark:border-gray-800 last:border-b-0 mobile-touch-target"
+              >
+                <span className="block font-medium text-sm">{patient.nev}</span>
+                <span className="block text-xs text-gray-500 dark:text-gray-400 [overflow-wrap:anywhere]">{patient.email}</span>
+              </button>
+            ))}
+            {search.loading ? (
+              <p className="p-4 text-sm">Betöltés…</p>
+            ) : search.hasMore ? (
+              <button type="button" className="w-full p-2 text-sm text-medical-primary" onClick={search.more}>
+                További találatok
+              </button>
+            ) : !search.patients.length && (
+              <p className="p-4 text-sm">{search.error ? 'A keresés sikertelen.' : 'Nincs találat'}</p>
             )}
           </div>
         )}
@@ -1154,8 +349,7 @@ export function PatientMessagesList({ initialConversationId, onLeaveLinkedThread
       showDetail={!!selectedPatientId}
       onBack={() => {
         onLeaveLinkedThread?.();
-        setSelectedPatientId(null);
-        setSelectedPatientName(null);
+        setSelected(null);
       }}
       detailHeader={detailHeaderContent}
       detailContent={detailContent}

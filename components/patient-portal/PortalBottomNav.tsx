@@ -17,6 +17,7 @@ export function PortalBottomNav({ ohipPending = false }: PortalBottomNavProps) {
   const [moreOpen, setMoreOpen] = useState(false);
 
   const handleLogout = async () => {
+    window.dispatchEvent(new Event('chat-logout'));
     setMoreOpen(false);
     try {
       const response = await fetch('/api/patient-portal/auth/logout', {

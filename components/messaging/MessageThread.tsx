@@ -15,7 +15,7 @@
  * dolgokat (szövegrender, avatar, csoport-footer) a hívó adja callbackként.
  */
 
-import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Loader2 } from 'lucide-react';
 import { ChatMessageBubble, type ChatBubbleMessage } from './ChatMessageBubble';
 import { decorateMessages } from '@/lib/messaging/group-messages';
@@ -70,6 +70,8 @@ interface MessageThreadProps {
   /** Felül-görgetéskor hívódik régebbi üzenetek betöltéséhez. */
   onLoadOlder?: () => void;
   hasMore?: boolean;
+  gapAfter?: string;
+  onFillGap?: () => void;
   loadingOlder?: boolean;
 
   className?: string;
@@ -101,96 +103,86 @@ export function MessageThread({
   onLoadOlder,
   hasMore = false,
   loadingOlder = false,
+  gapAfter, onFillGap,
   className = '',
 }: MessageThreadProps) {
   const internalScrollRef = useRef<HTMLDivElement>(null);
   const scrollRef = containerRef ?? internalScrollRef;
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const prevCountRef = useRef(0);
-  const wasNearBottomRef = useRef(true);
+  const content = useRef<HTMLDivElement>(null);
+  const [unseen, setUnseen] = useState(false);
+  const near = useRef(true);
+  const previous = useRef<string | undefined>();
+  const anchor = useRef<{ node: HTMLElement; top: number } | null>(null);
+  const tail = messages[messages.length - 1]?.id;
+  const decorated = useMemo(() => decorateMessages(messages), [messages]);
 
-  // Görgetési pozíció figyelése: új üzenetnél csak akkor ugrunk aljára, ha a
-  // felhasználó már amúgy is közel volt az aljához.
+  const capture = () => {
+    const el = scrollRef.current;
+    if (!el || near.current) { anchor.current = null; return; }
+    const top = el.getBoundingClientRect().top;
+    // A lapozással hosszúra nőtt szálban is kevés méretmérés kell.
+    const nodes = el.querySelectorAll<HTMLElement>('[data-message-id]');
+    let low = 0;
+    let high = nodes.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (nodes[mid].getBoundingClientRect().bottom > top) high = mid;
+      else low = mid + 1;
+    }
+    const node = nodes[low];
+    anchor.current = node ? { node, top: node.getBoundingClientRect().top - top } : null;
+  };
+
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    wasNearBottomRef.current = distanceFromBottom <= NEAR_BOTTOM_PX;
-    if (el.scrollTop <= 0 && hasMore && !loadingOlder) {
-      onLoadOlder?.();
-    }
+    near.current = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
+    if (near.current) setUnseen(false);
+    capture();
+    if (el.scrollTop <= 0 && !near.current && hasMore && !loadingOlder) onLoadOlder?.();
   };
 
-  // Aljára görgetés új üzenetnél (vagy első betöltéskor).
   useLayoutEffect(() => {
-    const grew = messages.length > prevCountRef.current;
-    const firstLoad = prevCountRef.current === 0 && messages.length > 0;
-    prevCountRef.current = messages.length;
-    if ((grew && wasNearBottomRef.current) || firstLoad) {
-      bottomRef.current?.scrollIntoView({ block: 'end' });
-    }
-  }, [messages.length]);
-
-  // Beszélgetésváltás: mindig aljára görgetés (és „közel az aljához” reset).
-  useLayoutEffect(() => {
-    wasNearBottomRef.current = true;
-    bottomRef.current?.scrollIntoView({ block: 'end' });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    near.current = true;
+    anchor.current = null;
+    previous.current = undefined;
+    setUnseen(false);
   }, [scrollAnchorKey]);
 
-  // „gépel…” megjelenésekor is görgessünk, ha alul vagyunk.
-  useEffect(() => {
-    if (typingLabel && wasNearBottomRef.current) {
-      bottomRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' });
-    }
-  }, [typingLabel]);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const adjust = () => {
+      if (near.current) el.scrollTop = el.scrollHeight;
+      else if (anchor.current && el.contains(anchor.current.node)) {
+        const { node, top } = anchor.current;
+        el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - top;
+      }
+    };
+    adjust();
+    if (!near.current && previous.current && tail !== previous.current &&
+        messages.some(m => m.id === previous.current)) setUnseen(true);
+    previous.current = tail;
+    // Keresés és idézet közvetlenül felülírhatja az automatikus pozíciót.
+    const manual = () => { near.current = false; capture(); };
+    el.addEventListener('chat-jump', manual);
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(adjust);
+    resize?.observe(el);
+    if (content.current) resize?.observe(content.current);
+    return () => {
+      el.removeEventListener('chat-jump', manual);
+      resize?.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrollRef, scrollAnchorKey, messages, tail, loadingOlder, hasMore, typingLabel]);
 
-  const decorated = decorateMessages(messages);
-
-  if (loading && messages.length === 0) {
-    return (
-      <div className={`flex-1 flex items-center justify-center text-gray-400 dark:text-gray-500 ${className}`}>
-        <Loader2 className="w-5 h-5 animate-spin" aria-label="Betöltés" />
-      </div>
-    );
-  }
-
-  if (!loading && messages.length === 0) {
-    return (
-      <div className={`flex-1 flex items-center justify-center p-6 ${className}`}>
-        {emptyState ?? (
-          <p className="text-sm text-gray-400 dark:text-gray-500 text-center">Még nincs üzenet.</p>
-        )}
-      </div>
-    );
-  }
-
-  return (
-    <div
-      ref={scrollRef}
-      onScroll={handleScroll}
-      role="log"
-      aria-live="polite"
-      aria-label="Üzenetek"
-      className={`flex-1 overflow-y-auto px-3 sm:px-4 py-3 ${className}`}
-    >
-      {hasMore && (
-        <div className="flex justify-center py-2">
-          {loadingOlder ? (
-            <Loader2 className="w-4 h-4 animate-spin text-gray-400" aria-label="Korábbi üzenetek betöltése" />
-          ) : (
-            <button
-              type="button"
-              onClick={onLoadOlder}
-              className="text-xs text-gray-500 dark:text-gray-400 hover:text-medical-primary underline-offset-2 hover:underline"
-            >
-              Korábbi üzenetek
-            </button>
-          )}
-        </div>
-      )}
-
-      {decorated.map(({ message, showDaySeparator, dayLabel, isFirstInGroup, isLastInGroup }) => (
+  // A szülő minden leütéskor új eseménykezelőket adhat. A rajzolt
+  // sorok maradnak, az esemény mindig a legfrissebb műveletet hívja.
+  const actions = useRef({ onReply, onQuoteClick, onRetry, onReplyThreadToggle, onRemoveContextLink, onResolveMention, onFillGap });
+  useLayoutEffect(() => {
+    actions.current = { onReply, onQuoteClick, onRetry, onReplyThreadToggle, onRemoveContextLink, onResolveMention, onFillGap };
+  });
+  const rows = useMemo(() => decorated.map(({ message, showDaySeparator, dayLabel, isFirstInGroup, isLastInGroup }) => (
         <div key={message.id} className={isFirstInGroup ? 'mt-3 first:mt-0' : 'mt-0.5'}>
           {showDaySeparator && dayLabel && (
             <div className="flex justify-center my-3" role="separator" aria-label={dayLabel}>
@@ -203,36 +195,71 @@ export function MessageThread({
             message={message}
             currentUserId={currentUserId}
             renderText={renderText}
-            onReply={onReply}
-            onQuoteClick={onQuoteClick}
-            onRetry={onRetry}
-            onReplyThreadToggle={onReplyThreadToggle}
+            onReply={onReply ? (...args) => actions.current.onReply?.(...args) : undefined}
+            onQuoteClick={onQuoteClick ? (...args) => actions.current.onQuoteClick?.(...args) : undefined}
+            onRetry={onRetry ? (...args) => actions.current.onRetry?.(...args) : undefined}
+            onReplyThreadToggle={onReplyThreadToggle ? (...args) => actions.current.onReplyThreadToggle?.(...args) : undefined}
             replyThreadCollapsed={isThreadCollapsed ? isThreadCollapsed(message.id) : false}
             showSenderLabel={showSenderName}
             ownTone={ownTone}
             canRemoveContextLinks={
               canRemoveContextLinks && message.isFromMe && message.deliveryStatus !== 'pending'
             }
-            onRemoveContextLink={onRemoveContextLink}
-            onResolveMention={onResolveMention}
+            onRemoveContextLink={onRemoveContextLink ? (...args) => actions.current.onRemoveContextLink?.(...args) : undefined}
+            onResolveMention={onResolveMention ? (...args) => actions.current.onResolveMention?.(...args) : undefined}
             isFirstInGroup={isFirstInGroup}
             isLastInGroup={isLastInGroup}
             avatarSlot={!message.isFromMe && renderAvatar ? renderAvatar(message) : undefined}
             bubbleFooter={renderBubbleFooter ? renderBubbleFooter(message) : undefined}
           />
+          {message.id === gapAfter && (
+            <button type="button" className="block mx-auto min-h-11 text-sm text-medical-primary underline"
+              disabled={loadingOlder} onClick={() => actions.current.onFillGap?.()}>
+              Köztes üzenetek betöltése
+            </button>
+          )}
         </div>
-      ))}
+      )),
+    // A renderelők a szál adatait olvassák. Új üzenet, jogosultság vagy
+    // szálváltás új sorokat eredményez, a piszkozat gépelése nem.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [decorated, currentUserId, canRemoveContextLinks, showSenderName, ownTone, scrollAnchorKey, gapAfter, loadingOlder]);
 
-      {typingLabel && (
-        <div className="flex items-center gap-2 mt-3 pl-9" aria-live="polite">
-          <span className="inline-flex gap-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl px-3 py-2">
-            <Dot /> <Dot delay="150ms" /> <Dot delay="300ms" />
-          </span>
-          <span className="text-xs text-gray-400 dark:text-gray-500">{typingLabel}</span>
+  return (
+    <div className="relative min-h-0 min-w-0 flex-1 flex flex-col">
+      <div ref={scrollRef} onScroll={handleScroll} role="log" aria-live="polite" aria-label="Üzenetek"
+        aria-busy={loading} style={{ overflowAnchor: 'none' }}
+        className={`min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-2 sm:px-4 py-2 ${className}`}>
+        <div ref={content} className={messages.length ? 'flow-root' : 'h-full flex items-center justify-center text-sm text-gray-500'}>
+          {!messages.length && (loading
+            ? <Loader2 className="w-5 h-5 animate-spin" aria-label="Betöltés" />
+            : emptyState ?? <p>Még nincs üzenet.</p>)}
+          {hasMore && (
+            <button type="button" onClick={onLoadOlder} disabled={loadingOlder}
+              className="block mx-auto min-h-11 text-xs text-gray-500 dark:text-gray-400 hover:text-medical-primary underline">
+              {loadingOlder ? 'Betöltés…' : 'Korábbi üzenetek'}
+            </button>
+          )}
+          {rows}
+          {typingLabel && (
+            <div className="flex items-center gap-2 mt-3 pl-9" aria-live="polite">
+              <span className="inline-flex gap-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl px-3 py-2">
+                <Dot /> <Dot delay="150ms" /> <Dot delay="300ms" />
+              </span>
+              <span className="text-xs text-gray-400 dark:text-gray-500">{typingLabel}</span>
+            </div>
+          )}
         </div>
+      </div>
+      {unseen && (
+        <button type="button" className="absolute bottom-2 left-1/2 -translate-x-1/2 min-h-11 rounded-full bg-medical-primary px-4 text-sm text-white shadow"
+          onClick={() => {
+            near.current = true;
+            anchor.current = null;
+            if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+            setUnseen(false);
+          }}>Új üzenetek ↓</button>
       )}
-
-      <div ref={bottomRef} />
     </div>
   );
 }

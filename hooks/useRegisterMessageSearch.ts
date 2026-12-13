@@ -16,7 +16,7 @@ import {
  * ténylegesen változik — nem keletkezik végtelen register/újrarender ciklus.
  */
 export function useRegisterMessageSearch(handler: MessageSearchHandler | null) {
-  const ctx = useMessageSearchContextOptional();
+  const { registerHandler, unregisterHandler } = useMessageSearchContextOptional() ?? {};
 
   const handlerRef = useRef(handler);
   handlerRef.current = handler;
@@ -37,6 +37,7 @@ export function useRegisterMessageSearch(handler: MessageSearchHandler | null) {
       },
       scrollToMessage: (messageId) =>
         handlerRef.current?.scrollToMessage(messageId) ?? false,
+      loadTarget: id => handlerRef.current?.loadTarget?.(id) ?? Promise.resolve(),
       focusComposer: () => handlerRef.current?.focusComposer(),
       prepareHit: (hit) =>
         handlerRef.current?.prepareHit(hit) ?? Promise.resolve(),
@@ -44,8 +45,8 @@ export function useRegisterMessageSearch(handler: MessageSearchHandler | null) {
   }, [id, channel]);
 
   useEffect(() => {
-    if (!ctx || !stableHandler) return;
-    ctx.registerHandler(stableHandler);
-    return () => ctx.unregisterHandler(stableHandler.id);
-  }, [ctx, stableHandler]);
+    if (!registerHandler || !unregisterHandler || !stableHandler) return;
+    registerHandler(stableHandler);
+    return () => unregisterHandler(stableHandler.id);
+  }, [registerHandler, unregisterHandler, stableHandler]);
 }
