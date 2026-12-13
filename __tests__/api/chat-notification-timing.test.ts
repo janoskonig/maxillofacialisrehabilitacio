@@ -61,10 +61,12 @@ describe.each([
       expect(emit).toHaveBeenCalledWith(expect.objectContaining({ recipientUserIds: ['doctor', 'a', 'b', 'c'] }));
     }
     expect(email).toHaveBeenCalledTimes(calls);
-    expect(push).toHaveBeenCalledTimes(calls);
+    // A tesztadatbázis azonos e-maillel aktív munkatársat is visszaad.
+    const staffPushes = name === 'patient' ? 0 : calls;
+    expect(push).toHaveBeenCalledTimes(staffPushes);
     if (!queued) expect(emit).toHaveBeenCalledBefore(email);
     expect(response.headers.get('Server-Timing')).toBe(
-      'save;dur=10.0, socket;dur=0.0, notifications;dur=' + (120 * calls).toFixed(1),
+      'save;dur=10.0, socket;dur=0.0, notifications;dur=' + (80 * calls + 40 * staffPushes).toFixed(1),
     );
   });
 

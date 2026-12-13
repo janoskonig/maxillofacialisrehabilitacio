@@ -96,12 +96,14 @@ describe('chat notification triggers and worker', () => {
     await client.query('DELETE FROM doctor_message_group_participants WHERE group_id = $1 AND user_id = $2', [groupId, left.id]);
     expect(await runWorker(client, [message.id])).toEqual(['sent', 'sent', 'skipped', 'skipped']);
     expect(push).toHaveBeenCalledTimes(1);
-    expect(push).toHaveBeenCalledWith(peer.id, expect.anything(), undefined);
+    expect(push).toHaveBeenCalledWith(peer.id, expect.anything());
     expect(email).toHaveBeenCalledTimes(1);
   }));
 
   it('routes both directions of patient chat once and rolls back messages and jobs together', () => withRollback(async client => {
-    const { doctor, patient, input } = await setup(client);
+    const { doctor, peer, patient, input } = await setup(client);
+    // Még egyező címmel se jusson betegnek szánt push a munkatárs eszközére.
+    await client.query('UPDATE patients SET email = $1 WHERE id = $2', [peer.email, patient.id]);
     const fromDoctor = { ...input, patientId: patient.id, senderType: 'doctor' as const };
     const fromPatient = {
       ...input, patientId: patient.id, senderType: 'patient' as const,
@@ -115,7 +117,7 @@ describe('chat notification triggers and worker', () => {
     expect(await jobs(client, reply.id)).toEqual(expected('patient', doctor.id));
     expect(await runWorker(client, [sent.id, reply.id])).toEqual(['sent', 'sent', 'sent', 'skipped']);
     expect(push).toHaveBeenCalledTimes(1);
-    expect(push).toHaveBeenCalledWith(doctor.id, expect.anything(), undefined);
+    expect(push).toHaveBeenCalledWith(doctor.id, expect.anything());
     expect(email).toHaveBeenCalledTimes(2);
     await client.query('ROLLBACK TO SAVEPOINT before_chat');
     expect(await jobs(client, sent.id)).toEqual([]);

@@ -99,7 +99,8 @@ export async function sendPushNotification(
       };
 
       console.log(`[Push] Sending to endpoint: ${sub.endpoint.substring(0, 50)}...`);
-      await webpush.sendNotification(subscription, JSON.stringify(payload));
+      await webpush.sendNotification(subscription, JSON.stringify(payload),
+        payload.data?.type === 'message' ? { timeout: 10_000 } : undefined);
       delivery.sent++;
       console.log(`[Push] Notification sent successfully to endpoint: ${sub.endpoint.substring(0, 50)}...`);
     } catch (error: any) {

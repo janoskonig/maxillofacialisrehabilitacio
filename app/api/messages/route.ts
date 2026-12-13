@@ -259,31 +259,8 @@ export const POST = apiHandler(async (req) => {
           baseUrl,
           finalPatientId,
         );
-        
-        try {
-          const pool = getDbPool();
-          const patientUserResult = await pool.query(
-            'SELECT id FROM users WHERE email = $1 AND active = true',
-            [patient.email]
-          );
-          
-          if (patientUserResult.rows.length > 0) {
-            const patientUserId = patientUserResult.rows[0].id;
-            await sendPushNotification(patientUserId, {
-              title: "Új üzenet",
-              body: `${senderName || 'Orvos'}: ${finalSubject || previewText.substring(0, 50)}${previewText.length > 50 ? '...' : ''}`,
-              icon: "/icon-192x192.png",
-              tag: `message-${newMessage.id}`,
-              data: {
-                url: `/patient-portal/messages`,
-                type: "message",
-                id: newMessage.id,
-              },
-            }, { patientId: finalPatientId });
-          }
-        } catch (pushError) {
-          logger.error('Failed to send push notification to patient:', pushError);
-        }
+        // Csak munkatársakhoz van push-feliratkozás. E-mail-egyezés
+        // alapján nem küldhetünk betegüzenetet egy munkatárs eszközére.
       }
     } else {
       const pool = getDbPool();

@@ -46,7 +46,7 @@ async function resolveDelivery(job: Job): Promise<Delivery | undefined> {
     : `SELECT CASE WHEN m.sender_type = 'doctor' THEN p.email ELSE target.email END AS email,
               CASE WHEN m.sender_type = 'doctor' THEN p.nev ELSE target.doktor_neve END AS recipient,
               CASE WHEN m.sender_type = 'doctor' THEN p.nem END AS nem,
-              CASE WHEN m.sender_type = 'doctor' THEN patient_user.id ELSE target.id END AS push_user,
+              CASE WHEN m.sender_type = 'patient' THEN target.id END AS push_user,
               m.patient_id,
               CASE WHEN m.sender_type = 'doctor' THEN COALESCE(author.doktor_neve, m.sender_email)
                    ELSE p.nev END AS sender,
@@ -54,8 +54,7 @@ async function resolveDelivery(job: Job): Promise<Delivery | undefined> {
          FROM messages m
          JOIN patients p ON p.id = m.patient_id AND p.halal_datum IS NULL
          LEFT JOIN users author ON author.id = m.sender_id
-         LEFT JOIN users patient_user ON patient_user.email = p.email AND patient_user.active
-         LEFT JOIN users target ON target.id = $2 AND target.active
+         LEFT JOIN users target ON target.id = $2 AND target.active AND target.role <> 'technikus'
         WHERE m.id = $1 AND (
           (m.sender_type = 'doctor' AND m.patient_id = $2)
           OR (m.sender_type = 'patient' AND target.id IS NOT NULL AND (
@@ -86,10 +85,11 @@ async function deliver(job: Job): Promise<Outcome> {
     return 'sent';
   }
 
-  if (!delivery.push_user) return 'skipped';
+  // A push-feliratkozások munkatársi azonosítóhoz kötöttek.
+  if (toPatient || !delivery.push_user) return 'skipped';
   const url = job.channel === 'doctor'
     ? `/messages?tab=doctor-doctor&${group ? 'groupId=' + group : 'doctorId=' + delivery.sender_id}`
-    : toPatient ? '/patient-portal/messages' : `/messages?tab=doctor-patient&patientId=${patient}`;
+    : `/messages?tab=doctor-patient&patientId=${patient}`;
   const prefix = job.channel === 'patient' ? 'message' : group ? 'doctor-message-group-' + group : 'doctor-message';
   const result = await sendPushNotification(delivery.push_user, {
     title: group ? 'Új üzenet (csoport)' : 'Új üzenet',
@@ -97,7 +97,7 @@ async function deliver(job: Job): Promise<Outcome> {
     icon: '/icon-192x192.png',
     tag: `${prefix}-${job.message_id}`,
     data: { type: 'message', id: job.message_id, url },
-  }, toPatient ? { patientId: job.recipient_id } : undefined);
+  });
   // Részsiker után ne küldjünk ismét a már értesített eszközöknek.
   if (result.sent) return result.failed ? 'partial' : 'sent';
   if (result.failed) throw new Error('Push delivery failed');
@@ -140,7 +140,17 @@ export async function processChatNotification(): Promise<boolean> {
   return true;
 }
 
-export function startChatNotifications() {
+export async function startChatNotifications() {
+  // A bekapcsolt sorhoz a 120-as migráció mindkét triggerére szükség van.
+  // Hiányos séma esetén a régi példány maradjon forgalomban.
+  const schema = await getDbPool().query(
+    `SELECT tgrelid FROM pg_trigger
+      WHERE tgname = 'enqueue_chat_notifications' AND tgenabled IN ('O', 'A')
+        AND tgrelid IN ('public.messages'::regclass, 'public.doctor_messages'::regclass)
+        AND to_regclass('public.chat_notification_outbox') IS NOT NULL`,
+  );
+  if (schema.rowCount !== 2) throw new Error('A chat értesítési sor sémája hiányos.');
+
   let running = false;
   const tick = async () => {
     if (running) return;

@@ -33,7 +33,7 @@ if (!dev) {
 const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();
 
-app.prepare().then(() => {
+app.prepare().then(async () => {
   const httpServer = createServer(async (req, res) => {
     try {
       const parsedUrl = parse(req.url || '/', true);
@@ -49,6 +49,17 @@ app.prepare().then(() => {
   const socketIO = initSocketIO(httpServer);
   console.log('[Server] Socket.io initialized:', socketIO ? '✓' : '✗');
 
+  if (['true', 'drain'].includes(process.env.CHAT_NOTIFICATION_OUTBOX ?? '')) {
+    try {
+      const { startChatNotifications } = await import('./lib/messaging/chat-notification-worker');
+      httpServer.once('close', await startChatNotifications());
+      console.log('[chat] Értesítési sor elindítva.');
+    } catch {
+      console.error('[chat] Az értesítési sor nem indult el.');
+      process.exit(1);
+    }
+  }
+
   httpServer
     .once('error', (err) => {
       console.error(err);
@@ -56,13 +67,6 @@ app.prepare().then(() => {
     })
     .listen(port, () => {
       startDatabaseBackups();
-      if (['true', 'drain'].includes(process.env.CHAT_NOTIFICATION_OUTBOX ?? '')) {
-        void import('./lib/messaging/chat-notification-worker').then(({ startChatNotifications }) => {
-          httpServer.once('close', startChatNotifications());
-        }).catch(() => {
-          console.error('[chat] Az értesítési sor nem indult el.');
-        });
-      }
       console.log(`> Ready on http://${hostname}:${port}`);
       console.log(`[Server] Socket.io available at ws://${hostname}:${port}/socket.io`);
     });

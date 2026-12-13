@@ -31,6 +31,7 @@ declare module 'web-push' {
     payload: string | Buffer,
     options?: {
       TTL?: number;
+      timeout?: number;
       headers?: Record<string, string>;
       vapidDetails?: {
         subject: string;

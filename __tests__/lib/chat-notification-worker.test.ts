@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { processChatNotification } from '@/lib/messaging/chat-notification-worker';
+import { processChatNotification, startChatNotifications } from '@/lib/messaging/chat-notification-worker';
 import { chatNotificationOutboxEnabled } from '@/lib/messaging/chat-notifications';
 
 const { query, dryRun, patientEmail, doctorEmail, push } = vi.hoisted(() => ({
@@ -61,7 +61,13 @@ describe('chat notification outbox', () => {
     expect(query.mock.calls[0][0]).toContain('available_at <= now()');
   });
 
-  it('keeps patient contact checks on email and push, resolving the current recipient', async () => {
+  it('refuses to start if a queue trigger is missing', async () => {
+    query.mockResolvedValueOnce({ rowCount: 1 });
+    await expect(startChatNotifications()).rejects.toThrow('sémája hiányos');
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks patient contact on email and never pushes a patient message to a staff device', async () => {
     claim({ medium: 'email' });
     await processChatNotification();
     expect(patientEmail).toHaveBeenCalledWith(
@@ -70,10 +76,8 @@ describe('chat notification outbox', () => {
     expectOutcome('sent');
     claim();
     await processChatNotification();
-    expect(push).toHaveBeenCalledWith('user', expect.objectContaining({
-      data: { type: 'message', id: 'message', url: '/patient-portal/messages' },
-    }), { patientId: 'patient' });
-    expectOutcome('sent');
+    expect(push).not.toHaveBeenCalled();
+    expectOutcome('skipped');
   });
 
   it.each([
@@ -85,7 +89,7 @@ describe('chat notification outbox', () => {
     await processChatNotification();
     expect(push).toHaveBeenCalledWith('user', expect.objectContaining({
       data: { type: 'message', id: 'message', url },
-    }), undefined);
+    }));
     expectOutcome('sent');
   });
 
@@ -116,7 +120,7 @@ describe('chat notification outbox', () => {
     [0, 1, 'queued', 30],
     [1, 1, 'partial', 0],
   ] as const)('handles push sent=%s failed=%s as %s', async (sent, failed, status, delay) => {
-    claim();
+    claim({ channel: 'doctor' });
     push.mockResolvedValue({ sent, failed });
     await processChatNotification();
     expectOutcome(status, delay);
