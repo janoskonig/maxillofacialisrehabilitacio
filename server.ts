@@ -1,3 +1,4 @@
+import { startDatabaseBackups } from './lib/database-backup-schedule';
 import { createServer } from 'http';
 import { parse } from 'url';
 import next from 'next';
@@ -54,6 +55,7 @@ app.prepare().then(() => {
       process.exit(1);
     })
     .listen(port, () => {
+      startDatabaseBackups();
       console.log(`> Ready on http://${hostname}:${port}`);
       console.log(`[Server] Socket.io available at ws://${hostname}:${port}/socket.io`);
     });
