@@ -1,361 +1,285 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { getCurrentUser } from '@/lib/auth';
+import { ChevronDown, ClipboardList, RefreshCw, Search, UserRound } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
-import {
-  ClipboardList,
-  Loader2,
-  AlertTriangle,
-  Clock,
-  UserRound,
-} from 'lucide-react';
-import { format } from 'date-fns';
-import { hu } from 'date-fns/locale';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { getCurrentUser, type AuthUser } from '@/lib/auth';
+import { taskTime, taskTypes } from '@/lib/task-list';
+import type { TaskOverview, TaskOverviewRow } from '@/lib/task-overview';
 
-type StatusFilter = 'open' | 'done' | 'all';
+const filters = [
+  { id: 'open', label: 'Nyitott', description: 'nyitott feladat' },
+  { id: 'overdue', label: 'Lejárt', description: 'lejárt feladat' },
+  { id: 'soon', label: '7 nap', description: 'feladat 7 napon belül' },
+  { id: 'done', label: 'Lezárt', description: 'lezárt feladat az elmúlt 30 napban' },
+  { id: 'all', label: 'Mind', description: 'feladat (nyitott és az elmúlt 30 napban lezárt)' },
+] as const;
+type Filter = typeof filters[number]['id'];
 
-type OverviewTask = {
-  id: string;
-  taskType: string;
-  title: string;
-  description: string | null;
-  status: string;
-  dueAt: string | null;
-  createdAt: string;
-  completedAt: string | null;
-  overdue: boolean;
-  assigneeUserId: string;
-  assigneeName: string | null;
-  assigneeEmail: string;
-  assigneeInstitution: string | null;
-  creatorName: string | null;
-  creatorEmail: string | null;
-  patientId: string | null;
-  patientName: string | null;
-};
+function assigneeName(task: TaskOverviewRow) {
+  return task.assigneeName?.trim() || task.assigneeEmail || 'Nincs megadott felelős';
+}
 
-type AssigneeSummary = {
-  userId: string;
-  name: string | null;
-  email: string;
-  open: number;
-  overdue: number;
-};
+function normalize(text: string) {
+  return text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
 
-type Overview = {
-  tasks: OverviewTask[];
-  summary: {
-    totalOpen: number;
-    overdue: number;
-    dueSoon: number;
-    byAssignee: AssigneeSummary[];
-  };
-};
+function TaskRow({ task, now }: { task: TaskOverviewRow; now: number }) {
+  const [expanded, setExpanded] = useState(false);
+  const details = useId();
+  const closed = task.status === 'done';
+  const date = closed ? task.completedAt : task.dueAt;
 
-const TASK_TYPE_LABELS: Record<string, string> = {
-  manual: 'Kézi teendő',
-  document_upload: 'Dokumentum feltöltés',
-  meeting_action: 'Konzílium feladat',
-  staff_registration_review: 'Regisztráció jóváhagyás',
-  ohip14: 'OHIP-14',
-};
+  return (
+    <li className={`px-3 py-3 sm:px-5 [overflow-wrap:anywhere] ${expanded ? 'bg-[#eef9f7] dark:bg-teal-950/40 shadow-[inset_3px_0_#00796c]' : ''}`}>
+      <button type="button" aria-expanded={expanded} aria-controls={details} onClick={() => setExpanded(!expanded)}
+        className="flex items-center gap-2 sm:gap-4 w-full min-h-11 text-left rounded-lg group">
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap gap-x-3 items-center text-xs font-medium text-slate-600 dark:text-gray-300">
+            <span>{taskTypes[task.taskType] ?? task.taskType}</span>
+            <span className={`ml-auto tabular-nums ${task.overdue ? 'font-semibold text-rose-700 dark:text-rose-300'
+              : closed ? 'text-teal-800 dark:text-teal-300' : ''}`}>
+              {closed ? 'Lezárva' : task.overdue ? 'Lejárt' : date ? 'Határidő' : 'Nincs határidő'}
+              {date && <> · <time dateTime={date}>{taskTime(date, now)}</time></>}
+            </span>
+          </span>
+          <span className="mt-1 block font-semibold text-[15px] sm:text-base leading-snug group-hover:text-medical-primary dark:group-hover:text-teal-300">
+            {task.title}
+          </span>
+        </span>
+        <ChevronDown size={18} aria-hidden className={`shrink-0 text-slate-500 dark:text-gray-400 ${expanded ? 'rotate-180' : ''}`} />
+      </button>
+      <div className="mt-1 flex flex-wrap items-center gap-x-4 text-sm">
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-slate-600 dark:text-gray-300">
+          <UserRound size={15} aria-hidden className="shrink-0" />
+          <span><span className="sr-only">Felelős </span>{assigneeName(task)}</span>
+        </span>
+        {task.patientId && (
+          <Link href={`/patients/${encodeURIComponent(task.patientId)}/view#section-adminisztracio`} prefetch={false}
+            className="inline-flex items-center gap-1 font-medium text-medical-primary hover:underline">
+            <span>Beteg · {task.patientName || 'Ismeretlen'}</span>
+          </Link>
+        )}
+      </div>
+      <div id={details} hidden={!expanded} className="mt-2 space-y-1 text-sm text-slate-600 dark:text-gray-300">
+        {expanded && <>
+          {task.description && <p className="whitespace-pre-wrap pb-1 text-slate-900 dark:text-gray-100">{task.description}</p>}
+          <p>Létrehozva · <time dateTime={task.createdAt}>{taskTime(task.createdAt, now)}</time></p>
+          {closed && <p>{task.dueAt ? <>Határidő · <time dateTime={task.dueAt}>{taskTime(task.dueAt, now)}</time></> : 'Nincs határidő'}</p>}
+          {(task.creatorName || task.creatorEmail) && <p>Kiosztotta · {task.creatorName || task.creatorEmail}</p>}
+          {task.assigneeName && task.assigneeEmail && <p>Felelős · {task.assigneeEmail}</p>}
+        </>}
+      </div>
+    </li>
+  );
+}
 
-function assigneeLabel(name: string | null, email: string): string {
-  return name?.trim() || email;
+const batchSize = 40;
+
+function TaskResults({ tasks, now }: { tasks: TaskOverviewRow[]; now: number }) {
+  const [limit, setLimit] = useState(batchSize);
+  return (
+    <div className="rounded-xl border border-[#d5e0e5] bg-white dark:border-gray-800 dark:bg-gray-900">
+      <ul className="divide-y divide-slate-200 dark:divide-gray-800">
+        {tasks.slice(0, limit).map(task => <TaskRow key={task.id} task={task} now={now} />)}
+      </ul>
+      {tasks.length > limit && (
+        <button type="button" onClick={() => setLimit(limit + batchSize)}
+          className="min-h-11 w-full text-sm text-medical-primary font-semibold border-t dark:border-gray-800">
+          További feladatok ({limit} / {tasks.length})
+        </button>
+      )}
+    </div>
+  );
+}
+
+type Snapshot = { tasks: TaskOverviewRow[]; now: number };
+
+function assigneeId(task: TaskOverviewRow) {
+  return task.assigneeUserId || 'unassigned';
+}
+
+function filterTasks(data: Snapshot | undefined, filter: Filter, assignee: string, search: string) {
+  const grouped: Record<Filter, TaskOverviewRow[]> = { open: [], overdue: [], soon: [], done: [], all: [] };
+  const people = new Map<string, { name: string; count: number; overdue: number }>();
+  const terms = normalize(search.trim()).split(/\s+/).filter(Boolean);
+  const soonCutoff = (data?.now ?? 0) + 7 * 24 * 60 * 60 * 1000;
+
+  for (const task of data?.tasks ?? []) {
+    const id = assigneeId(task);
+    const person = people.get(id) ?? { name: assigneeName(task), count: 0, overdue: 0 };
+    people.set(id, person);
+
+    if (terms.length) {
+      const match = normalize([task.title, task.description, task.patientName, person.name, task.assigneeEmail, taskTypes[task.taskType]].join(' '));
+      if (!terms.every(term => match.includes(term))) continue;
+    }
+
+    const groups: Filter[] = [task.status === 'open' ? 'open' : 'done'];
+    if (task.overdue) groups.push('overdue');
+    if (task.status === 'open' && !task.overdue && task.dueAt && Date.parse(task.dueAt) <= soonCutoff) groups.push('soon');
+
+    // A felelősök mellett az aktuális nézet találatai, a nézetek mellett a kiválasztott felelős számai állnak.
+    if (filter === 'all' || groups.includes(filter)) {
+      person.count++;
+      if (task.overdue) person.overdue++;
+    }
+    if (!assignee || assignee === id) groups.forEach(group => grouped[group].push(task));
+  }
+
+  grouped.done.sort((a, b) => Date.parse(b.completedAt || b.createdAt) - Date.parse(a.completedAt || a.createdAt));
+  grouped.all = grouped.open.concat(grouped.done);
+  const assignees = Array.from(people).sort(([, a], [, b]) => a.name.localeCompare(b.name, 'hu'));
+  return { assignees, grouped };
 }
 
 export default function TaskOverviewPage() {
   const router = useRouter();
-  const [loading, setLoading] = useState(true);
-  const [authorized, setAuthorized] = useState(false);
-  const [data, setData] = useState<Overview | null>(null);
-
-  const [status, setStatus] = useState<StatusFilter>('open');
-  const [assigneeFilter, setAssigneeFilter] = useState<string>('');
+  const [user, setUser] = useState<AuthUser | null>();
+  const [data, setData] = useState<Snapshot>();
+  const [error, setError] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [filter, setFilter] = useState<Filter>('open');
+  const [assignee, setAssignee] = useState('');
   const [search, setSearch] = useState('');
 
-  const load = useCallback(async (s: StatusFilter) => {
-    const res = await fetch(`/api/tasks/overview?status=${s}`, { credentials: 'include' });
-    if (!res.ok) throw new Error('Betöltés sikertelen');
-    const json = (await res.json()) as Overview;
-    setData(json);
-  }, []);
-
   useEffect(() => {
-    (async () => {
-      const user = await getCurrentUser();
-      if (!user) {
-        router.replace('/login');
-        return;
-      }
-      if (user.role !== 'admin') {
-        setAuthorized(false);
-        setLoading(false);
-        return;
-      }
-      setAuthorized(true);
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    async function load() {
+      setError(false);
+      setData(undefined);
       try {
-        await load(status);
+        const current = await getCurrentUser();
+        if (signal.aborted) return;
+        if (!current) {
+          router.replace('/login');
+          return;
+        }
+        if (current.role !== 'admin') {
+          setUser(null);
+          return;
+        }
+        setUser(current);
+        // Az „all” az összes nyitott és a 30 napon belül lezárt feladatot adja vissza.
+        const res = await fetch('/api/tasks/overview?status=all', { credentials: 'include', cache: 'no-store', signal });
+        if (signal.aborted) return;
+        if (res.status === 401) {
+          router.replace('/login');
+          return;
+        }
+        if (res.status === 403) {
+          setUser(null);
+          return;
+        }
+        if (!res.ok) throw new Error();
+        const { tasks }: TaskOverview = await res.json();
+        if (signal.aborted) return;
+        if (!Array.isArray(tasks)) throw new Error();
+        const now = Date.parse(res.headers?.get('date') ?? '') || Date.now();
+        setData({ tasks, now });
+        setAssignee(id => tasks.some(task => assigneeId(task) === id) ? id : '');
       } catch {
-        setData(null);
-      } finally {
-        setLoading(false);
+        if (!signal.aborted) setError(true);
       }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [router]);
-
-  const changeStatus = async (s: StatusFilter) => {
-    setStatus(s);
-    setLoading(true);
-    try {
-      await load(s);
-    } catch {
-      setData(null);
-    } finally {
-      setLoading(false);
     }
-  };
+    void load();
+    return () => controller.abort();
+  }, [router, refresh]);
 
-  const filteredTasks = useMemo(() => {
-    if (!data) return [];
-    const q = search.trim().toLowerCase();
-    return data.tasks.filter((t) => {
-      if (assigneeFilter && t.assigneeUserId !== assigneeFilter) return false;
-      if (!q) return true;
-      return (
-        t.title.toLowerCase().includes(q) ||
-        (t.patientName ?? '').toLowerCase().includes(q) ||
-        assigneeLabel(t.assigneeName, t.assigneeEmail).toLowerCase().includes(q)
-      );
-    });
-  }, [data, assigneeFilter, search]);
+  const { assignees, grouped } = useMemo(
+    () => filterTasks(data, filter, assignee, search),
+    [data, filter, assignee, search],
+  );
 
-  if (loading) {
+  if (user === null) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
-        <div className="flex items-center gap-2 text-gray-500 dark:text-gray-400">
-          <Loader2 className="w-6 h-6 animate-spin" />
-          Betöltés…
-        </div>
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <EmptyState title="Nincs jogosultságod a vezetői nézethez."
+          action={<Link className="btn-secondary" href="/">Vissza a főoldalra</Link>} />
       </div>
     );
   }
 
-  if (!authorized) {
-    return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center p-6">
-        <div className="card max-w-md w-full text-center p-6">
-          <p className="text-gray-700 dark:text-gray-300">Nincs jogosultságod a vezetői nézethez.</p>
-          <button className="btn-secondary mt-4" onClick={() => router.push('/')}>
-            Vissza a főoldalra
-          </button>
-        </div>
-      </div>
-    );
-  }
+  const retry = (
+    <div role="alert" className="card text-center">
+      <p>A feladatokat nem sikerült betölteni.</p>
+      <button type="button" className="btn-secondary mt-4" onClick={() => setRefresh(n => n + 1)}>Újrapróbálás</button>
+    </div>
+  );
+  const loading = <p role="status" className="text-center py-12">Feladatok betöltése…</p>;
+  if (!user) return error ? retry : loading;
 
-  const summary = data?.summary;
-
+  const tasks = grouped[filter];
+  const filtered = Boolean(assignee || search);
   return (
-    <AppShell
-      title="Vezetői nézet — feladatok"
-      backTo="/"
-      maxWidth="xl"
+    <AppShell authenticatedUser={user} title="Vezetői nézet" backTo="/" maxWidth="lg"
       actions={
-        <Link href="/tasks" className="text-sm text-medical-primary hover:underline">
-          Feladataim
-        </Link>
-      }
-    >
-      <div className="space-y-6">
-        {/* Aloldal-navigáció */}
-        <div className="flex gap-1 border-b border-gray-200 dark:border-gray-800">
-          <span className="px-4 py-2 text-sm font-medium text-medical-primary border-b-2 border-medical-primary">
-            Feladatok
-          </span>
-          <Link
-            href="/tasks/overview/data-completeness"
-            className="px-4 py-2 text-sm font-medium text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 border-b-2 border-transparent"
-          >
-            Adathiány
-          </Link>
-          <Link
-            href="/tasks/overview/delegalt-betegek"
-            className="px-4 py-2 text-sm font-medium text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 border-b-2 border-transparent"
-          >
-            Delegált betegek
-          </Link>
-        </div>
-
-        {/* Összegző kártyák */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="card p-4 flex items-center gap-3">
-            <ClipboardList className="w-8 h-8 text-medical-primary" />
-            <div>
-              <p className="text-2xl font-bold text-gray-900 dark:text-gray-100">{summary?.totalOpen ?? 0}</p>
-              <p className="text-sm text-gray-500 dark:text-gray-400">Nyitott feladat</p>
-            </div>
-          </div>
-          <div className="card p-4 flex items-center gap-3">
-            <AlertTriangle className="w-8 h-8 text-red-500 dark:text-red-400" />
-            <div>
-              <p className="text-2xl font-bold text-red-600 dark:text-red-300">{summary?.overdue ?? 0}</p>
-              <p className="text-sm text-gray-500 dark:text-gray-400">Lejárt határidő</p>
-            </div>
-          </div>
-          <div className="card p-4 flex items-center gap-3">
-            <Clock className="w-8 h-8 text-amber-500 dark:text-amber-400" />
-            <div>
-              <p className="text-2xl font-bold text-amber-600 dark:text-amber-300">{summary?.dueSoon ?? 0}</p>
-              <p className="text-sm text-gray-500 dark:text-gray-400">7 napon belül esedékes</p>
-            </div>
-          </div>
-        </div>
-
-        {/* Felelősök szerinti bontás */}
-        {summary && summary.byAssignee.length > 0 && (
-          <section className="card p-4">
-            <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100 mb-3">Felelősök szerint (nyitott)</h2>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setAssigneeFilter('')}
-                className={`px-3 py-1.5 rounded-full text-sm border transition-colors ${
-                  assigneeFilter === ''
-                    ? 'bg-medical-primary text-white border-medical-primary'
-                    : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/50'
-                }`}
-              >
-                Mind ({summary.totalOpen})
+        <nav aria-label="Kapcsolódó oldalak" className="flex flex-wrap gap-x-4 text-xs sm:text-sm font-semibold text-medical-primary">
+          <Link href="/tasks" className="flex items-center hover:underline">Feladataim</Link>
+          <Link href="/tasks/overview/data-completeness" className="flex items-center hover:underline">Adathiány</Link>
+          <Link href="/tasks/overview/delegalt-betegek" className="flex items-center hover:underline">Delegált betegek</Link>
+        </nav>
+      }>
+      {error ? retry : !data ? loading : (
+        <>
+          <div className="grid grid-cols-5 gap-0.5 rounded-xl bg-slate-200/70 p-1 dark:bg-gray-800"
+            role="group" aria-label="Feladatok állapota és határideje">
+            {filters.map(({ id, label, description }) => (
+              <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}
+                aria-label={`${label}, ${grouped[id].length} ${description}`}
+                className={`min-w-0 rounded-lg py-2 text-xs sm:text-sm font-semibold ${filter === id
+                  ? 'bg-white shadow-sm text-teal-800 dark:bg-gray-700 dark:text-teal-200'
+                  : 'text-slate-600 hover:bg-white/50 dark:text-gray-300 dark:hover:bg-gray-700/50'}`}>
+                <span className={`block text-lg sm:text-xl tabular-nums ${id === 'overdue' && grouped.overdue.length ? 'text-red-700 dark:text-red-300' : ''}`}>
+                  {grouped[id].length}
+                </span>
+                {label}
               </button>
-              {summary.byAssignee.map((a) => (
-                <button
-                  key={a.userId}
-                  type="button"
-                  onClick={() => setAssigneeFilter(a.userId === assigneeFilter ? '' : a.userId)}
-                  className={`px-3 py-1.5 rounded-full text-sm border transition-colors inline-flex items-center gap-1.5 ${
-                    assigneeFilter === a.userId
-                      ? 'bg-medical-primary text-white border-medical-primary'
-                      : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/50'
-                  }`}
-                >
-                  <UserRound className="w-3.5 h-3.5" />
-                  {assigneeLabel(a.name, a.email)}
-                  <span className="font-semibold">{a.open}</span>
-                  {a.overdue > 0 && (
-                    <span
-                      className={`text-xs font-semibold ${
-                        assigneeFilter === a.userId ? 'text-red-100' : 'text-red-600 dark:text-red-300'
-                      }`}
-                    >
-                      ({a.overdue} lejárt)
-                    </span>
-                  )}
-                </button>
+            ))}
+          </div>
+          <div className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+            <label className="relative min-w-0">
+              <Search size={17} aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 dark:text-gray-400" />
+              <input type="search" aria-label="Feladat, beteg vagy felelős keresése" placeholder="Feladat, beteg vagy felelős"
+                className="form-input min-w-0 pl-9 pr-2 shadow-none" value={search} onChange={e => setSearch(e.target.value)} />
+            </label>
+            <select className="form-input min-w-0 px-3 shadow-none" aria-label="Szűrés felelős szerint"
+              value={assignee} onChange={e => setAssignee(e.target.value)}>
+              <option value="">Minden felelős</option>
+              {assignees.map(([id, person]) => (
+                <option key={id} value={id}>
+                  {person.name} · {person.count} {filter === 'open' ? 'nyitott' : 'feladat'}
+                  {person.overdue && filter !== 'overdue' ? `, ${person.overdue} lejárt` : ''}
+                </option>
               ))}
-            </div>
-          </section>
-        )}
-
-        {/* Szűrők */}
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex rounded-lg border border-gray-200 dark:border-gray-800 overflow-hidden">
-            {(['open', 'done', 'all'] as StatusFilter[]).map((s) => (
-              <button
-                key={s}
-                type="button"
-                onClick={() => void changeStatus(s)}
-                className={`px-4 py-2 text-sm font-medium transition-colors ${
-                  status === s ? 'bg-medical-primary text-white' : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/50'
-                }`}
-              >
-                {s === 'open' ? 'Nyitott' : s === 'done' ? 'Lezárt (30 nap)' : 'Mind'}
+            </select>
+          </div>
+          <div className="flex items-center gap-2 py-1 text-sm">
+            <h2 aria-live="polite" className="mr-auto font-semibold">
+              {tasks.length} {filters.find(item => item.id === filter)?.description}
+            </h2>
+            {filtered && (
+              <button type="button" className="min-h-11 shrink-0 font-medium text-medical-primary" onClick={() => { setSearch(''); setAssignee(''); }}>
+                Szűrés törlése
               </button>
-            ))}
+            )}
+            <button type="button" aria-label="Feladatok frissítése" onClick={() => setRefresh(n => n + 1)}
+              className="mobile-touch-target grid place-items-center rounded-lg text-medical-primary hover:bg-teal-50 dark:hover:bg-gray-800">
+              <RefreshCw size={17} aria-hidden />
+            </button>
           </div>
-          <input
-            type="text"
-            className="form-input flex-1 min-w-[200px] text-sm"
-            placeholder="Keresés: feladat, beteg vagy felelős…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-
-        {/* Lista */}
-        {filteredTasks.length === 0 ? (
-          <div className="card text-center py-12 text-gray-600 dark:text-gray-400">
-            <ClipboardList className="w-12 h-12 mx-auto mb-3 text-gray-300 dark:text-gray-600" />
-            <p>Nincs a szűrőnek megfelelő feladat.</p>
-          </div>
-        ) : (
-          <ul className="space-y-2">
-            {filteredTasks.map((t) => (
-              <li
-                key={t.id}
-                className={`card p-4 ${t.overdue ? 'border-l-4 border-red-400 dark:border-red-700' : ''} ${
-                  t.status === 'done' ? 'opacity-70' : ''
-                }`}
-              >
-                <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs rounded-full bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 px-2 py-0.5">
-                        {TASK_TYPE_LABELS[t.taskType] ?? t.taskType}
-                      </span>
-                      {t.status === 'done' && (
-                        <span className="text-xs rounded-full bg-green-100 dark:bg-green-950/50 text-green-700 dark:text-green-300 px-2 py-0.5">
-                          Lezárva
-                        </span>
-                      )}
-                    </div>
-                    <p className="font-medium text-gray-900 dark:text-gray-100 mt-1">{t.title}</p>
-                    {t.description && (
-                      <p className="text-sm text-gray-600 dark:text-gray-400 mt-0.5 whitespace-pre-wrap line-clamp-2">
-                        {t.description}
-                      </p>
-                    )}
-                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                      <span className="inline-flex items-center gap-1 font-medium text-medical-primary">
-                        <UserRound className="w-3.5 h-3.5" />
-                        {assigneeLabel(t.assigneeName, t.assigneeEmail)}
-                      </span>
-                      {t.patientId && (
-                        <Link
-                          href={`/patients/${t.patientId}/view#section-adminisztracio`}
-                          className="text-gray-600 dark:text-gray-400 hover:underline"
-                        >
-                          Beteg: {t.patientName || 'ismeretlen'}
-                        </Link>
-                      )}
-                      {t.creatorName && (
-                        <span className="text-gray-400 dark:text-gray-500">Kiosztotta: {t.creatorName}</span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="text-xs text-right shrink-0 space-y-0.5">
-                    {t.dueAt ? (
-                      <p className={t.overdue ? 'font-semibold text-red-600 dark:text-red-300' : 'text-amber-900/90 dark:text-amber-300'}>
-                        Határidő: {format(new Date(t.dueAt), 'yyyy.MM.dd HH:mm', { locale: hu })}
-                        {t.overdue ? ' — lejárt' : ''}
-                      </p>
-                    ) : (
-                      <p className="text-gray-400 dark:text-gray-500">Nincs határidő</p>
-                    )}
-                    <p className="text-gray-400 dark:text-gray-500">
-                      Létrehozva: {format(new Date(t.createdAt), 'yyyy.MM.dd', { locale: hu })}
-                    </p>
-                  </div>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+          {tasks.length ? (
+            <TaskResults key={JSON.stringify([filter, assignee, search])} tasks={tasks} now={data.now} />
+          ) : (
+            <EmptyState icon={ClipboardList} title={filtered ? 'Nincs a szűrésnek megfelelő feladat.' : 'Ebben a nézetben nincs feladat.'} />
+          )}
+        </>
+      )}
     </AppShell>
   );
 }

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Bell, CheckCheck, ChevronRight, ClipboardList, MessageCircle, RefreshCw, UsersRound, X } from 'lucide-react';
 import type { StaffNotification, StaffNotifications } from '@/lib/staff-notifications';
+import { taskTime } from '@/lib/task-list';
 import { AppointmentNotificationEntry } from './AppointmentNotificationEntry';
 import { canNavigateAway } from '@/hooks/useUnsavedNavigation';
 
@@ -32,7 +33,7 @@ function Entry({ item, onOpen }: { item: StaffNotification; onOpen: (url: string
   const Icon = task ? ClipboardList : patient ? MessageCircle : UsersRound;
   const source = task ? 'Feladat' : patient ? 'Betegüzenet' : item.id.startsWith('group:') ? 'Csoport' : 'Munkatárs';
   const due = item.dueAt && new Date(item.dueAt);
-  const overdue = due && calendarDay.format(due) < calendarDay.format(new Date());
+  const overdue = due && due.getTime() < Date.now();
   return (
     <li>
       <button type="button" onClick={() => onOpen(destination(item))}
@@ -51,7 +52,7 @@ function Entry({ item, onOpen }: { item: StaffNotification; onOpen: (url: string
           </span>
           <span className={`mt-1 leading-snug [overflow-wrap:anywhere] line-clamp-2 ${item.unread ? 'font-semibold' : ''}`}>{item.title}</span>
           {task && due && <span className={`text-xs ${overdue ? 'font-semibold text-red-700 dark:text-red-300' : 'text-slate-600 dark:text-gray-300'}`}>
-            {overdue ? 'Lejárt' : 'Határidő'} · {dayLabel.format(due)}
+            {overdue ? 'Lejárt' : 'Határidő'} · {taskTime(item.dueAt!, Date.now())}
           </span>}
           {!task && <span className="text-xs font-medium text-teal-800 dark:text-teal-300">{item.count} olvasatlan üzenet</span>}
         </span>

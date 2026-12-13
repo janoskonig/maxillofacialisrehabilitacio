@@ -1,197 +1,90 @@
 'use client';
 
-import { useCallback, useMemo, useRef, useState } from 'react';
-import { SendHorizontal, UserRound, X } from 'lucide-react';
-
-type InstitutionUserRow = {
-  id: string;
-  email: string;
-  doktorNeve: string | null;
-  role: string;
-  intezmeny?: string | null;
-};
-
-function userMatches(u: InstitutionUserRow, q: string): boolean {
-  const s = q.trim().toLowerCase();
-  if (!s) return false;
-  return (u.doktorNeve ?? '').toLowerCase().includes(s) || (u.email ?? '').toLowerCase().includes(s);
-}
-
-function formatUserOption(u: InstitutionUserRow): string {
-  const n = (u.doktorNeve ?? '').trim();
-  const inst = (u.intezmeny ?? '').trim();
-  const base = n ? `${n} (${u.email})` : u.email;
-  return inst ? `${base} — ${inst}` : base;
-}
+import { useId, useRef, useState } from 'react';
+import { SendHorizontal, UserRound } from 'lucide-react';
+import { TaskAssigneePicker } from './TaskAssigneePicker';
 
 export interface TaskDelegateButtonProps {
   taskId: string;
-  /** Sikeres delegálás után hívódik (a feladat eltűnik a saját listáról). */
   onDelegated: () => void;
+  disabled?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
-/**
- * Egy meglévő, saját feladat átadása kollégának a Feladataim listáról.
- * Beágyazott címzett-kereső + küldés.
- */
-export function TaskDelegateButton({ taskId, onDelegated }: TaskDelegateButtonProps) {
+export function TaskDelegateButton({ taskId, onDelegated, disabled, onOpenChange }: TaskDelegateButtonProps) {
+  const panel = useId();
+  const opener = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const [users, setUsers] = useState<InstitutionUserRow[]>([]);
-  const [usersLoading, setUsersLoading] = useState(false);
-  const usersFetched = useRef(false);
+  const [assignee, setAssignee] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
 
-  const [input, setInput] = useState('');
-  const [assigneeId, setAssigneeId] = useState('');
-  const [listOpen, setListOpen] = useState(false);
-  const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function toggle(next: boolean) {
+    setOpen(next);
+    setAssignee('');
+    setError('');
+    onOpenChange?.(next);
+  }
 
-  const [sending, setSending] = useState(false);
-  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  function cancel() {
+    if (busy) return;
+    toggle(false);
+    requestAnimationFrame(() => opener.current?.focus());
+  }
 
-  const loadUsers = useCallback(async () => {
-    if (usersFetched.current) return;
-    setUsersLoading(true);
+  async function submit() {
+    if (disabled || busy || !assignee) return;
+    setError('');
+    setBusy(true);
     try {
-      const res = await fetch('/api/consilium/institution-users', { credentials: 'include' });
-      if (!res.ok) return;
-      const data = await res.json();
-      setUsers((data.users ?? []) as InstitutionUserRow[]);
-      usersFetched.current = true;
-    } finally {
-      setUsersLoading(false);
-    }
-  }, []);
-
-  const openPicker = () => {
-    setOpen(true);
-    setFeedback(null);
-    void loadUsers();
-  };
-
-  const closePicker = () => {
-    setOpen(false);
-    setInput('');
-    setAssigneeId('');
-    setFeedback(null);
-  };
-
-  const suggestions = useMemo(() => {
-    if (usersLoading || users.length === 0) return [];
-    const q = input.trim();
-    if (!q) return users.slice(0, 8);
-    return users.filter((u) => userMatches(u, q)).slice(0, 12);
-  }, [input, users, usersLoading]);
-
-  const submit = async () => {
-    setFeedback(null);
-    if (!assigneeId) {
-      setFeedback({ ok: false, msg: 'Válassz címzettet a listából.' });
-      return;
-    }
-    setSending(true);
-    try {
-      const res = await fetch(`/api/user-tasks/${taskId}/delegate`, {
+      const res = await fetch('/api/user-tasks/' + encodeURIComponent(taskId) + '/delegate', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ assigneeUserId: assigneeId }),
+        body: JSON.stringify({ assigneeUserId: assignee }),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        setFeedback({ ok: false, msg: typeof data.error === 'string' ? data.error : 'Sikertelen delegálás' });
+        const data = (res.status === 400 || res.status === 404) ? await res.json().catch(() => null) : null;
+        setError(typeof data?.error === 'string' ? data.error : 'Az átadás nem sikerült. Próbáld újra.');
         return;
       }
-      onDelegated();
     } catch {
-      setFeedback({ ok: false, msg: 'Hálózati hiba' });
+      setError('Az átadás nem sikerült. Ellenőrizd a kapcsolatot és próbáld újra.');
+      return;
     } finally {
-      setSending(false);
+      setBusy(false);
     }
-  };
+    toggle(false);
+    onDelegated();
+  }
 
   if (!open) {
     return (
-      <button
-        type="button"
-        className="mt-3 ml-2 text-sm btn-secondary px-3 py-1 inline-flex items-center gap-1.5"
-        onClick={openPicker}
-      >
-        <UserRound className="w-4 h-4" />
-        Delegálás
+      <button ref={opener} type="button" disabled={disabled} aria-expanded={false}
+        className="btn-secondary inline-flex min-h-11 items-center justify-center gap-1.5 px-3"
+        onClick={() => toggle(true)}>
+        <UserRound size={16} aria-hidden />
+        Átadás
       </button>
     );
   }
 
   return (
-    <div className="mt-3 rounded border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/60 p-3">
-      <div className="flex items-center justify-between mb-2">
-        <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Delegálás kollégának</span>
-        <button type="button" className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-400" onClick={closePicker} aria-label="Mégse">
-          <X className="w-4 h-4" />
+    <div role="group" aria-labelledby={panel} aria-busy={busy}
+      onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); cancel(); } }}
+      className="w-full min-w-0 basis-full space-y-3 rounded-xl bg-slate-50 p-3 text-sm text-slate-800 dark:bg-gray-800 dark:text-gray-100">
+      <p id={panel} className="font-semibold">Feladat átadása</p>
+      <TaskAssigneePicker disabled={busy || !!disabled} value={assignee}
+        onChange={id => { setAssignee(id); setError(''); }} />
+      {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="btn-primary inline-flex min-h-11 items-center justify-center gap-1.5 px-3"
+          disabled={busy || disabled || !assignee} onClick={() => void submit()}>
+          <SendHorizontal size={16} aria-hidden />
+          {busy ? 'Átadás…' : 'Átadás'}
         </button>
+        <button type="button" className="btn-secondary min-h-11 px-3" disabled={busy} onClick={cancel}>Mégse</button>
       </div>
-      <div className="relative">
-        <input
-          type="text"
-          className="form-input w-full text-sm py-1"
-          placeholder={usersLoading ? 'Felhasználók betöltése…' : 'Címzett neve vagy e-mailje…'}
-          value={input}
-          disabled={usersLoading}
-          autoComplete="off"
-          onChange={(e) => {
-            setInput(e.target.value);
-            setAssigneeId('');
-            setListOpen(true);
-            setFeedback(null);
-          }}
-          onFocus={() => {
-            if (blurTimer.current) clearTimeout(blurTimer.current);
-            setListOpen(true);
-          }}
-          onBlur={() => {
-            blurTimer.current = setTimeout(() => setListOpen(false), 180);
-          }}
-        />
-        {listOpen && input.trim().length > 0 && !usersLoading && (
-          <ul className="absolute z-20 left-0 right-0 mt-0.5 max-h-40 overflow-auto rounded border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow text-sm">
-            {suggestions.length === 0 ? (
-              <li className="px-2 py-1.5 text-gray-500 dark:text-gray-400">Nincs találat</li>
-            ) : (
-              suggestions.map((u) => (
-                <li key={u.id}>
-                  <button
-                    type="button"
-                    className="w-full text-left px-2 py-1.5 hover:bg-gray-50 dark:hover:bg-gray-800/50"
-                    onMouseDown={(ev) => ev.preventDefault()}
-                    onClick={() => {
-                      setAssigneeId(u.id);
-                      setInput(formatUserOption(u));
-                      setListOpen(false);
-                      setFeedback(null);
-                    }}
-                  >
-                    {formatUserOption(u)}
-                  </button>
-                </li>
-              ))
-            )}
-          </ul>
-        )}
-      </div>
-
-      {feedback && (
-        <p className={`text-sm mt-2 ${feedback.ok ? 'text-green-700 dark:text-green-300' : 'text-red-700 dark:text-red-300'}`}>{feedback.msg}</p>
-      )}
-
-      <button
-        type="button"
-        disabled={sending}
-        onClick={() => void submit()}
-        className="btn-primary inline-flex items-center gap-1.5 mt-2 disabled:opacity-50"
-      >
-        <SendHorizontal className="w-4 h-4" />
-        {sending ? 'Küldés…' : 'Feladat küldése'}
-      </button>
     </div>
   );
 }

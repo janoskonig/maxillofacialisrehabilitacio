@@ -1,296 +1,197 @@
 'use client';
 
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { Plus, SendHorizontal, UserRound } from 'lucide-react';
-import { getCurrentUser } from '@/lib/auth';
-
-type InstitutionUserRow = {
-  id: string;
-  email: string;
-  doktorNeve: string | null;
-  role: string;
-  intezmeny?: string | null;
-};
-
-function institutionUserMatchesQuery(u: InstitutionUserRow, q: string): boolean {
-  const s = q.trim().toLowerCase();
-  if (!s) return false;
-  const name = (u.doktorNeve ?? '').toLowerCase();
-  const email = (u.email ?? '').toLowerCase();
-  return name.includes(s) || email.includes(s);
-}
-
-function formatUserOption(u: InstitutionUserRow): string {
-  const n = (u.doktorNeve ?? '').trim();
-  const inst = (u.intezmeny ?? '').trim();
-  const base = n ? `${n} (${u.email})` : u.email;
-  return inst ? `${base} — ${inst}` : base;
-}
+import { useId, useRef, useState } from 'react';
+import { ChevronDown, Plus, SendHorizontal } from 'lucide-react';
+import { useUnsavedNavigation } from '@/hooks/useUnsavedNavigation';
+import { toInstant } from '@/lib/clinic-minute';
+import { formatAbsDateTime } from '@/lib/datetime';
+import { TaskAssigneePicker } from './TaskAssigneePicker';
 
 export interface QuickTaskFormProps {
-  /** Ha meg van adva, a teendő ehhez a beteghez kötve jön létre. */
   patientId?: string;
-  /** Sikeres létrehozás után hívódik (pl. lista frissítése). */
-  onCreated?: (task: { id: string }) => void;
+  onCreated?: (task: { id: string }, delegated: boolean) => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
-export function QuickTaskForm({ patientId, onCreated }: QuickTaskFormProps) {
+const choice = 'min-h-11 flex-1 rounded-lg px-2 text-sm font-medium aria-pressed:bg-white aria-pressed:text-teal-800 aria-pressed:shadow-sm dark:aria-pressed:bg-teal-900 dark:aria-pressed:text-teal-100';
+
+export function QuickTaskForm({ patientId, onCreated, onBusyChange }: QuickTaskFormProps) {
+  const id = useId();
+  const dueField = useRef<HTMLInputElement>(null);
   const [title, setTitle] = useState('');
-  const [dueLocal, setDueLocal] = useState('');
+  const [description, setDescription] = useState('');
+  const [details, setDetails] = useState(false);
+  const [due, setDue] = useState('');
   const [remind, setRemind] = useState(false);
   const [remindEmail, setRemindEmail] = useState(false);
-
   const [delegate, setDelegate] = useState(false);
-  const [canDelegate, setCanDelegate] = useState(false);
-  const [institutionUsers, setInstitutionUsers] = useState<InstitutionUserRow[]>([]);
-  const [usersLoading, setUsersLoading] = useState(false);
-  const usersFetched = useRef(false);
+  const [assignee, setAssignee] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState('');
 
-  const [assigneeInput, setAssigneeInput] = useState('');
-  const [assigneeId, setAssigneeId] = useState('');
-  const [listOpen, setListOpen] = useState(false);
-  const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useUnsavedNavigation({
+    dirty: Boolean(title.trim() || description.trim() || due || assignee),
+    saving: busy,
+    message: 'A feladatot még nem mentetted. Elveted és továbblépsz?',
+  });
 
-  const [sending, setSending] = useState(false);
-  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  function changeOwner(toColleague: boolean) {
+    if (delegate === toColleague) return;
+    setDelegate(toColleague);
+    setAssignee('');
+    setError('');
+  }
 
-  useEffect(() => {
-    void getCurrentUser().then((u) => {
-      // Bármely bejelentkezett munkatárs delegálhat (technikus is).
-      setCanDelegate(!!u);
-    });
-  }, []);
+  async function submit() {
+    if (busy) return;
+    if (!title.trim()) return setError('Írd be a feladat címét.');
+    if (delegate && !assignee) return setError('Válassz felelőst a névsorból.');
 
-  const loadUsers = useCallback(async () => {
-    if (usersFetched.current) return;
-    setUsersLoading(true);
-    try {
-      const res = await fetch('/api/consilium/institution-users', { credentials: 'include' });
-      if (!res.ok) return;
-      const data = await res.json();
-      setInstitutionUsers((data.users ?? []) as InstitutionUserRow[]);
-      usersFetched.current = true;
-    } finally {
-      setUsersLoading(false);
+    const instant = due ? toInstant(due) : null;
+    if (dueField.current?.validity.badInput || (due && instant === null)) {
+      setDetails(true);
+      return setError('Adj meg érvényes, óraátállításkor is egyértelmű időpontot.');
     }
-  }, []);
-
-  useEffect(() => {
-    if (delegate) void loadUsers();
-  }, [delegate, loadUsers]);
-
-  const suggestions = useMemo(() => {
-    if (usersLoading || institutionUsers.length === 0) return [];
-    const q = assigneeInput.trim();
-    if (!q) return institutionUsers.slice(0, 8);
-    return institutionUsers.filter((u) => institutionUserMatchesQuery(u, q)).slice(0, 12);
-  }, [assigneeInput, institutionUsers, usersLoading]);
-
-  const pickUser = (u: InstitutionUserRow) => {
-    setAssigneeId(u.id);
-    setAssigneeInput(formatUserOption(u));
-    setListOpen(false);
-    setFeedback(null);
-  };
-
-  const reset = () => {
-    setTitle('');
-    setDueLocal('');
-    setRemind(false);
-    setRemindEmail(false);
-    setAssigneeInput('');
-    setAssigneeId('');
-    setDelegate(false);
-  };
-
-  const submit = async () => {
-    setFeedback(null);
-    if (title.trim().length === 0) {
-      setFeedback({ ok: false, msg: 'Írd be a teendőt.' });
-      return;
-    }
-    if (delegate && !assigneeId) {
-      setFeedback({ ok: false, msg: 'Válassz címzettet a listából.' });
-      return;
+    if (instant !== null && instant <= Date.now()) {
+      setDetails(true);
+      return setError('Válassz jövőbeli határidőt.');
     }
 
-    const dueIso =
-      dueLocal.trim().length > 0
-        ? (() => {
-            const d = new Date(dueLocal);
-            return !Number.isNaN(d.getTime()) ? d.toISOString() : null;
-          })()
-        : null;
-
-    const body: Record<string, unknown> = {
-      title: title.trim(),
-      ...(dueIso ? { dueAt: dueIso } : {}),
-      ...(remind ? { remind: true } : {}),
-      ...(remindEmail ? { remindEmail: true } : {}),
-      ...(delegate && assigneeId ? { assigneeUserId: assigneeId } : {}),
-      ...(patientId ? { patientId } : {}),
-    };
-
-    setSending(true);
+    setError('');
+    setBusy(true);
+    onBusyChange?.(true);
+    let task: { id: string };
     try {
       const res = await fetch('/api/user-tasks', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({
+          title: title.trim(),
+          ...(description.trim() && { description: description.trim() }),
+          ...(patientId && { patientId }),
+          ...(delegate && { assigneeUserId: assignee }),
+          ...(instant !== null && { dueAt: new Date(instant).toISOString() }),
+          ...(instant !== null && remind && { remind: true }),
+          ...(instant !== null && remindEmail && { remindEmail: true }),
+        }),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string; task?: { id: string } };
-      if (!res.ok) {
-        setFeedback({ ok: false, msg: typeof data.error === 'string' ? data.error : 'Sikertelen mentés' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.task?.id) {
+        setError(res.status === 400 && typeof data?.error === 'string'
+          ? data.error : 'A mentés nem sikerült. Próbáld újra.');
         return;
       }
-      setFeedback({
-        ok: true,
-        msg: delegate
-          ? 'Feladat elküldve — a címzett Feladataim listáján jelenik meg.'
-          : 'Teendő hozzáadva.',
-      });
-      const created = data.task;
-      reset();
-      if (created) onCreated?.(created);
+      task = data.task;
     } catch {
-      setFeedback({ ok: false, msg: 'Hálózati hiba' });
+      setError('A mentést nem sikerült ellenőrizni. Újabb próbálkozás előtt frissítsd a listát.');
+      return;
     } finally {
-      setSending(false);
+      setBusy(false);
+      onBusyChange?.(false);
     }
-  };
 
+    setTitle('');
+    setDescription('');
+    setDetails(false);
+    setDue('');
+    setRemind(false);
+    setRemindEmail(false);
+    changeOwner(false);
+    if (onCreated) onCreated(task, delegate);
+    else setSaved(delegate ? 'Feladat elküldve.' : 'Feladat hozzáadva.');
+  }
+
+  const deadline = !details && due ? toInstant(due) : null;
+  const summary = !details && [
+    description.trim() && 'Leírás',
+    deadline !== null && formatAbsDateTime(new Date(deadline)),
+    (remind || remindEmail) && 'Emlékeztető',
+  ].filter(Boolean).join(' · ');
+
+  // A betegkartonon egy másik űrlap része, ezért nem ágyazunk be újabb formot.
   return (
-    <div className="space-y-2">
-      <input
-        type="text"
-        className="form-input w-full"
-        placeholder="Új teendő…"
-        value={title}
-        maxLength={500}
-        onChange={(e) => {
-          setTitle(e.target.value);
-          setFeedback(null);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !delegate) {
-            e.preventDefault();
-            void submit();
-          }
-        }}
-      />
-
-      <div className="grid gap-2 sm:grid-cols-2">
-        <div>
-          <label className="block text-xs text-gray-600 dark:text-gray-400 mb-0.5">Határidő (opcionális)</label>
-          <input
-            type="datetime-local"
-            className="form-input w-full text-sm py-1"
-            value={dueLocal}
-            onChange={(e) => setDueLocal(e.target.value)}
-          />
-        </div>
-        <div className="space-y-1 sm:pt-6">
-          <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-            <input
-              type="checkbox"
-              checked={remind}
-              onChange={(e) => setRemind(e.target.checked)}
-            />
-            Push emlékeztető a határidő előtt
-          </label>
-          <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-            <input
-              type="checkbox"
-              checked={remindEmail}
-              onChange={(e) => setRemindEmail(e.target.checked)}
-            />
-            Email emlékeztető a határidő előtt
-          </label>
-        </div>
+    <fieldset disabled={busy} aria-busy={busy} aria-label="Új feladat"
+      className="min-w-0 space-y-3 text-sm text-slate-800 dark:text-gray-100"
+      onChange={() => { setError(''); setSaved(''); }}>
+      <div>
+        <label htmlFor={id} className="form-label">Feladat címe</label>
+        <input id={id} type="text" aria-required="true" maxLength={500} autoComplete="off"
+          className="form-input min-h-11 px-3" placeholder="Mi a teendő?" value={title}
+          onChange={e => setTitle(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              if (!e.repeat) void submit();
+            }
+          }} />
       </div>
-      {(remind || remindEmail) && dueLocal.trim().length === 0 && (
-        <p className="text-xs text-amber-700 dark:text-amber-300">
-          Az emlékeztetőhöz adj meg határidőt is.
-        </p>
-      )}
-
-      {canDelegate && (
-        <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-          <input
-            type="checkbox"
-            checked={delegate}
-            onChange={(e) => {
-              setDelegate(e.target.checked);
-              setAssigneeInput('');
-              setAssigneeId('');
-              setFeedback(null);
-            }}
-          />
-          <UserRound className="w-4 h-4" />
-          Delegálás kollégának
-        </label>
-      )}
-
-      {delegate && (
-        <div className="relative">
-          <input
-            type="text"
-            className="form-input w-full text-sm py-1"
-            placeholder={usersLoading ? 'Felhasználók betöltése…' : 'Címzett neve vagy e-mailje…'}
-            value={assigneeInput}
-            disabled={usersLoading}
-            autoComplete="off"
-            onChange={(e) => {
-              setAssigneeInput(e.target.value);
-              setAssigneeId('');
-              setListOpen(true);
-              setFeedback(null);
-            }}
-            onFocus={() => {
-              if (blurTimer.current) clearTimeout(blurTimer.current);
-              setListOpen(true);
-            }}
-            onBlur={() => {
-              blurTimer.current = setTimeout(() => setListOpen(false), 180);
-            }}
-          />
-          {listOpen && assigneeInput.trim().length > 0 && !usersLoading && (
-            <ul className="absolute z-20 left-0 right-0 mt-0.5 max-h-40 overflow-auto rounded border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shadow text-sm">
-              {suggestions.length === 0 ? (
-                <li className="px-2 py-1.5 text-gray-500 dark:text-gray-400">Nincs találat</li>
-              ) : (
-                suggestions.map((u) => (
-                  <li key={u.id}>
-                    <button
-                      type="button"
-                      className="w-full text-left px-2 py-1.5 hover:bg-gray-50 dark:hover:bg-gray-800/50"
-                      onMouseDown={(ev) => ev.preventDefault()}
-                      onClick={() => pickUser(u)}
-                    >
-                      {formatUserOption(u)}
-                    </button>
-                  </li>
-                ))
-              )}
-            </ul>
-          )}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div role="group" aria-label="Feladat címzettje" className="flex w-full rounded-xl bg-slate-100 p-1 dark:bg-gray-800 sm:w-64">
+          <button type="button" className={choice} aria-pressed={!delegate} onClick={() => changeOwner(false)}>Magamnak</button>
+          <button type="button" className={choice} aria-pressed={delegate} onClick={() => changeOwner(true)}>Kollégának</button>
         </div>
-      )}
 
-      {feedback && (
-        <p className={`text-sm ${feedback.ok ? 'text-green-700 dark:text-green-300' : 'text-red-700 dark:text-red-300'}`}>{feedback.msg}</p>
-      )}
+        {delegate && (
+          <div className="min-w-0 basis-full">
+            <TaskAssigneePicker value={assignee} disabled={busy} onChange={id => { setAssignee(id); setError(''); }} />
+          </div>
+        )}
 
-      <button
-        type="button"
-        disabled={sending}
-        onClick={() => void submit()}
-        className="btn-primary inline-flex items-center gap-1.5 disabled:opacity-50"
-      >
-        {delegate ? <SendHorizontal className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-        {sending ? 'Mentés…' : delegate ? 'Feladat küldése' : 'Hozzáadás'}
-      </button>
-    </div>
+        <button type="button" aria-expanded={details} aria-controls={id + '-details'}
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg font-medium text-medical-primary hover:underline dark:text-teal-300"
+          onClick={() => setDetails(!details)}>
+          Leírás és határidő
+          <ChevronDown size={16} aria-hidden className={details ? 'rotate-180' : ''} />
+        </button>
+        {summary && <span className="text-xs text-slate-600 dark:text-gray-300">{summary}</span>}
+
+        <div id={id + '-details'} hidden={!details} className="min-w-0 basis-full space-y-3 pb-1">
+          <label className="block">
+            <span className="form-label">Leírás</span>
+            <textarea rows={2} maxLength={2000} className="form-input min-w-0 px-3" value={description}
+              onChange={e => setDescription(e.target.value)} />
+          </label>
+          <div className="flex flex-wrap items-start gap-x-5 gap-y-2">
+            <label className="block min-w-0 flex-auto">
+              <span className="form-label">Határidő (budapesti idő)</span>
+              {/* A részben kitöltött dátum ne akadályozza a karton mentését. */}
+              <input ref={dueField} type="datetime-local" value={due} form={id + '-task'}
+                className="form-input min-h-11 min-w-0 max-w-full px-2 dark:[color-scheme:dark]"
+                onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }}
+                onChange={e => {
+                  setDue(e.target.value);
+                  if (!e.target.value) { setRemind(false); setRemindEmail(false); }
+                }} />
+            </label>
+            {due && (
+              <fieldset className="min-w-0 flex-auto">
+                <legend className="form-label">Emlékeztető a felelősnek</legend>
+                <div className="flex flex-wrap gap-x-5">
+                  <label className="inline-flex min-h-11 items-center gap-2">
+                    <input type="checkbox" className="h-5 w-5 accent-medical-primary" checked={remind}
+                      onChange={e => setRemind(e.target.checked)} />
+                    Push
+                  </label>
+                  <label className="inline-flex min-h-11 items-center gap-2">
+                    <input type="checkbox" className="h-5 w-5 accent-medical-primary" checked={remindEmail}
+                      onChange={e => setRemindEmail(e.target.checked)} />
+                    E-mail
+                  </label>
+                </div>
+              </fieldset>
+            )}
+          </div>
+        </div>
+        <button type="button" className="btn-primary inline-flex min-h-11 w-full items-center justify-center gap-1.5 px-4 sm:ml-auto sm:w-auto"
+          disabled={busy || !title.trim() || (delegate && !assignee)} onClick={() => void submit()}>
+          {delegate ? <SendHorizontal size={16} aria-hidden /> : <Plus size={16} aria-hidden />}
+          {busy ? 'Mentés…' : delegate ? 'Feladat küldése' : 'Hozzáadás'}
+        </button>
+      </div>
+      {error && <p role="alert" className="text-red-700 dark:text-red-300">{error}</p>}
+      {saved && <p role="status" className="text-teal-800 dark:text-teal-200">{saved}</p>}
+    </fieldset>
   );
 }

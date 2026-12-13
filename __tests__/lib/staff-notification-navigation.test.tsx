@@ -20,7 +20,7 @@ vi.mock('@/contexts/SocketContext', () => ({ useSocket: () => ({ socket: null, i
 vi.mock('@/components/messaging/MessageComposer', () => ({ MessageComposer: () => null }));
 vi.mock('@/components/messaging/MessageThread', () => ({ MessageThread: () => null }));
 vi.mock('@/components/QuickTaskForm', () => ({
-  QuickTaskForm: ({ onCreated }: { onCreated: () => void }) => <button onClick={onCreated}>Létrehozás</button>,
+  QuickTaskForm: ({ onCreated }: { onCreated: (task: { id: string }) => void }) => <button onClick={() => onCreated({ id: 'new' })}>Létrehozás</button>,
 }));
 
 const messageId = '00000000-0000-4000-8000-000000000001';
@@ -137,21 +137,25 @@ describe('task destinations', () => {
     const page = render(<StaffTasksPage />);
     await screen.findByText('Első');
     expect(screen.queryByText('Második')).toBeNull();
-    await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+    expect(changed).not.toHaveBeenCalled();
+    expect(requests().some(url => url.includes('mark-viewed'))).toBe(false);
     params = new URLSearchParams('taskId=second');
     page.rerender(<StaffTasksPage />);
     const selected = (await screen.findByText('Második')).closest('li');
     expect(selected?.getAttribute('aria-current')).toBe('true');
     expect(scroll.mock.contexts).toContain(selected);
     expect(localStorage.getItem('tasks-type-filter')).toBe('manual');
-    await waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
     expect(requests().filter(url => url.includes('mark-viewed'))).toEqual([
-      '/api/user-tasks/mark-viewed',
       '/api/user-tasks/mark-viewed?taskId=second',
     ]);
-    fireEvent.click(screen.getByRole('button', { name: 'Késznek jelölés' }));
+    fireEvent.click(screen.getByText('Első'));
+    await waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
+    expect(requests()).toContain('/api/user-tasks/mark-viewed?taskId=first');
+    fireEvent.click(screen.getByRole('button', { name: 'Kész' }));
     await waitFor(() => expect(changed).toHaveBeenCalledTimes(3));
     expect(screen.queryByText('Első')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Új feladat' }));
     fireEvent.click(screen.getByRole('button', { name: 'Létrehozás' }));
     await waitFor(() => expect(changed).toHaveBeenCalledTimes(4));
   });

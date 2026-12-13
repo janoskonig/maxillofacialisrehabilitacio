@@ -2,6 +2,7 @@
 
 import { useId, useRef, useState } from 'react';
 import { Bell, BellOff, BellRing, CalendarClock, CalendarPlus, CalendarX, Check, ChevronRight } from 'lucide-react';
+import { localMinute, toInstant } from '@/lib/clinic-minute';
 import { calendarVisitHref, clinicDay } from '@/lib/appointment-navigation';
 import type { AppointmentNotification } from '@/lib/staff-notifications';
 
@@ -29,20 +30,6 @@ function displayTime(value: string) {
   const year = day.format(d).slice(0, 4);
   const prefix = year === day.format(new Date()).slice(0, 4) ? '' : year + '. ';
   return prefix + date.format(d) + ' ' + clock.format(d);
-}
-
-function localMinute(iso: string) {
-  const d = new Date(iso);
-  return day.format(d) + 'T' + clock.format(d);
-}
-
-// A datetime-local field carries no time zone. Round-trip each Budapest offset
-// to detect both the missing spring hour and the repeated autumn hour.
-function toInstant(value: string) {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
-  const matches = ['+01:00', '+02:00'].map(offset => Date.parse(value + offset))
-    .filter(ms => Number.isFinite(ms) && localMinute(new Date(ms).toISOString()) === value);
-  return matches.length === 1 ? matches[0] : null;
 }
 
 export function AppointmentNotificationEntry({ item, onOpen, onChanged }: Props) {

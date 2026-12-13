@@ -111,6 +111,20 @@ export async function listOpenTasksForStaff(userId: string): Promise<UserTaskRow
   return result.rows.map(mapRow);
 }
 
+export async function listRecentlyCompletedTasksForStaff(userId: string): Promise<UserTaskRow[]> {
+  const pool = getDbPool();
+  const result = await pool.query(
+    `SELECT t.*, p.nev AS patient_name
+     FROM user_tasks t
+     LEFT JOIN patients p ON p.id = t.patient_id
+     WHERE t.assignee_kind = 'staff' AND t.assignee_user_id = $1 AND t.status = 'done'
+       AND t.completed_at BETWEEN NOW() - INTERVAL '30 days' AND NOW()
+     ORDER BY t.completed_at DESC, t.id`,
+    [userId]
+  );
+  return result.rows.map(mapRow);
+}
+
 export type PatientStaffTaskRow = UserTaskRow & {
   assigneeName: string | null;
   assigneeEmail: string | null;
@@ -165,7 +179,7 @@ export async function getStaffOpenTaskSummary(userId: string): Promise<StaffOpen
   };
 }
 
-/** Mark one linked task as seen, or all open tasks when the full list is opened. */
+/** Mark one linked task as seen. Omitting taskId is an explicit bulk action. */
 export async function markOpenStaffTasksViewed(userId: string, taskId?: string): Promise<number> {
   const pool = getDbPool();
   const result = await pool.query(
@@ -252,6 +266,9 @@ export async function completeDocumentTasksBySourceMessage(params: {
   return updated;
 }
 
+// A többi típust a kapcsolódó folyamat zárja le, például a regisztráció jóváhagyása.
+const STAFF_ACTIONABLE_TYPES = ['manual', 'document_upload', 'meeting_action'];
+
 /**
  * Egy nyitott staff feladat átdelegálása a jelenlegi címzettről egy másik
  * kollégára. Csak a jelenlegi címzett (`fromUserId`) adhatja át; a feladat
@@ -268,13 +285,14 @@ export async function delegateStaffTask(params: {
        SET assignee_user_id = $3,
            viewed_at = NULL,
            metadata = COALESCE(metadata, '{}'::jsonb)
-             || jsonb_build_object('delegatedFromUserId', $2::text, 'delegatedAt', NOW()::text)
+             || jsonb_build_object('delegatedFromUserId', $2::uuid, 'delegatedAt', NOW()::text)
      WHERE id = $1::uuid
        AND assignee_kind = 'staff'
        AND assignee_user_id = $2
        AND status = 'open'
+       AND task_type = ANY($4::text[])
      RETURNING id`,
-    [params.taskId, params.fromUserId, params.toUserId]
+    [params.taskId, params.fromUserId, params.toUserId, STAFF_ACTIONABLE_TYPES]
   );
   return result.rows.length > 0;
 }
@@ -284,8 +302,9 @@ export async function markTaskDoneForStaff(taskId: string, staffUserId: string):
   const result = await pool.query(
     `UPDATE user_tasks SET status = 'done', completed_at = NOW()
      WHERE id = $1 AND assignee_kind = 'staff' AND assignee_user_id = $2 AND status = 'open'
+       AND task_type = ANY($3::text[])
      RETURNING id`,
-    [taskId, staffUserId]
+    [taskId, staffUserId, STAFF_ACTIONABLE_TYPES]
   );
   return result.rows.length > 0;
 }

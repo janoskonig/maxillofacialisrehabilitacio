@@ -65,10 +65,10 @@ export const GET = authedHandler(async (req, { auth }) => {
   ]);
 
   const tasks = compact ? (await pool.query(
-    `SELECT t.id, t.title, p.nev AS "patientName", t.patient_id AS "patientId"
+    `SELECT t.id, t.title, t.due_at AS "dueAt", p.nev AS "patientName", t.patient_id AS "patientId"
      FROM user_tasks t LEFT JOIN patients p ON p.id = t.patient_id
      WHERE t.assignee_kind = 'staff' AND t.assignee_user_id = $1 AND t.status = 'open'
-     ORDER BY t.viewed_at NULLS FIRST, t.due_at NULLS LAST, t.created_at DESC LIMIT 3`,
+     ORDER BY t.due_at NULLS LAST, (t.viewed_at IS NULL) DESC, t.created_at DESC LIMIT 3`,
     [auth.userId]
   )).rows : undefined;
   return NextResponse.json({

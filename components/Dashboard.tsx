@@ -11,11 +11,12 @@ import {
   CheckCircle2,
   ChevronRight,
 } from "lucide-react";
+import { taskTime } from "@/lib/task-list";
 import { Patient } from "@/lib/types";
 import { useStaffSummaries } from "@/hooks/useStaffSummaries";
 
 interface DashboardData {
-  tasks?: Array<{ id: string; title: string; patientId?: string; patientName?: string }>;
+  tasks?: Array<{ id: string; title: string; dueAt?: string | null; patientId?: string; patientName?: string }>;
   nextAppointments: any[];
   pendingAppointments: any[];
   newRegistrations: any[];
@@ -106,8 +107,14 @@ export function Dashboard({ showAppointments = true }: DashboardProps) {
       <h2 className="text-heading-3">Teendőim</h2>
       {Boolean(data.tasks?.length) && <ul className="divide-y divide-slate-200 dark:divide-gray-700">
         {data.tasks?.map(task => <li key={task.id}>
-          <Link className="min-h-11 flex items-center justify-between gap-2 py-3 text-sm [overflow-wrap:anywhere] hover:underline" href={task.patientId ? `/patients/${task.patientId}/view` : "/tasks"}>
-            <span className="min-w-0"><span className="font-semibold block">{task.title}</span>{task.patientName}</span>
+          <Link className="min-h-11 flex items-center justify-between gap-2 py-3 text-sm [overflow-wrap:anywhere] hover:underline" prefetch={false} href={"/tasks?taskId=" + encodeURIComponent(task.id)}>
+            <span className="min-w-0">
+              <span className="font-semibold block">{task.title}</span>
+              {task.patientName}
+              {task.dueAt && <time dateTime={task.dueAt} className="block text-xs mt-1">
+                {Date.parse(task.dueAt) < Date.now() ? <span className="text-rose-700 dark:text-rose-300 font-semibold">Lejárt · {taskTime(task.dueAt, Date.now())}</span> : taskTime(task.dueAt, Date.now())}
+              </time>}
+            </span>
             <ChevronRight className="shrink-0 w-4 h-4" />
           </Link>
         </li>)}

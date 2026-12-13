@@ -3,7 +3,12 @@ import { ZodError } from 'zod';
 import { authedHandler } from '@/lib/api/route-handler';
 import { getDbPool } from '@/lib/db';
 import { ensurePatientVisibleForUser, getUserInstitution } from '@/lib/consilium';
-import { insertUserTask, listOpenTasksForStaff, type UserTaskRow } from '@/lib/user-tasks';
+import {
+  insertUserTask,
+  listOpenTasksForStaff,
+  listRecentlyCompletedTasksForStaff,
+  type UserTaskRow,
+} from '@/lib/user-tasks';
 import { assertAssignableStaffUser } from '@/lib/task-assignee';
 import { manualTaskSchema, type ManualTaskInput } from '@/lib/manual-task';
 
@@ -23,17 +28,20 @@ function serializeTask(t: UserTaskRow) {
     sourceMessageId: t.sourceMessageId,
     sourceDoctorMessageId: t.sourceDoctorMessageId,
     dueAt: t.dueAt,
+    completedAt: t.completedAt,
     viewedAt: t.viewedAt,
     createdAt: t.createdAt,
   };
 }
 
-export const GET = authedHandler(async (_req, { auth }) => {
-  const tasks = await listOpenTasksForStaff(auth.userId);
-  return NextResponse.json({
-    success: true,
-    tasks: tasks.map(serializeTask),
-  });
+export const GET = authedHandler(async (req, { auth }) => {
+  const tasks = req.nextUrl.searchParams.get('status') === 'done'
+    ? await listRecentlyCompletedTasksForStaff(auth.userId)
+    : await listOpenTasksForStaff(auth.userId);
+  return NextResponse.json(
+    { success: true, tasks: tasks.map(serializeTask) },
+    { headers: { 'Cache-Control': 'private, no-store' } },
+  );
 });
 
 /**
