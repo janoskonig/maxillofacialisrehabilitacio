@@ -2,22 +2,28 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter, useParams, useSearchParams } from 'next/navigation';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { CalendarDays } from 'lucide-react';
 import { useRemoteData } from '@/hooks/useRemoteData';
 import type { OutcomeAppointment } from '@/hooks/useAppointmentOutcomes';
 import { calendarVisitHref, visitTime } from '@/lib/appointment-navigation';
-import { getCurrentUser } from '@/lib/auth';
-import { PatientForm } from '@/components/PatientForm';
-import { Patient, PatientStageEntry } from '@/lib/types';
+import { getCurrentUser, type AuthUser } from '@/lib/auth';
+import type { Patient, PatientStageEntry } from '@/lib/types';
 import { canNavigateAway } from '@/hooks/useUnsavedNavigation';
 import { AppShell } from '@/components/layout/AppShell';
 import { PatientHeaderBar } from '@/components/PatientHeaderBar';
 import { PatientOverviewTab } from '@/components/PatientOverviewTab';
-import { PatientCommunicationTab } from '@/components/PatientCommunicationTab';
 import { treatmentWorkspaceHref } from '@/lib/treatment-workspace';
 import { PatientTabsNav, type PatientProfileTabId } from '@/components/PatientTabsNav';
 import { episodeAnamnesisHref } from '@/lib/episode-overview';
+
+const PatientForm = dynamic(() => import('@/components/PatientForm').then(m => m.PatientForm), {
+  loading: () => <p role="status" className="py-4">Űrlap betöltése…</p>,
+});
+const PatientCommunicationTab = dynamic(() => import('@/components/PatientCommunicationTab').then(m => m.PatientCommunicationTab), {
+  loading: () => <p role="status" className="py-4">Üzenetek betöltése…</p>,
+});
 
 type TabType = PatientProfileTabId;
 
@@ -72,7 +78,10 @@ function PatientView() {
   const params = useParams();
   const searchParams = useSearchParams();
   const patientId = params.id as string;
-  const [authorized, setAuthorized] = useState(false);
+  const [authenticatedUser, setAuthenticatedUser] = useState<AuthUser | null>(null);
+  const authorized = !!authenticatedUser;
+  const userRole = authenticatedUser?.role ?? null;
+  const canSeeTasks = userRole !== 'technikus' && !!authenticatedUser?.intezmeny?.trim();
   const requestedEpisode = searchParams.get('episodeId');
   const appointmentId = searchParams.get('appointmentId');
   type VisitSummary = Pick<OutcomeAppointment, 'id' | 'patientId' | 'startTime' | 'durationMinutes' | 'timePrecision' |
@@ -93,30 +102,34 @@ function PatientView() {
   const highlightDocumentId = searchParams.get('documentId');
   const [patient, setPatient] = useState<Patient | null>(null);
   const [loading, setLoading] = useState(true);
-  const [userRole, setUserRole] = useState<string | null>(null);
-  const [canSeeTasks, setCanSeeTasks] = useState(false);
   const [patientEmail, setPatientEmail] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabType>('attekintes');
-  const [loadedTabs, setLoadedTabs] = useState<Set<TabType>>(new Set<TabType>(['attekintes']));
-  const [currentStage, setCurrentStage] = useState<PatientStageEntry | null>(null);
+  // A közvetlenül megnyitott fülek előtt ne induljon el az áttekintés összes lekérése.
+  const [loadedTabs, setLoadedTabs] = useState<Set<TabType>>(new Set());
+  const tabContent = useRef<HTMLDivElement>(null);
+  // A stádium csak a fejlécben szerepel. A beteghez való hozzáférés ellenőrzése után kérjük le.
+  const stages = useRemoteData<{ timeline?: { currentStage?: PatientStageEntry | null } }>(
+    authorized ? `/api/patients/${patientId}/stages` : null,
+  );
 
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     const checkAuth = async () => {
       try {
         const user = await getCurrentUser();
+        if (signal.aborted) return;
         if (!user) {
           router.push('/login');
           return;
         }
 
-        setUserRole(user.role);
-        setCanSeeTasks(user.role !== 'technikus' && !!user.intezmeny?.trim());
-
         try {
           const response = await fetch(`/api/patients/${patientId}`, {
-            credentials: 'include',
+            credentials: 'include', signal,
           });
 
+          if (signal.aborted) return;
           if (!response.ok) {
             if (response.status === 403 || response.status === 404) {
               router.push('/patients');
@@ -126,37 +139,29 @@ function PatientView() {
           }
 
           const data = await response.json();
+          if (signal.aborted) return;
           setPatient(data.patient);
           setPatientEmail(data.patient?.email || null);
-          setAuthorized(true);
-
-          try {
-            const stagesResponse = await fetch(`/api/patients/${patientId}/stages`, {
-              credentials: 'include',
-            });
-            if (stagesResponse.ok) {
-              const stagesData = await stagesResponse.json();
-              setCurrentStage(stagesData.timeline?.currentStage || null);
-            }
-          } catch (error) {
-            console.error('Error fetching current stage:', error);
-          }
+          setAuthenticatedUser(user);
         } catch (error) {
+          if (signal.aborted) return;
           console.error('Error fetching patient:', error);
           router.push('/patients');
           return;
         }
       } catch (error) {
+        if (signal.aborted) return;
         console.error('Auth check error:', error);
         router.push('/login');
       } finally {
-        setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     };
 
     if (patientId) {
       checkAuth();
     }
+    return () => controller.abort();
   }, [router, patientId]);
 
   // Deep-link: ?tab=… (régi nevekkel is) + #section-… horgonyból fül kikövetkeztetése.
@@ -183,8 +188,8 @@ function PatientView() {
       if (canOpenHub) {
         const target = treatmentWorkspaceHref(patientId, episodeContextId);
         router.replace(tabParam === 'aftercare' ? target + '#gondozas' : target);
+        return;
       }
-      return;
     }
 
     let resolved: TabType | undefined = tabParam ? LEGACY_TAB_MAP[tabParam] : undefined;
@@ -202,16 +207,22 @@ function PatientView() {
     setLoadedTabs((prev) => new Set<TabType>([...Array.from(prev), resolved!]));
   }, [authorized, searchParams, router, patientId, userRole, episodeContextId, treatmentHref, appointmentId, selectedAppointment]);
 
-  // #section-… → görgetés a szekcióhoz a fül betöltése után.
+  // A hivatkozott űrlap lassú hálózaton is a megfelelő szakasznál nyíljon meg.
   useEffect(() => {
-    if (!authorized || typeof window === 'undefined') return;
-    const hash = window.location.hash;
-    if (!hash || hash.length < 2) return;
-    const timer = setTimeout(() => {
-      const el = document.getElementById(hash.slice(1));
+    const root = tabContent.current;
+    const id = window.location.hash.slice(1);
+    if (!authorized || !root || !id || !loadedTabs.has(activeTab)) return;
+    const scroll = () => {
+      const el = document.getElementById(id);
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 350);
-    return () => clearTimeout(timer);
+      return !!el;
+    };
+    if (scroll() || SECTION_TAB_MAP[id] !== activeTab) return;
+    const observer = new MutationObserver(() => {
+      if (scroll()) observer.disconnect();
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    return () => observer.disconnect();
   }, [authorized, activeTab, loadedTabs]);
 
   const handleBack = () => router.back();
@@ -267,12 +278,12 @@ function PatientView() {
     );
   }
 
-  if (!authorized || !patient) {
+  if (!authenticatedUser || !patient) {
     return null;
   }
 
   if (appointmentId && !selectedAppointment) {
-    return <AppShell title="Betegkarton" backTo="/patients">
+    return <AppShell title="Betegkarton" backTo="/patients" authenticatedUser={authenticatedUser}>
       <section role="alert" className="card space-y-3">
         <h2 className="text-xl font-semibold">{patient.nev}</h2>
         <p>{visit.status === 'error'
@@ -290,13 +301,14 @@ function PatientView() {
   return (
     <AppShell
       title="Betegkarton"
+      authenticatedUser={authenticatedUser}
       backTo="/patients"
       maxWidth="xl"
     >
       {/* Állandó beteg-fejléc — minden fülön */}
       <PatientHeaderBar
         patient={patient}
-        currentStage={currentStage}
+        currentStage={stages.data?.timeline?.currentStage ?? null}
         canSeeRegistration={userRole !== 'technikus'}
         canSeeNextStep={isSchedulingRole && !selectedAppointment}
         episodeId={episodeContextId}
@@ -329,7 +341,7 @@ function PatientView() {
       />
 
       {/* Fültartalom */}
-      <div className="space-y-4 sm:space-y-6">
+      <div ref={tabContent} className="space-y-4 sm:space-y-6">
         {activeTab === 'attekintes' && loadedTabs.has('attekintes') && (
           <PatientOverviewTab
             selectedAppointment={selectedAppointment}

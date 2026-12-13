@@ -16,7 +16,20 @@ export default function MessagesPageClient() {
   const searchParams = useSearchParams();
   const [authorized, setAuthorized] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'doctor-doctor' | 'doctor-patient'>('doctor-doctor');
+  const tabs = searchParams.getAll('tab');
+  const tab = tabs[0];
+  const patientId = searchParams.get('patientId');
+  const doctorId = searchParams.get('doctorId');
+  const groupId = searchParams.get('groupId');
+  const activeTab = tab === 'doctor-patient' || (!tab && patientId) ? 'doctor-patient' : 'doctor-doctor';
+  // Több, egymásnak ellentmondó cél esetén maradjunk a listán.
+  let linkedId: string | null = null;
+  const targets = ['patientId', 'doctorId', 'groupId'].flatMap(key => searchParams.getAll(key));
+  if (targets.length === 1 && tabs.length <= 1 && (!tab || tab === activeTab)) {
+    if (activeTab === 'doctor-patient') linkedId = patientId;
+    else if (doctorId) linkedId = `doc:${doctorId}`;
+    else if (groupId) linkedId = `group:${groupId}`;
+  }
   const { summary } = useStaffInboxSummary(authorized);
   const doctorDoctorUnreadCount = summary?.doctorUnread ?? 0;
   const doctorPatientUnreadCount = summary?.patientUnread ?? 0;
@@ -42,12 +55,14 @@ export default function MessagesPageClient() {
     checkAuth();
   }, [router]);
 
-  useEffect(() => {
-    const tab = searchParams.get('tab');
-    if (tab === 'doctor-patient' || tab === 'doctor-doctor') {
-      setActiveTab(tab);
-    }
-  }, [searchParams]);
+  const switchTab = (next: 'doctor-doctor' | 'doctor-patient') => {
+    router.replace(`/messages?tab=${next}`, { scroll: false });
+  };
+
+  const threadProps = {
+    initialConversationId: linkedId,
+    onLeaveLinkedThread: linkedId ? () => switchTab(activeTab) : undefined,
+  };
 
   if (loading) {
     return (
@@ -74,7 +89,7 @@ export default function MessagesPageClient() {
         <div className="mb-4 border-b border-gray-200 dark:border-gray-800 overflow-x-auto scrollbar-hide">
           <nav className="flex gap-1 min-w-max" aria-label="Üzenetek fülök">
             <button
-              onClick={() => setActiveTab('doctor-doctor')}
+              onClick={() => switchTab('doctor-doctor')}
               className={`flex items-center gap-2 px-4 py-3 text-sm font-medium whitespace-nowrap border-b-2 transition-colors ${
                 activeTab === 'doctor-doctor'
                   ? 'text-medical-primary border-medical-primary'
@@ -90,7 +105,7 @@ export default function MessagesPageClient() {
               )}
             </button>
             <button
-              onClick={() => setActiveTab('doctor-patient')}
+              onClick={() => switchTab('doctor-patient')}
               className={`flex items-center gap-2 px-4 py-3 text-sm font-medium whitespace-nowrap border-b-2 transition-colors ${
                 activeTab === 'doctor-patient'
                   ? 'text-medical-primary border-medical-primary'
@@ -110,10 +125,10 @@ export default function MessagesPageClient() {
 
         <div>
           {activeTab === 'doctor-doctor' && (
-            <DoctorMessages key="doctor-doctor" />
+            <DoctorMessages key={linkedId} {...threadProps} />
           )}
           {activeTab === 'doctor-patient' && (
-            <PatientMessagesList key="doctor-patient" />
+            <PatientMessagesList key={linkedId} {...threadProps} />
           )}
         </div>
       </MessageSearchProvider>

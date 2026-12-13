@@ -27,15 +27,15 @@ export function MobileBottomNav({ user: userProp, taskSummary: taskProp, inboxSu
   const [moreOpen, setMoreOpen] = useState(false);
   const { openModal: openFeedback } = useFeedback();
 
+  const hasSharedSummaries = taskProp !== undefined || inboxProp !== undefined;
   useEffect(() => {
-    if (userProp) return;
+    if (userProp || hasSharedSummaries) return;
     getCurrentUser()
       .then(setInternalUser)
       .catch(() => setInternalUser(null));
-  }, [userProp]);
+  }, [userProp, hasSharedSummaries]);
 
-  const user = userProp ?? internalUser;
-  const hasSharedSummaries = taskProp !== undefined || inboxProp !== undefined;
+  const user = hasSharedSummaries ? userProp : userProp ?? internalUser;
 
   const { summary: internalTaskSummary } = useStaffTaskSummary(!hasSharedSummaries && Boolean(user));
   const { summary: internalInboxSummary } = useStaffInboxSummary(!hasSharedSummaries && Boolean(user));

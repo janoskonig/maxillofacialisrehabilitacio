@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { Suspense, useCallback, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { getCurrentUser } from '@/lib/auth';
 import { AppShell } from '@/components/layout/AppShell';
@@ -36,25 +36,53 @@ const TASK_TYPE_LABELS: Record<string, string> = {
 
 const TYPE_FILTER_STORAGE_KEY = 'tasks-type-filter';
 
+function notifyTasksChanged() {
+  window.dispatchEvent(new Event('staff-tasks-changed'));
+}
+
 export default function StaffTasksPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-center">Betöltés…</div>}>
+      <StaffTasksContent />
+    </Suspense>
+  );
+}
+
+function StaffTasksContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const linkedTasks = searchParams.getAll('taskId');
+  const taskId = linkedTasks.length > 1 ? '' : linkedTasks[0] ?? null;
+  const requestedType = searchParams.get('type');
+  const scrollToTask = useCallback((item: HTMLLIElement | null) => {
+    item?.scrollIntoView?.({ block: 'center' });
+  }, []);
   const [loading, setLoading] = useState(true);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [canManage, setCanManage] = useState(false);
   const [typeFilter, setTypeFilter] = useState<string | null>(null);
 
-  // Szűrő inicializálása: URL query (megosztható link) → localStorage (utolsó választás).
+  // Az értesítésből nyitott teendőt a mentett szűrőtől függetlenül mutatjuk.
   useEffect(() => {
-    try {
-      const fromUrl = new URLSearchParams(window.location.search).get('type');
-      if (fromUrl && TASK_TYPE_LABELS[fromUrl]) {
-        setTypeFilter(fromUrl);
-        return;
+    if (taskId) {
+      setTypeFilter(null);
+      return;
+    }
+    let type = requestedType;
+    if (!type || !TASK_TYPE_LABELS[type]) {
+      try {
+        type = window.localStorage.getItem(TYPE_FILTER_STORAGE_KEY);
+      } catch {
+        type = null;
       }
-      const stored = window.localStorage.getItem(TYPE_FILTER_STORAGE_KEY);
-      if (stored && TASK_TYPE_LABELS[stored]) setTypeFilter(stored);
-    } catch {}
-  }, []);
+    }
+    setTypeFilter(type && TASK_TYPE_LABELS[type] ? type : null);
+  }, [taskId, requestedType]);
+
+  const removeTask = (id: string) => {
+    setTasks((prev) => prev.filter((task) => task.id !== id));
+    notifyTasksChanged();
+  };
 
   const changeTypeFilter = (next: string | null) => {
     setTypeFilter(next);
@@ -66,31 +94,44 @@ export default function StaffTasksPage() {
     router.replace(url, { scroll: false });
   };
 
-  const loadTasks = useCallback(async () => {
-    const res = await fetch('/api/user-tasks', { credentials: 'include' });
+  const loadTasks = useCallback(async (signal?: AbortSignal) => {
+    const res = await fetch('/api/user-tasks', { credentials: 'include', signal });
     if (!res.ok) throw new Error('Betöltés sikertelen');
     const data = await res.json();
-    setTasks(data.tasks || []);
+    const loaded: TaskItem[] = data.tasks || [];
+    if (!signal?.aborted) setTasks(loaded);
+    return loaded;
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     (async () => {
       const user = await getCurrentUser();
+      if (signal.aborted) return;
       if (!user) {
         router.replace('/login');
         return;
       }
       setCanManage(user.role === 'admin');
       try {
-        await loadTasks();
-        await fetch('/api/user-tasks/mark-viewed', { method: 'POST', credentials: 'include' }).catch(() => {});
+        const loaded = await loadTasks(signal);
+        if (taskId !== null && !loaded.some(task => task.id === taskId)) return;
       } catch {
-        setTasks([]);
+        if (!signal.aborted) setTasks([]);
+        return;
       } finally {
-        setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
+      if (signal.aborted) return;
+      const query = taskId ? `?taskId=${encodeURIComponent(taskId)}` : '';
+      const viewed = await fetch(`/api/user-tasks/mark-viewed${query}`, {
+        method: 'POST', credentials: 'include',
+      }).catch(() => null);
+      if (viewed?.ok) notifyTasksChanged();
     })();
-  }, [router, loadTasks]);
+    return () => controller.abort();
+  }, [router, loadTasks, taskId]);
 
   return (
     <AppShell
@@ -108,7 +149,10 @@ export default function StaffTasksPage() {
       <div className="space-y-6">
         <section className="card p-4">
           <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100 mb-3">Új teendő</h2>
-          <QuickTaskForm onCreated={() => void loadTasks()} />
+          <QuickTaskForm onCreated={() => {
+            notifyTasksChanged();
+            void loadTasks();
+          }} />
         </section>
 
         {/* Típus-szűrő chipek — csak a ténylegesen előforduló típusok */}
@@ -161,7 +205,14 @@ export default function StaffTasksPage() {
         ) : (
           <ul className="space-y-3">
             {tasks.filter(t => !typeFilter || t.taskType === typeFilter).map((t) => (
-              <li key={t.id} className="card p-4 hover:shadow-md transition-shadow">
+              <li
+                key={t.id}
+                ref={t.id === taskId ? scrollToTask : undefined}
+                aria-current={t.id === taskId ? 'true' : undefined}
+                className={`card p-4 hover:shadow-md transition-shadow ${
+                  t.id === taskId ? 'ring-2 ring-medical-primary ring-offset-2 dark:ring-offset-gray-950' : ''
+                }`}
+              >
                 <div className="flex items-start gap-3">
                   <ClipboardList className="w-5 h-5 text-medical-primary flex-shrink-0 mt-0.5" />
                   <div className="flex-1 min-w-0">
@@ -255,7 +306,7 @@ export default function StaffTasksPage() {
                               body: JSON.stringify({ status: 'done' }),
                             });
                             if (res.ok) {
-                              setTasks((prev) => prev.filter((x) => x.id !== t.id));
+                              removeTask(t.id);
                             }
                           }}
                         >
@@ -263,7 +314,7 @@ export default function StaffTasksPage() {
                         </button>
                         <TaskDelegateButton
                           taskId={t.id}
-                          onDelegated={() => setTasks((prev) => prev.filter((x) => x.id !== t.id))}
+                          onDelegated={() => removeTask(t.id)}
                         />
                       </div>
                     )}

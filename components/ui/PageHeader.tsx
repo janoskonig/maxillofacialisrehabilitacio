@@ -1,24 +1,29 @@
 'use client';
 
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { ArrowLeft, Search, Bell, ChevronDown, LogOut, MessageCircle, Settings } from 'lucide-react';
 import type { AuthUser } from '@/lib/auth';
 import { ThemeToggle } from '@/components/ThemeToggle';
+
+const NotificationCenter = dynamic(() => import('@/components/staff/NotificationCenter'), { ssr: false });
 
 interface PageHeaderProps {
   title: string;
   backTo?: string;
   actions?: ReactNode;
   user?: AuthUser | null;
-  tasks?: number;
+  unread?: number;
   onLogout?: () => void;
   onFeedback?: () => void;
 }
 
 const roleNames = { admin: 'Adminisztrátor', 'fogpótlástanász': 'Fogpótlástanász', technikus: 'Technikus', beutalo_orvos: 'Beküldő orvos' };
 
-export function PageHeader({ title, backTo, actions, user, tasks, onLogout, onFeedback }: PageHeaderProps) {
+export function PageHeader({ title, backTo, actions, user, unread = 0, onLogout, onFeedback }: PageHeaderProps) {
+  const [notifications, setNotifications] = useState(false);
+  const bell = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const close = (e: PointerEvent) => {
@@ -41,10 +46,13 @@ export function PageHeader({ title, backTo, actions, user, tasks, onLogout, onFe
             <span className="hidden md:block text-left">Beteg keresése név, TAJ vagy telefon alapján</span>
             <kbd className="hidden xl:block text-xs ml-auto py-1 px-2 bg-white dark:bg-slate-900 rounded border dark:border-gray-600">Ctrl K</kbd>
           </button>
-          <Link className="relative mobile-touch-target grid place-items-center" href="/tasks" aria-label={`Feladataim${tasks != null ? ', ' + tasks + ' nyitott' : ''}`}>
-            <Bell size={19} />
-            {Boolean(tasks) && <span className="absolute right-2 top-2 w-2 h-2 rounded-full bg-teal-600 dark:bg-teal-300" />}
-          </Link>
+          <button ref={bell} type="button" className="relative mobile-touch-target grid place-items-center shrink-0 rounded-lg hover:bg-slate-100 dark:hover:bg-gray-800"
+            aria-label={unread ? `Értesítések, ${unread} új` : 'Értesítések'} aria-haspopup="dialog"
+            aria-expanded={notifications} onClick={() => setNotifications(true)}>
+            <Bell size={20} aria-hidden />
+            {unread > 0 && <span aria-hidden className="absolute -right-0.5 top-0 rounded-full bg-teal-700 text-white text-[11px] leading-[18px] font-bold min-w-[18px] px-1 ring-2 ring-white dark:ring-gray-900">{unread > 99 ? '99+' : unread}</span>}
+          </button>
+          {notifications && <NotificationCenter key={user.id} unread={unread} onClose={() => { setNotifications(false); bell.current?.focus({ preventScroll: true }); }} />}
           <details className="relative shrink-0" ref={menu} onKeyDown={e => {
             if (e.key === 'Escape') {
               e.currentTarget.open = false;

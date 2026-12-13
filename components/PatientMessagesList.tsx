@@ -72,7 +72,10 @@ interface Conversation {
   unreadCount: number;
 }
 
-export function PatientMessagesList() {
+export function PatientMessagesList({ initialConversationId, onLeaveLinkedThread }: {
+  initialConversationId?: string | null;
+  onLeaveLinkedThread?: () => void;
+}) {
   const router = useRouter();
   const { showToast } = useToast();
   const { socket, isConnected, joinRoom, leaveRoom } = useSocket();
@@ -366,9 +369,6 @@ export function PatientMessagesList() {
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       fetchConversations();
-      if (selectedPatientId) {
-        fetchMessages(selectedPatientId);
-      }
     }, 15_000);
 
     return () => clearInterval(interval);
@@ -399,70 +399,13 @@ export function PatientMessagesList() {
         (m: Message) => m.senderType === 'patient' && !m.readAt
       ).length;
       setUnreadCount(unread);
-      
-      // Automatikusan jelöljük olvasottnak az olvasatlan beteg üzeneteket
-      setTimeout(() => {
-        const unreadPatientMessages = loadedMessages.filter(
-          m => m.senderType === 'patient' && 
-               !m.readAt && 
-               !m.pending && 
-               !m.id.startsWith('pending-') &&
-               /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(m.id)
-        );
-        
-        if (unreadPatientMessages.length > 0) {
-          console.log('[PatientMessagesList] Auto-marking messages as read after fetch:', unreadPatientMessages.length);
-          
-          // Optimistic update
-          setMessages(prevMessages => 
-            prevMessages.map(m => 
-              unreadPatientMessages.some(um => um.id === m.id) 
-                ? { ...m, readAt: new Date() } 
-                : m
-            )
-          );
-          
-          setUnreadCount(prev => Math.max(0, prev - unreadPatientMessages.length));
-          
-          // API hívások
-          Promise.all(
-            unreadPatientMessages.map(msg => {
-              console.log('[PatientMessagesList] Marking message as read:', msg.id);
-              return fetch(`/api/messages/${msg.id}/read`, {
-                method: 'PUT',
-                credentials: 'include',
-              })
-              .then(async (response) => {
-                if (!response.ok) {
-                  const errorData = await response.json().catch(() => ({}));
-                  throw new Error(errorData.error || `HTTP ${response.status}`);
-                }
-                console.log('[PatientMessagesList] Message marked as read successfully:', msg.id);
-              })
-              .catch(err => {
-                console.error(`[PatientMessagesList] Hiba az üzenet ${msg.id} olvasottnak jelölésekor:`, err);
-                // Revert on error
-                setMessages(prevMessages => 
-                  prevMessages.map(m => 
-                    m.id === msg.id ? { ...m, readAt: null } : m
-                  )
-                );
-                setUnreadCount(prev => prev + 1);
-              });
-            })
-          ).then(() => {
-            fetchConversations(); // Refresh conversations after marking as read
-            window.dispatchEvent(new Event('staff-inbox-changed'));
-          });
-        }
-      }, 300);
     } catch (error) {
       console.error('Hiba az üzenetek betöltésekor:', error);
       showToast('Hiba történt az üzenetek betöltésekor', 'error');
     } finally {
       setLoadingMessages(false);
     }
-  }, [showToast, fetchConversations]);
+  }, [showToast]);
 
   // Load messages and setup WebSocket when patient selected
   useEffect(() => {
@@ -471,13 +414,13 @@ export function PatientMessagesList() {
       
       if (isConnected) {
         joinRoom(selectedPatientId);
+        return () => leaveRoom(selectedPatientId);
       }
-      
-      return () => {
-        if (isConnected) {
-          leaveRoom(selectedPatientId);
-        }
-      };
+      // Kapcsolat nélkül csak az épp megnyitott szálat frissítsük.
+      const interval = setInterval(() => {
+        if (!document.hidden) void fetchMessages(selectedPatientId);
+      }, 15_000);
+      return () => clearInterval(interval);
     } else {
       setMessages([]);
       messagesLoadedRef.current.clear();
@@ -571,7 +514,7 @@ export function PatientMessagesList() {
     const timeoutId = setTimeout(() => {
       // Mark all unread patient messages as read immediately when loaded
       const unreadPatientMessages = messages.filter(
-        m => m.senderType === 'patient' && 
+        m => m.patientId === selectedPatientId && m.senderType === 'patient' &&
              !m.readAt && 
              !m.pending && 
              !m.id.startsWith('pending-') &&
@@ -626,6 +569,8 @@ export function PatientMessagesList() {
     }, 500); // 500ms delay, hogy biztosan renderelődtek az üzenetek
 
     return () => clearTimeout(timeoutId);
+    // A sikertelen, visszaállított jelölést ne küldjük újra folyamatosan.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPatientId, loadingMessages, messages.length, fetchConversations]);
 
   const postPatientMessage = useCallback(
@@ -916,6 +861,21 @@ export function PatientMessagesList() {
 
   useRegisterMessageSearch(searchHandler);
 
+  const handleSelectPatient = useCallback((patientId: string) => {
+    const conv = conversations.find((c) => c.patientId === patientId);
+    if (!conv) return;
+    setSelectedPatientId(conv.patientId);
+    setSelectedPatientName(conv.patientName);
+    messagesLoadedRef.current.clear();
+  }, [conversations]);
+
+  const pendingConversation = useRef(initialConversationId);
+  useEffect(() => {
+    if (loading || !pendingConversation.current) return;
+    handleSelectPatient(pendingConversation.current);
+    pendingConversation.current = null;
+  }, [loading, handleSelectPatient]);
+
   // Calculate total unread count
   const totalUnreadCount = conversations.reduce((sum, conv) => sum + conv.unreadCount, 0);
 
@@ -951,13 +911,6 @@ export function PatientMessagesList() {
     unreadCount: conv.unreadCount,
     avatar: { name: conv.patientName, seed: conv.patientId },
   }));
-
-  const handleSelectPatient = (patientId: string) => {
-    const conv = conversations.find((c) => c.patientId === patientId);
-    setSelectedPatientId(patientId);
-    setSelectedPatientName(conv?.patientName ?? 'Beteg');
-    messagesLoadedRef.current.clear();
-  };
 
   const conversationsListContent = (
     <ConversationList
@@ -1200,6 +1153,7 @@ export function PatientMessagesList() {
       conversationsList={conversationsListContent}
       showDetail={!!selectedPatientId}
       onBack={() => {
+        onLeaveLinkedThread?.();
         setSelectedPatientId(null);
         setSelectedPatientName(null);
       }}

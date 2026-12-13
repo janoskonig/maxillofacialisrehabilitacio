@@ -44,7 +44,10 @@ import { ImageAttachComposerButton } from './messaging/ImageAttachComposerButton
 import { PendingChatImagesBar } from './messaging/PendingChatImagesBar';
 import { ChatImageSaveTargetDialog } from './messaging/ChatImageSaveTargetDialog';
 
-export function DoctorMessages() {
+export function DoctorMessages({ initialConversationId, onLeaveLinkedThread }: {
+  initialConversationId?: string | null;
+  onLeaveLinkedThread?: () => void;
+}) {
   const { showToast } = useToast();
   const { socket, isConnected } = useSocket();
 
@@ -400,27 +403,30 @@ export function DoctorMessages() {
     );
   };
 
-  const handleSelectDoctor = (doctorId: string, doctorName: string) => {
-    selectDoctor(doctorId, doctorName);
-  };
-
-  const handleSelectGroup = (groupId: string, groupName: string | null) => {
+  const handleSelectGroup = useCallback((groupId: string, groupName: string | null) => {
     selectGroup(groupId, groupName);
     setShowNewChat(false);
     setNewChatRecipients([]);
-  };
+  }, [selectGroup]);
 
-  const handleConversationSelect = (id: string) => {
+  const handleConversationSelect = useCallback((id: string) => {
     if (id.startsWith('group:')) {
       const gid = id.slice('group:'.length);
       const conv = conversations.find((c) => c.type === 'group' && c.groupId === gid);
-      handleSelectGroup(gid, conv?.groupName ?? null);
+      if (conv) handleSelectGroup(gid, conv.groupName ?? null);
     } else if (id.startsWith('doc:')) {
       const did = id.slice('doc:'.length);
       const conv = conversations.find((c) => c.type === 'individual' && c.doctorId === did);
-      handleSelectDoctor(did, conv?.doctorName ?? 'Orvos');
+      if (conv) selectDoctor(did, conv.doctorName);
     }
-  };
+  }, [conversations, handleSelectGroup, selectDoctor]);
+
+  const pendingConversation = useRef(initialConversationId);
+  useEffect(() => {
+    if (loading || !pendingConversation.current) return;
+    handleConversationSelect(pendingConversation.current);
+    pendingConversation.current = null;
+  }, [loading, handleConversationSelect]);
 
   const handleStartNewChat = () => {
     setShowNewChat(true);
@@ -435,7 +441,7 @@ export function DoctorMessages() {
     }
 
     if (newChatRecipients.length === 1) {
-      handleSelectDoctor(newChatRecipients[0].id, newChatRecipients[0].name);
+      selectDoctor(newChatRecipients[0].id, newChatRecipients[0].name);
       setShowNewChat(false);
       setNewChatRecipients([]);
     } else {
@@ -888,7 +894,10 @@ export function DoctorMessages() {
         onNewChat={handleStartNewChat}
         conversationsList={conversationsListContent}
         showDetail={!!(selectedDoctorId || selectedGroupId)}
-        onBack={() => clearSelection()}
+        onBack={() => {
+          clearSelection();
+          onLeaveLinkedThread?.();
+        }}
         detailHeader={detailHeaderContent}
         detailContent={detailContent}
         detailActions={detailActions}

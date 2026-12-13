@@ -12,12 +12,28 @@ export type AuthUser = {
 let cachedUser: AuthUser | null = null;
 
 // Felhasználó adatok lekérdezése szerverről
-export async function getCurrentUser(): Promise<AuthUser | null> {
+let checking: Promise<AuthUser | null> | null = null;
+let sessionVersion = 0;
+
+// Share simultaneous checks (page + socket) only until the response arrives.
+export function getCurrentUser(): Promise<AuthUser | null> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  if (!checking) {
+    const version = sessionVersion;
+    checking = fetchUser(version).finally(() => {
+      if (version === sessionVersion) checking = null;
+    });
+  }
+  return checking;
+}
+
+async function fetchUser(version: number): Promise<AuthUser | null> {
   try {
     const response = await fetch('/api/auth/me', {
       credentials: 'include',
     });
 
+    if (version !== sessionVersion) return null;
     if (response.status === 429) {
       return cachedUser;
     }
@@ -29,9 +45,11 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
     }
     
     const data = await response.json();
+    if (version !== sessionVersion) return null;
     cachedUser = data.user;
     return data.user;
   } catch (error) {
+    if (version !== sessionVersion) return null;
     console.error('Auth check error:', error);
     return cachedUser;
   }
@@ -54,6 +72,9 @@ export const getUserRole = async (): Promise<'admin' | 'fogpótlástanász' | 't
 };
 
 export const logout = async (): Promise<void> => {
+  sessionVersion++;
+  checking = null;
+  cachedUser = null;
   try {
     await fetch('/api/auth/logout', {
       method: 'POST',
@@ -62,6 +83,8 @@ export const logout = async (): Promise<void> => {
   } catch (error) {
     console.error('Logout error:', error);
   }
+  sessionVersion++;
+  checking = null;
   cachedUser = null;
   // SessionStorage törlése biztonsági okokból
   try {

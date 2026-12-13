@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 
 export type StaffInboxSummaryState = {
@@ -13,33 +13,42 @@ export function useStaffInboxSummary(enabled: boolean) {
   const [summary, setSummary] = useState<StaffInboxSummaryState | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const request = useRef<AbortController>();
+
   const refetch = useCallback(async () => {
     if (!enabled) return;
+    request.current?.abort();
+    const ctrl = new AbortController();
+    request.current = ctrl;
     setLoading(true);
     try {
-      const res = await fetch('/api/messages/staff-inbox-summary', { credentials: 'include' });
+      const res = await fetch('/api/messages/staff-inbox-summary', { credentials: 'include', signal: ctrl.signal, cache: 'no-store' });
+      if (ctrl.signal.aborted) return;
       if (!res.ok) {
         setSummary(null);
         return;
       }
       const data = await res.json();
+      if (ctrl.signal.aborted) return;
       setSummary({
         patientUnread: data.patientUnread ?? 0,
         doctorUnread: data.doctorUnread ?? 0,
       });
     } catch {
-      setSummary(null);
+      if (!ctrl.signal.aborted) setSummary(null);
     } finally {
-      setLoading(false);
+      if (!ctrl.signal.aborted) setLoading(false);
     }
   }, [enabled]);
 
   useEffect(() => {
     if (!enabled) {
+      setLoading(false);
       setSummary(null);
       return;
     }
     refetch();
+    return () => request.current?.abort();
   }, [enabled, pathname, refetch]);
 
   useEffect(() => {

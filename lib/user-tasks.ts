@@ -165,13 +165,14 @@ export async function getStaffOpenTaskSummary(userId: string): Promise<StaffOpen
   };
 }
 
-/** Marks all open staff tasks as seen (Feladataim list opened). */
-export async function markOpenStaffTasksViewed(userId: string): Promise<number> {
+/** Mark one linked task as seen, or all open tasks when the full list is opened. */
+export async function markOpenStaffTasksViewed(userId: string, taskId?: string): Promise<number> {
   const pool = getDbPool();
   const result = await pool.query(
     `UPDATE user_tasks SET viewed_at = NOW()
-     WHERE assignee_kind = 'staff' AND assignee_user_id = $1 AND status = 'open' AND viewed_at IS NULL`,
-    [userId]
+     WHERE assignee_kind = 'staff' AND assignee_user_id = $1 AND status = 'open' AND viewed_at IS NULL
+       AND ($2::uuid IS NULL OR id = $2)`,
+    [userId, taskId ?? null]
   );
   return result.rowCount ?? 0;
 }

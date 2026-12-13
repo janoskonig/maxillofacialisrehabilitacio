@@ -112,7 +112,7 @@ export default function TodaysAppointmentsPage() {
   const missed = visible.filter(a => a.appointmentStatus === 'no_show').length;
   const date = new Date(now).toLocaleDateString('hu-HU', { timeZone: 'Europe/Budapest', year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
   return (
-    <AppShell title="Mai nap" maxWidth="xl">
+    <AppShell authenticatedUser={user} title="Mai nap" maxWidth="xl">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <div>
           <p aria-hidden className="hidden md:block text-3xl font-bold">Mai nap</p>

@@ -12,8 +12,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { Patient } from "@/lib/types";
-import { useStaffTaskSummary } from "@/hooks/useStaffTaskSummary";
-import { useStaffInboxSummary } from "@/hooks/useStaffInboxSummary";
+import { useStaffSummaries } from "@/hooks/useStaffSummaries";
 
 interface DashboardData {
   tasks?: Array<{ id: string; title: string; patientId?: string; patientName?: string }>;
@@ -42,16 +41,17 @@ export function Dashboard({ showAppointments = true }: DashboardProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const { tasks, inbox } = useStaffSummaries();
   const {
     summary: taskSummary,
     loading: tasksLoading,
     refetch: retryTasks,
-  } = useStaffTaskSummary(true);
+  } = tasks;
   const {
     summary: inboxSummary,
     loading: inboxLoading,
     refetch: retryInbox,
-  } = useStaffInboxSummary(true);
+  } = inbox;
 
   const refreshData = useCallback(async () => {
     setLoading(true);

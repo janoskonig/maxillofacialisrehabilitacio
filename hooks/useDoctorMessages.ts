@@ -222,33 +222,6 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
       const data = await response.json();
       const msgs = (data.messages || []) as DoctorMessage[];
       setMessages(msgs.filter((m: DoctorMessage) => !m.pending));
-
-      if (currentUserId) {
-        setTimeout(() => {
-          const unreadMessages = msgs.filter(m => {
-            if (m.pending || m.id.startsWith('pending-')) return false;
-            if (!UUID_RE.test(m.id)) return false;
-            return m.recipientId === currentUserId && !m.readAt;
-          });
-
-          if (unreadMessages.length > 0) {
-            unreadMessages.forEach(msg => {
-              fetch(`/api/doctor-messages/${msg.id}/read`, {
-                method: 'PUT',
-                credentials: 'include',
-              }).catch(err => console.error(`Hiba az üzenet ${msg.id} olvasottnak jelölésekor:`, err));
-            });
-
-            setMessages(prevMessages =>
-              prevMessages.map(m =>
-                unreadMessages.some(um => um.id === m.id)
-                  ? { ...m, readAt: new Date() }
-                  : m
-              )
-            );
-          }
-        }, 300);
-      }
     } catch (error) {
       console.error('Hiba az üzenetek betöltésekor:', error);
       showToast('Hiba történt az üzenetek betöltésekor', 'error');
@@ -273,84 +246,6 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
       const msgs = (data.messages || []) as DoctorMessage[];
       const filteredMessages = msgs.filter((m: DoctorMessage) => !m.pending);
       setMessages(filteredMessages);
-
-      if (currentUserId) {
-        setTimeout(() => {
-          const unreadMessages = filteredMessages.filter(m => {
-            if (m.pending || m.id.startsWith('pending-')) return false;
-            if (!UUID_RE.test(m.id)) return false;
-            const isUnread = m.senderId !== currentUserId &&
-                   (!m.readBy || m.readBy.length === 0 || !m.readBy.some(r => r.userId === currentUserId));
-            return isUnread;
-          });
-
-          if (unreadMessages.length > 0) {
-            setMessages(prevMessages =>
-              prevMessages.map(m => {
-                const isUnread = unreadMessages.some(um => um.id === m.id);
-                if (!isUnread) return m;
-
-                const alreadyRead = m.readBy?.some(r => r.userId === currentUserId);
-                if (alreadyRead) return m;
-
-                return {
-                  ...m,
-                  readBy: [
-                    ...(m.readBy || []),
-                    {
-                      userId: currentUserId,
-                      userName: null,
-                      readAt: new Date(),
-                    }
-                  ]
-                };
-              })
-            );
-
-            Promise.all(
-              unreadMessages.map(msg => {
-                return fetch(`/api/doctor-messages/${msg.id}/read`, {
-                  method: 'PUT',
-                  credentials: 'include',
-                })
-                .then(async (response) => {
-                  if (!response.ok) {
-                    const errorData = await response.json().catch(() => ({}));
-                    throw new Error(errorData.error || `HTTP ${response.status}`);
-                  }
-
-                  const refreshResponse = await fetch(`/api/doctor-messages?groupId=${selectedGroupId}`, {
-                    credentials: 'include',
-                  });
-                  if (refreshResponse.ok) {
-                    const refreshData = await refreshResponse.json();
-                    const updatedMessage = refreshData.messages?.find((m: DoctorMessage) => m.id === msg.id);
-                    if (updatedMessage) {
-                      setMessages(prevMessages =>
-                        prevMessages.map(m =>
-                          m.id === msg.id ? updatedMessage : m
-                        )
-                      );
-                    }
-                  }
-                })
-                .catch(err => {
-                  console.error(`[DoctorMessages] Hiba az üzenet ${msg.id} olvasottnak jelölésekor:`, err);
-                  setMessages(prevMessages =>
-                    prevMessages.map(m => {
-                      if (m.id !== msg.id) return m;
-                      return {
-                        ...m,
-                        readBy: m.readBy?.filter(r => r.userId !== currentUserId) || []
-                      };
-                    })
-                  );
-                });
-              })
-            );
-          }
-        }, 300);
-      }
     } catch (error) {
       console.error('Hiba a csoportos beszélgetés üzeneteinek betöltésekor:', error);
       showToast('Hiba történt az üzenetek betöltésekor', 'error');
@@ -406,7 +301,7 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
 
   // ── Effects ─────────────────────────────────────────────────────────
 
-  // Initial load + 30-second polling
+  // A hivatkozott szál megnyitása ne töltse le újra a teljes listát.
   useEffect(() => {
     const loadData = async () => {
       const user = await getCurrentUser();
@@ -415,12 +310,16 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
         return;
       }
 
-      await fetchConversations();
-      await fetchUnreadCount();
+      setCurrentUserId(user.id);
+      await Promise.all([fetchConversations(), fetchUnreadCount()]);
       setLoading(false);
     };
     loadData();
+    fetchDoctors();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
+  useEffect(() => {
     // Slice 0.7: polling lefojtva 120s safety netre — a primer kézbesítés
     // a Socket.io `new-doctor-message` / `doctor-message-read` eseményekből
     // jön (lásd lentebb a subscribe useEffect-ben).
@@ -458,19 +357,6 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedDoctorId, selectedGroupId]);
 
-  // Fetch doctors list + identify current user on mount
-  useEffect(() => {
-    fetchDoctors();
-    const loadCurrentUser = async () => {
-      const user = await getCurrentUser();
-      if (user && user.id) {
-        setCurrentUserId(user.id);
-      }
-    };
-    loadCurrentUser();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   // Auto-mark messages as read when a conversation is open
   useEffect(() => {
     if (!currentUserId || loading || messages.length === 0) return;
@@ -482,11 +368,11 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
         if (!UUID_RE.test(m.id)) return false;
 
         if (selectedDoctorId && !selectedGroupId) {
-          return m.recipientId === currentUserId && !m.readAt;
+          return !m.groupId && m.senderId === selectedDoctorId && m.recipientId === currentUserId && !m.readAt;
         }
 
         if (selectedGroupId) {
-          return m.senderId !== currentUserId &&
+          return m.groupId === selectedGroupId && m.senderId !== currentUserId &&
             (!m.readBy || m.readBy.length === 0 || !m.readBy.some(r => r.userId === currentUserId));
         }
 
@@ -570,7 +456,11 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
               );
             });
           })
-        );
+        ).then(() => {
+          void fetchConversations();
+          void fetchUnreadCount();
+          window.dispatchEvent(new Event('staff-inbox-changed'));
+        });
       }
     }, 500);
 
@@ -740,6 +630,8 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
   // ── Actions ─────────────────────────────────────────────────────────
 
   const selectDoctor = (doctorId: string, doctorName: string) => {
+    if (selectedDoctorId === doctorId) return;
+    setMessages([]);
     setSelectedDoctorId(doctorId);
     setSelectedDoctorName(doctorName);
     setSelectedGroupId(null);
@@ -749,6 +641,8 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
   };
 
   const selectGroup = (groupId: string, groupName: string | null) => {
+    if (selectedGroupId === groupId) return;
+    setMessages([]);
     setSelectedGroupId(groupId);
     setSelectedGroupName(groupName);
     setSelectedDoctorId(null);

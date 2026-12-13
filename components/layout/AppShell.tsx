@@ -8,6 +8,7 @@ import { getCurrentUser, logout, type AuthUser } from '@/lib/auth';
 import { useFeedback } from '@/components/FeedbackContext';
 import { useStaffTaskSummary } from '@/hooks/useStaffTaskSummary';
 import { useStaffInboxSummary } from '@/hooks/useStaffInboxSummary';
+import { StaffSummaries } from '@/hooks/useStaffSummaries';
 import { Sidebar } from './Sidebar';
 import { SkipLink } from './SkipLink';
 import { CommandPalette } from '@/components/CommandPalette';
@@ -26,6 +27,7 @@ const MAX_WIDTH_CLASS: Record<AppShellMaxWidth, string> = {
 
 interface AppShellProps {
   title: string;
+  authenticatedUser?: AuthUser;
   backTo?: string;
   actions?: ReactNode;
   /** Tartalmi szélesség — a korábbi per-oldal max-w-* megőrzésére. */
@@ -38,12 +40,14 @@ interface AppShellProps {
  * mobilon a megszokott alsó navigáció. Kiváltja a ~30 oldalon duplikált
  * min-h-screen/header/main markupot és a per-oldal getCurrentUser-redirectet.
  */
-export function AppShell({ title, backTo, actions, maxWidth = 'lg', children }: AppShellProps) {
+export function AppShell({ title, authenticatedUser, backTo, actions, maxWidth = 'lg', children }: AppShellProps) {
   const router = useRouter();
   const { openModal: openFeedback } = useFeedback();
-  const [user, setUser] = useState<AuthUser | null | undefined>(undefined);
+  const [resolvedUser, setUser] = useState<AuthUser>();
+  const user = authenticatedUser ?? resolvedUser;
 
   useEffect(() => {
+    if (authenticatedUser) return;
     getCurrentUser()
       .then((u) => {
         if (!u) {
@@ -53,10 +57,13 @@ export function AppShell({ title, backTo, actions, maxWidth = 'lg', children }: 
         setUser(u);
       })
       .catch(() => router.replace('/login'));
-  }, [router]);
+  }, [router, authenticatedUser]);
 
-  const { summary: taskSummary } = useStaffTaskSummary(Boolean(user));
-  const { summary: inboxSummary } = useStaffInboxSummary(Boolean(user));
+  const tasks = useStaffTaskSummary(Boolean(user));
+  const inbox = useStaffInboxSummary(Boolean(user));
+  const taskSummary = tasks.summary;
+  const inboxSummary = inbox.summary;
+  const unread = (taskSummary?.unviewed ?? 0) + (inboxSummary?.patientUnread ?? 0) + (inboxSummary?.doctorUnread ?? 0);
 
   const handleLogout = async () => {
     if (!await canNavigateAway()) return;
@@ -82,8 +89,8 @@ export function AppShell({ title, backTo, actions, maxWidth = 'lg', children }: 
         inboxSummary={inboxSummary}
       />}
       <div className="flex-1 min-w-0 flex flex-col">
-        <PageHeader title={title} backTo={backTo} actions={actions} user={user} onLogout={handleLogout} onFeedback={openFeedback} tasks={taskSummary?.totalOpen} />
-        {content}
+        <PageHeader title={title} backTo={backTo} actions={actions} user={user} onLogout={handleLogout} onFeedback={openFeedback} unread={unread} />
+        <StaffSummaries.Provider value={{ tasks, inbox }}>{content}</StaffSummaries.Provider>
       </div>
       <MobileBottomNav
         user={user ?? undefined}
