@@ -101,7 +101,7 @@ export const PATCH = roleHandler(
       await client.query('BEGIN');
 
       const apptRow = await client.query(
-        `SELECT a.id,
+        `SELECT a.id, a.xmin::text AS "rowVersion",
                 a.episode_id,
                 a.step_code,
                 a.step_seq,
@@ -124,6 +124,11 @@ export const PATCH = roleHandler(
           { error: 'Időpont nem található', code: 'APPOINTMENT_NOT_FOUND' },
           { status: 404 }
         );
+      } else if (body.expectedVersion !== undefined && body.expectedVersion !== apptRow.rows[0].rowVersion) {
+        earlyResponse = NextResponse.json({
+          error: 'Ezt az időpontot időközben módosították. Ellenőrizze az új adatokat az ismételt jelölés előtt.',
+          code: 'APPOINTMENT_CONFLICT',
+        }, { status: 409 });
       } else {
         appointment = apptRow.rows[0];
         oldStatus = (appointment.appointmentStatus as string | null) ?? null;

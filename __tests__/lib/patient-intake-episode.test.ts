@@ -17,12 +17,8 @@ describe('inferIntakeEpisodeReason', () => {
   });
 
   it('ismeretlen/üres indokot nem fogad el', () => {
-    expect(inferIntakeEpisodeReason({ kezelesreErkezesIndoka: '' })).toBe(
-      'onkológiai kezelés utáni állapot'
-    );
-    expect(inferIntakeEpisodeReason({ kezelesreErkezesIndoka: 'egyéb' })).toBe(
-      'onkológiai kezelés utáni állapot'
-    );
+    expect(inferIntakeEpisodeReason({ kezelesreErkezesIndoka: '' })).toBeNull();
+    expect(inferIntakeEpisodeReason({ kezelesreErkezesIndoka: 'egyéb' })).toBeNull();
   });
 
   it('veleszületett rendellenességből következtet', () => {
@@ -50,8 +46,9 @@ describe('inferIntakeEpisodeReason', () => {
     ).toBe('veleszületett rendellenesség');
   });
 
-  it('adat híján onkológiai a fallback', () => {
-    expect(inferIntakeEpisodeReason({})).toBe('onkológiai kezelés utáni állapot');
+  it('adat híján nem feltételez onkológiai kórelőzményt', () => {
+    expect(inferIntakeEpisodeReason({})).toBeNull();
+    expect(inferIntakeEpisodeReason({ kezelesreErkezesIndoka: 'onkológiai kezelés utáni állapot' })).toBe('onkológiai kezelés utáni állapot');
   });
 });
 

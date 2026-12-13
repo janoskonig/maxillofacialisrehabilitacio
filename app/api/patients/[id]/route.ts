@@ -205,7 +205,8 @@ async function executePatientUpdate(
   patient: ValidatedPatient,
   userEmail: string,
   ifMatch: string | null,
-  correlationId: string
+  correlationId: string,
+  scope: 'profile' | 'documents' | null
 ): Promise<PatientUpdateResult> {
   const casToken = ifMatch ? parseLockToken(ifMatch) : null;
   if (ifMatch && !casToken) {
@@ -231,7 +232,26 @@ async function executePatientUpdate(
     //    Ezért a tárolt érték is ms-igazítottan íródik (`date_trunc`), a `GREATEST` ág
     //    pedig garantálja, hogy a token szigorúan növekedjen akkor is, ha két írás
     //    ugyanabba az ezredmásodpercbe esik.
-    const casResult = await client.query(
+    // Whitelist form fields. In particular neither tab owns doctor assignment,
+    // treatment start date or any normalized clinical child record.
+    const profileColumns = [
+      ['nev','nev'],['taj','taj'],['telefonszam','telefonszam'],['email','email'],
+      ['szuletesiDatum','szuletesi_datum'],['nem','nem'],['halalDatum','halal_datum'],
+      ['cim','cim'],['iranyitoszam','iranyitoszam'],['varos','varos'],
+      ['torvenyesKepviseloNev','torvenyes_kepviselo_nev'],
+      ['torvenyesKepviseloKapcsolat','torvenyes_kepviselo_kapcsolat'],
+      ['torvenyesKepviseloEmail','torvenyes_kepviselo_email'],
+    ] as const;
+    const selected = scope==='profile' ? profileColumns.filter(([key])=>patient[key]!==undefined) : [];
+    const assignments = selected.map(([,column],i)=>`${column}=$${i+4},`).join(' ');
+    const casResult = scope ? await client.query(
+      `UPDATE patients SET ${assignments} updated_by=$2, updated_at=GREATEST(
+          date_trunc('milliseconds',clock_timestamp()),
+          date_trunc('milliseconds',updated_at)+interval '1 millisecond')
+        WHERE id=$1 AND date_trunc('milliseconds',updated_at)=$3::timestamptz
+          AND ${SKIP_UPDATED_AT_TRIGGER}
+       RETURNING updated_at`, [patientId,userEmail,casToken,...selected.map(([key])=>patient[key]||null)]
+    ) : await client.query(
       `UPDATE patients SET nev=$2, taj=$3, telefonszam=$4, szuletesi_datum=$5, nem=$6, email=$7, cim=$8, varos=$9, iranyitoszam=$10, kezeleoorvos=$11, kezeleoorvos_intezete=$12, felvetel_datuma=$13, halal_datum=$14, torvenyes_kepviselo_nev=$15, torvenyes_kepviselo_kapcsolat=$16, torvenyes_kepviselo_email=$17,
              updated_at = GREATEST(
                date_trunc('milliseconds', clock_timestamp()),
@@ -269,11 +289,21 @@ async function executePatientUpdate(
     // recall/egyéb epizódfeladatot és nyitott ütemezési szándékot ugyanebben
     // a tranzakcióban lezárunk. A DB-trigger ugyanezt az invariánst védi a
     // nem alkalmazáson keresztüli írásoknál; a művelet idempotens.
-    if (patient.halalDatum) {
+    if (scope !== 'documents' && patient.halalDatum) {
       await closePatientCareOnDeath(client, patientId);
     }
 
     // 2) A gyermektáblák csak a kapun túl íródnak — elavult tokennél semmi nem változik.
+    if (scope === 'documents') {
+      await client.query(
+        `INSERT INTO patient_treatment_plans (patient_id,kortorteneti_osszefoglalo,szakorvosi_velemeny)
+         VALUES ($1,$2,$3) ON CONFLICT (patient_id) DO UPDATE SET
+           kortorteneti_osszefoglalo = CASE WHEN $4 THEN EXCLUDED.kortorteneti_osszefoglalo ELSE patient_treatment_plans.kortorteneti_osszefoglalo END,
+           szakorvosi_velemeny = CASE WHEN $5 THEN EXCLUDED.szakorvosi_velemeny ELSE patient_treatment_plans.szakorvosi_velemeny END`,
+        [patientId,patient.kortortenetiOsszefoglalo||null,patient.szakorvosiVelemény||null,
+         patient.kortortenetiOsszefoglalo!==undefined,patient.szakorvosiVelemény!==undefined]
+      );
+    } else if (scope !== 'profile') {
     await Promise.all([
       client.query(
         `INSERT INTO patient_referral (patient_id, beutalo_orvos, beutalo_intezmeny, beutalo_indokolas, primer_mutet_leirasa, mutet_ideje, szovettani_diagnozis, nyaki_blokkdisszekcio)
@@ -302,6 +332,7 @@ async function executePatientUpdate(
     ]);
 
     await savePatientProsthesisTypes(client,patientId,patient);
+    }
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK');
@@ -756,15 +787,22 @@ export const PUT = authedHandler(async (req, { auth, params, correlationId }) =>
 
     const body = await req.json();
     const parsed = patientSchema.parse(body);
+    const scope = req.headers.get('x-patient-section');
+    if (scope !== null && scope !== 'profile' && scope !== 'documents') {
+      return NextResponse.json({error:'Érvénytelen kartonrész.'},{status:400});
+    }
+    if (scope && auth.role==='technikus') {
+      return NextResponse.json({error:'A klinikai karton nem szerkeszthető.'},{status:403});
+    }
 
     const pool = getDbPool();
 
     // 1. Validate & normalize treatment plan codes
-    const treatmentResult = await validateAndNormalizeTreatmentPlan(pool, parsed, correlationId);
+    const treatmentResult = scope ? {ok:true as const,patient:parsed} : await validateAndNormalizeTreatmentPlan(pool, parsed, correlationId);
     if (!treatmentResult.ok) return treatmentResult.response;
     const validatedPatient = treatmentResult.patient;
 
-    const ifMatch = req.headers.get('if-match');
+    const ifMatch = req.headers.get('if-match') ?? parsed.updatedAt ?? null;
     const saveSource = req.headers.get('x-save-source');
     const userEmail = auth.email;
     const userId = auth.userId;
@@ -793,6 +831,9 @@ export const PUT = authedHandler(async (req, { auth, params, correlationId }) =>
     }
 
     const oldPatient = oldPatientResult.rows[0];
+    if ((scope || saveSource === 'auto') && oldPatient.updated_at && !parseLockToken(ifMatch)) {
+      return buildStaleWriteResponse(parseLockToken(oldPatient.updated_at),null,correlationId);
+    }
 
     // 3. Conflict detection (If-Match / stale write) — ELŐSZŰRŐ.
     //    A döntő ellenőrzés az írási tranzakcióban van (executePatientUpdate CAS-kapuja);
@@ -817,7 +858,8 @@ export const PUT = authedHandler(async (req, { auth, params, correlationId }) =>
       validatedPatient,
       userEmail,
       ifMatch,
-      correlationId
+      correlationId,
+      scope
     );
 
     if (!updateResult.ok) {
@@ -849,7 +891,7 @@ export const PUT = authedHandler(async (req, { auth, params, correlationId }) =>
 
     // 7. Change tracking & audit logging
     try {
-      await trackPatientChanges(pool, req, patientId, oldPatient, validatedPatient, newPatient, userEmail);
+      await trackPatientChanges(pool, req, patientId, oldPatient, scope ? newPatient as ValidatedPatient : validatedPatient, newPatient, userEmail);
     } catch (logError) {
       logger.error('Failed to log activity:', logError);
     }
@@ -859,7 +901,7 @@ export const PUT = authedHandler(async (req, { auth, params, correlationId }) =>
     //     Üres név → lekapcsolás (a recompute újra seedelhet). Ismeretlen név →
     //     a fenti UPDATE szabad szövege marad, nincs sticky bélyeg.
     let kezeleoorvosTouchedPatients = false;
-    try {
+    if (!scope) try {
       const assign = await applyKezeleoorvosFromForm(patientId, validatedPatient.kezeleoorvos, userId, pool);
       kezeleoorvosTouchedPatients = true;
       if (!assign.resolved) {
@@ -929,7 +971,7 @@ export const PUT = authedHandler(async (req, { auth, params, correlationId }) =>
     //     űrlapon még nincs beutaló orvos / indokolás / etiológia. Amíg az
     //     epizód automatikus, nyitott és STAGE_0, a pótolt beutaló-adatok
     //     visszaíródnak rá. Fire-and-forget, nem blokkol.
-    syncAutoCreatedIntakeEpisodeSilent(pool, patientId, validatedPatient);
+    if (!scope) syncAutoCreatedIntakeEpisodeSilent(pool, patientId, validatedPatient);
 
     // 10. Tanácsadó adat-teljességi visszajelzés (nem blokkol) — a kliens
     //     jelezheti a hiányokat mentés után. Hiba esetén csendben kihagyjuk.

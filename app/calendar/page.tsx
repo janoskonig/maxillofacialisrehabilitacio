@@ -2,12 +2,15 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { getCurrentUser, logout, type AuthUser } from '@/lib/auth';
+import { getCurrentUser, type AuthUser } from '@/lib/auth';
 import { CalendarView } from '@/components/CalendarView';
 import { AppShell } from '@/components/layout/AppShell';
-import { LogOut, Shield, Settings, Download, Edit2, X, Calendar } from 'lucide-react';
+import { Download, X, Calendar, ArrowRight, Plus } from 'lucide-react';
 import { useToast } from '@/contexts/ToastContext';
-import { FeedbackButtonTrigger } from '@/components/FeedbackButton';
+import { useModalA11y } from '@/hooks/useModalA11y';
+import { visitLabel, appointmentChartHref, visitTime } from '@/lib/appointment-navigation';
+import { getAppointmentStatusDisplay } from '@/lib/appointment-status-display';
+import Link from 'next/link';
 
 interface Appointment {
   id: string;
@@ -23,6 +26,11 @@ interface Appointment {
   cim?: string | null;
   teremszam?: string | null;
   patientId?: string;
+  episodeId?: string | null;
+  typeLabel?: string | null;
+  appointmentType?: string | null;
+  durationMinutes?: number | null;
+  phaseLabels?: string[];
 }
 
 export default function CalendarPage() {
@@ -47,14 +55,14 @@ export default function CalendarPage() {
     checkAuth();
   }, [router]);
 
-  const handleLogout = () => {
-    logout();
-    router.push('/login');
-  };
-
-  const handleAppointmentClick = (appointment: Appointment) => {
+  const select = (appointment: Appointment | null) => {
     setSelectedAppointment(appointment);
+    const url = new URL(window.location.href);
+    if (appointment) url.searchParams.set('appointmentId', appointment.id);
+    else url.searchParams.delete('appointmentId');
+    window.history.replaceState(window.history.state, '', url);
   };
+  const dialog = useModalA11y({ active: Boolean(selectedAppointment), onClose: () => select(null) });
 
   const handleDownloadCalendar = async (appointmentId: string) => {
     try {
@@ -81,201 +89,37 @@ export default function CalendarPage() {
     }
   };
 
-  const handleViewPatient = () => {
-    if (selectedAppointment?.patientId) {
-      router.push(`/?patientId=${selectedAppointment.patientId}`);
-    }
-  };
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
-        <p className="text-gray-500 dark:text-gray-400">Betöltés...</p>
-      </div>
-    );
-  }
-
-  if (!authorized) {
-    return null;
-  }
-
+  if (loading || !authorized) return <p role="status" className="p-6">Naptár betöltése…</p>;
+  const visit = selectedAppointment;
+  const time = visit && visitTime(visit);
+  const canBook = currentUser && currentUser.role !== 'technikus';
   return (
-    <AppShell
-      title="Naptár"
-      backTo="/"
-      maxWidth="xl"
-      actions={
-        <div className="hidden md:flex gap-2">
-          <FeedbackButtonTrigger />
-          {currentUser?.role === 'admin' && (
-            <button
-              onClick={() => router.push('/admin')}
-              className="btn-secondary flex items-center gap-2"
-            >
-              <Shield className="w-4 h-4" />
-              Admin
-            </button>
-          )}
-          <button
-            onClick={() => router.push('/settings')}
-            className="btn-secondary flex items-center gap-2"
-          >
-            <Settings className="w-4 h-4" />
-            Beállítások
-          </button>
-          <button
-            onClick={handleLogout}
-            className="btn-secondary flex items-center gap-2"
-          >
-            <LogOut className="w-4 h-4" />
-            Kijelentkezés
-          </button>
-        </div>
-      }
-    >
-        <div className="space-y-6">
-          {/* Link to time slots management page for fogpótlástanász and admin */}
-          {currentUser && (currentUser.role === 'fogpótlástanász' || currentUser.role === 'admin') && (
-            <div className="card card-hover p-4 bg-gradient-to-r from-medical-primary/5 to-medical-accent/5 border-medical-primary/20">
-              <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
-                <div>
-                  <h3 className="text-heading-4">Időpontkezelés</h3>
-                  <p className="text-body-sm mt-1">
-                    Hozzon létre és kezeljen szabad időpontokat
-                  </p>
-                </div>
-                <button
-                  onClick={() => router.push('/time-slots')}
-                  className="btn-primary w-full sm:w-auto flex items-center justify-center gap-1.5 text-sm px-4 py-2.5"
-                >
-                  <Calendar className="w-4 h-4" />
-                  Időpontok kezelése
-                </button>
-              </div>
+    <AppShell title="Naptár" maxWidth="xl" actions={<>
+      {(currentUser?.role === 'admin' || currentUser?.role === 'fogpótlástanász') && <Link href="/time-slots" className="btn-secondary px-3 inline-flex gap-2 items-center"><Calendar size={16}/>Szabad sávok</Link>}
+      {canBook && <button className="btn-primary px-3 inline-flex items-center gap-2" onClick={() => window.dispatchEvent(new Event('maxrehab:book'))}><Plus size={16}/>Új időpont</button>}
+    </>}>
+      <CalendarView onAppointmentClick={select}/>
+      {visit && time && (
+        <div className="fixed inset-0 z-[80] flex justify-end items-end sm:items-stretch bg-slate-950/40" onClick={e => { if (e.target === e.currentTarget) select(null); }}>
+          <div role="dialog" aria-modal="true" aria-labelledby="selected-appointment-title" ref={dialog} tabIndex={-1}
+            className="w-full sm:max-w-md max-h-[92dvh] sm:max-h-[100dvh] bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-none p-5 sm:p-7 pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-auto shadow-xl [overflow-wrap:anywhere]">
+            <div className="flex items-center justify-between mb-5">
+              <h2 id="selected-appointment-title" className="font-semibold">Időpont részletei</h2>
+              <button aria-label="Bezárás" className="mobile-touch-target grid place-items-center" onClick={() => select(null)}><X size={20}/></button>
             </div>
-          )}
-
-          {/* Google Calendar Settings Info */}
-          <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-lg p-4">
-            <div className="flex items-start gap-3">
-              <Settings className="w-5 h-5 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
-              <div className="flex-1">
-                <p className="text-sm text-blue-900 dark:text-blue-200">
-                  A Google Naptár beállítása a{' '}
-                  <button
-                    onClick={() => router.push('/settings')}
-                    className="text-blue-700 dark:text-blue-300 hover:text-blue-900 dark:hover:text-blue-100 underline font-medium"
-                  >
-                    Beállítások
-                  </button>
-                  {' '}oldalon érhető el.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <CalendarView onAppointmentClick={handleAppointmentClick} />
-        </div>
-
-      {/* Appointment Details Modal */}
-      {selectedAppointment && (
-        <div
-          className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-0 md:p-4 z-50"
-          onClick={() => setSelectedAppointment(null)}
-        >
-          <div
-            className="bg-white dark:bg-gray-900 rounded-none md:rounded-lg max-w-md w-full h-full md:h-auto max-h-[100vh] md:max-h-[90vh] overflow-y-auto p-4 md:p-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-bold text-gray-900 dark:text-gray-100">Időpont részletei</h3>
-              <button
-                onClick={() => setSelectedAppointment(null)}
-                className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs font-medium text-gray-500 dark:text-gray-400">Beteg neve</label>
-                <p className="text-sm text-gray-900 dark:text-gray-100 mt-1">
-                  {selectedAppointment.patientName || 'Név nélküli'}
-                </p>
-              </div>
-
-              {selectedAppointment.patientTaj && (
-                <div>
-                  <label className="text-xs font-medium text-gray-500 dark:text-gray-400">TAJ szám</label>
-                  <p className="text-sm text-gray-900 dark:text-gray-100 mt-1">
-                    {selectedAppointment.patientTaj}
-                  </p>
-                </div>
-              )}
-
-              <div>
-                <label className="text-xs font-medium text-gray-500 dark:text-gray-400">Időpont</label>
-                <p className="text-sm text-gray-900 dark:text-gray-100 mt-1">
-                  {selectedAppointment.timePrecision==='day'?`${selectedAppointment.occurredOn} · pontos idő nem ismert`:new Date(selectedAppointment.startTime).toLocaleString('hu-HU', {
-                    year: 'numeric',
-                    month: 'long',
-                    day: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </p>
-              </div>
-
-              {selectedAppointment.dentistName && (
-                <div>
-                  <label className="text-xs font-medium text-gray-500 dark:text-gray-400">Fogpótlástanász</label>
-                  <p className="text-sm text-gray-900 dark:text-gray-100 mt-1">
-                    {selectedAppointment.dentistName}
-                  </p>
-                </div>
-              )}
-
-              {selectedAppointment.cim && (
-                <div>
-                  <label className="text-xs font-medium text-gray-500 dark:text-gray-400">Cím</label>
-                  <p className="text-sm text-gray-900 dark:text-gray-100 mt-1">
-                    {selectedAppointment.cim}
-                    {selectedAppointment.teremszam && ` (Terem: ${selectedAppointment.teremszam})`}
-                  </p>
-                </div>
-              )}
-
-              {selectedAppointment.appointmentStatus && (
-                <div>
-                  <label className="text-xs font-medium text-gray-500 dark:text-gray-400">Státusz</label>
-                  <p className="text-sm text-gray-900 dark:text-gray-100 mt-1">
-                    {selectedAppointment.appointmentStatus === 'completed' && 'Teljesült'}
-                    {selectedAppointment.appointmentStatus === 'cancelled_by_doctor' && 'Lemondva (orvos)'}
-                    {selectedAppointment.appointmentStatus === 'cancelled_by_patient' && 'Lemondva (beteg)'}
-                    {selectedAppointment.appointmentStatus === 'no_show' && 'Nem jelent meg'}
-                  </p>
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-2 mt-6">
-              {selectedAppointment.patientId && (
-                <button
-                  onClick={handleViewPatient}
-                  className="btn-secondary flex-1 flex items-center justify-center gap-2 text-sm py-2.5"
-                >
-                  <Edit2 className="w-4 h-4" />
-                  Beteg megtekintése
-                </button>
-              )}
-              <button
-                onClick={() => handleDownloadCalendar(selectedAppointment.id)}
-                className="btn-secondary flex-1 flex items-center justify-center gap-2 text-sm py-2.5"
-              >
-                <Download className="w-4 h-4" />
-                Naptár letöltése
-              </button>
+            <h3 className="text-xl font-bold">{visit.patientName || 'Név nélküli beteg'}</h3>
+            {visit.patientTaj && <p className="text-sm mt-1">TAJ ••• ••• {visit.patientTaj.slice(-3)}</p>}
+            <section className="p-4 my-5 bg-[#e7f6f1] text-[#00574e] dark:bg-teal-950 dark:text-teal-100 rounded-xl">
+              <p>{visit.occurredOn || new Date(visit.startTime).toLocaleDateString('hu-HU',{timeZone:'Europe/Budapest', dateStyle:'long'})}</p>
+              <p className="font-bold text-lg">{visit.timePrecision === 'day' ? 'Pontos idő nem ismert' : time.from + (time.until ? ' – ' + time.until + ' · ' + visit.durationMinutes + ' perc' : '')}</p>
+              <p className="text-sm">{getAppointmentStatusDisplay(visit.appointmentStatus, visit.isLate).label}</p>
+            </section>
+            <p className="font-semibold">{visitLabel(visit)}</p>
+            <p className="text-sm my-2">{[visit.dentistName || visit.dentistEmail, visit.cim, visit.teremszam && visit.teremszam + '. terem'].filter(Boolean).join(' · ')}</p>
+            <div className="grid gap-3 mt-6">
+              {visit.patientId && <Link href={appointmentChartHref({ ...visit, patientId:visit.patientId })} className="btn-primary flex items-center justify-center gap-2"><ArrowRight size={17}/>Betegkarton megnyitása</Link>}
+              {canBook && visit.patientId && <Link href={`/patients/${visit.patientId}/stages?statusAppointmentId=${encodeURIComponent(visit.id)}${visit.episodeId ? '&episodeId=' + encodeURIComponent(visit.episodeId) : ''}#gyors-foglalas`} className="btn-secondary text-center">Időpont kezelése</Link>}
+              <button onClick={() => handleDownloadCalendar(visit.id)} className="btn-secondary flex items-center gap-2 justify-center"><Download size={17}/>Naptárfájl letöltése</button>
             </div>
           </div>
         </div>
@@ -283,4 +127,3 @@ export default function CalendarPage() {
     </AppShell>
   );
 }
-

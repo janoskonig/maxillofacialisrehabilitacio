@@ -1,12 +1,12 @@
 'use client';
 
+import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { MessageCircle, LogOut } from 'lucide-react';
+import { Layers, ChevronDown, Menu, X } from 'lucide-react';
 import type { AuthUser } from '@/lib/auth';
 import { visibleGroups, visibleFooter, type Role, type NavItem } from '@/lib/navigation';
 import { Logo } from '@/components/Logo';
-import { ThemeToggle } from '@/components/ThemeToggle';
 import {
   FeladataimIndicators,
   feladataimTasksAriaLabel,
@@ -19,18 +19,22 @@ interface SidebarProps {
   user: AuthUser;
   taskSummary: StaffTaskSummaryState | null;
   inboxSummary: StaffInboxSummaryState | null;
-  onLogout: () => void;
-  onFeedback: () => void;
 }
 
 /**
  * Állandó desktop oldalsáv (md+). A navigációs registry-ből épül, szerep szerint
  * szűrve. Mobilon rejtett — ott a MobileBottomNav veszi át a szerepét.
  */
-export function Sidebar({ user, taskSummary, inboxSummary, onLogout, onFeedback }: SidebarProps) {
+export function Sidebar({ user, taskSummary, inboxSummary }: SidebarProps) {
   const pathname = usePathname();
+  const [expanded, setExpanded] = useState(false);
+  const groupLabel = expanded ? 'block' : 'hidden lg:block';
   const role = user.role as Role;
-  const groups = visibleGroups(role);
+  const items = visibleGroups(role).flatMap(group => group.items);
+  const primary = ['home', 'patients', 'calendar', 'tasks', 'messages'];
+  const care = ['aftercare', 'consilium'];
+  const other = items.filter(item => !primary.includes(item.id) && !care.includes(item.id));
+  const links = (ids: string[]) => ids.flatMap(id => items.filter(item => item.id === id)).map(renderItem);
   const footer = visibleFooter(role);
 
   const taskUnviewed = taskSummary?.unviewed ?? 0;
@@ -55,67 +59,54 @@ export function Sidebar({ user, taskSummary, inboxSummary, onLogout, onFeedback 
         href={item.path}
         aria-label={ariaLabel}
         aria-current={isActive ? 'page' : undefined}
-        className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors ${
+        title={item.label}
+        className={`flex items-center min-h-11 gap-3 px-3 py-2 rounded-lg text-sm transition-colors ${
           isActive
-            ? 'bg-medical-primary/10 text-medical-primary dark:bg-medical-primary/20 dark:text-medical-primary-lighter font-medium'
-            : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
+            ? 'bg-[#235363] text-white font-semibold shadow-[inset_3px_0_#67e8cf]'
+            : 'text-slate-100 hover:bg-white/10'
         }`}
       >
         <Icon className="w-5 h-5 flex-shrink-0" />
-        <span className="flex-1 min-w-0 truncate">{item.label}</span>
-        {isTasks && (
-          <FeladataimIndicators variant="inline" unviewed={taskUnviewed} viewedOpen={taskViewedOpen} />
+        <span className={expanded ? 'flex-1 min-w-0' : 'sr-only lg:not-sr-only lg:flex-1 lg:min-w-0'}>{item.label}</span>
+        {isTasks && (<span className={expanded ? 'inline-flex' : 'hidden lg:inline-flex'}>
+          <FeladataimIndicators variant="inline" unviewed={taskUnviewed} viewedOpen={taskViewedOpen} /></span>
         )}
-        {isMessages && (
-          <UzenetekIndicators variant="inline" patientUnread={patientUnread} doctorUnread={doctorUnread} />
+        {isMessages && (<span className={expanded ? 'inline-flex' : 'hidden lg:inline-flex'}>
+          <UzenetekIndicators variant="inline" patientUnread={patientUnread} doctorUnread={doctorUnread} /></span>
         )}
       </Link>
     );
   };
 
   return (
-    <aside className="hidden md:flex md:flex-col md:w-60 md:flex-shrink-0 sticky top-0 h-screen bg-white dark:bg-gray-900 border-r border-gray-200 dark:border-gray-800">
-      <div className="flex items-center gap-2 px-4 h-14 border-b border-gray-200 dark:border-gray-800">
-        <Logo width={28} height={32} />
-        <span className="font-semibold text-gray-900 dark:text-gray-100">MaxRehab</span>
-      </div>
-
-      <nav className="flex-1 overflow-y-auto px-2 py-3" aria-label="Fő navigáció">
-        {groups.map((group) => (
-          <div
-            key={group.id}
-            className="pt-3 mt-3 border-t border-gray-100 dark:border-gray-800 first:border-0 first:mt-0 first:pt-0"
-          >
-            <div className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
-              {group.label}
-            </div>
-            <div className="space-y-0.5">{group.items.map(renderItem)}</div>
-          </div>
-        ))}
+    <aside className="hidden md:block md:w-16 lg:w-56 shrink-0 sticky top-0 h-dvh z-30" onKeyDown={event => {
+      if (event.key === 'Escape') setExpanded(false);
+    }}>
+      {expanded && <button type="button" aria-label="Oldalsáv bezárása" onClick={() => setExpanded(false)} className="fixed inset-0 bg-slate-950/25 lg:hidden" />}
+      <div className={`relative flex flex-col h-full overflow-y-auto bg-[#163145] text-white ${expanded ? 'w-56' : 'w-16 lg:w-56'}`}>
+      <Link href="/today" aria-label="MaxRehab" className="min-h-16 flex items-center justify-center lg:justify-start gap-3 lg:px-5">
+        <Logo width={26} height={30} className="rounded-lg bg-white p-1 w-8 h-9 [&_img]:!w-6" />
+        <span className={`${groupLabel} font-bold text-xl`}>MaxRehab</span>
+      </Link>
+      <button type="button" aria-expanded={expanded} aria-label={expanded ? 'Menü összecsukása' : 'Menü kibontása'} onClick={() => setExpanded(!expanded)}
+        className="lg:hidden mx-2 min-h-11 flex items-center gap-3 px-3 rounded-lg bg-white/10 text-sm">
+        {expanded ? <><X size={20} /> Összecsukás</> : <Menu size={20} />}
+      </button>
+      <nav className="grow px-2 lg:px-3 space-y-1 py-4" aria-label="Fő navigáció">
+        <p className={`${groupLabel} text-xs font-medium tracking-widest uppercase px-3 pb-2 text-slate-300`}>Rendelés</p>
+        {links(primary)}
+        <p className={`${groupLabel} text-xs font-medium tracking-widest uppercase px-3 pt-6 pb-2 text-slate-300`}>Ellátás</p>
+        {links(care)}
+        <details open={other.some(item => item.match(pathname))} className="group">
+          <summary className="flex items-center gap-3 min-h-11 px-3 cursor-pointer text-sm rounded-lg hover:bg-white/10" title="Továbbiak">
+            <Layers className="w-5 h-5 shrink-0" />
+            <span className={expanded ? '' : 'sr-only lg:not-sr-only'}>Továbbiak</span>
+            <ChevronDown className={`${groupLabel} w-4 h-4 ml-auto group-open:rotate-180`} />
+          </summary>
+          {other.map(renderItem)}
+        </details>
       </nav>
-
-      <div className="border-t border-gray-200 dark:border-gray-800 px-2 py-3 space-y-0.5">
-        {footer.map(renderItem)}
-        <ThemeToggle variant="sidebar" />
-        <button
-          type="button"
-          onClick={onFeedback}
-          className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800 transition-colors"
-        >
-          <MessageCircle className="w-5 h-5 flex-shrink-0" />
-          <span className="flex-1 min-w-0 truncate text-left">Visszajelzés</span>
-        </button>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40 transition-colors"
-        >
-          <LogOut className="w-5 h-5 flex-shrink-0" />
-          <span className="flex-1 min-w-0 truncate text-left">Kijelentkezés</span>
-        </button>
-        <div className="px-3 pt-2 text-xs text-gray-400 dark:text-gray-500 truncate" title={user.email}>
-          {user.name || user.email}
-        </div>
+      <div className="border-t border-white/15 p-2 lg:p-3">{footer.map(renderItem)}</div>
       </div>
     </aside>
   );

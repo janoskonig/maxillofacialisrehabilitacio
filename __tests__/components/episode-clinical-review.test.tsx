@@ -17,16 +17,16 @@ function setup(reviews:EpisodeClinicalReview[]=[],template=content){
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.clearAllMocks();localStorage.clear();});
 describe('Episode clinical review workflow',()=>{
   it('marks chart suggestions as unreviewed and never silently creates a past examination',async()=>{
-    const fetch=setup();await screen.findByText(/Az epizód induló adatai még nincsenek felülvizsgálva/);
+    const fetch=setup();await screen.findByText(/A kezelés induló adatai még nincsenek felülvizsgálva/);
     expect((screen.getByLabelText('Név') as HTMLInputElement).value).toBe('Előzményből származó név');
     fireEvent.click(screen.getByRole('button',{name:'3. Műtétek és jóváhagyás'}));
-    expect((screen.getByRole('button',{name:'Felülvizsgált epizódadatok mentése'}) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button',{name:'Vizsgálat mentése'}) as HTMLButtonElement).disabled).toBe(true);
     expect(fetch.mock.calls.some(call=>call[1]?.method==='POST')).toBe(false);
   });
   it('records two surgeries in one explicitly reviewed episode observation and keeps distinct stable identities',async()=>{
     const fetch=setup();await screen.findByLabelText('Név');fireEvent.click(screen.getByRole('button',{name:'3. Műtétek és jóváhagyás'}));
     for(const procedure of ['Reszekció','Újabb rekonstrukció']){fireEvent.click(screen.getByRole('button',{name:'Újabb műtét megadása'}));const group=screen.getAllByRole('group',{name:/^\d\. műtét$/}).at(-1)!;fireEvent.change(within(group).getByLabelText('Műtét megnevezése / leírása'),{target:{value:procedure}});fireEvent.change(within(group).getByLabelText('Műtéti adat forrása'),{target:{value:'Zárójelentés'}});}
-    fireEvent.change(screen.getByLabelText('Adatfelvétel tényleges napja'),{target:{value:'2026-09-10'}});fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByRole('button',{name:'Felülvizsgált epizódadatok mentése'}));
+    fireEvent.change(screen.getByLabelText('Adatfelvétel tényleges napja'),{target:{value:'2026-09-10'}});fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByRole('button',{name:'Vizsgálat mentése'}));
     await waitFor(()=>expect(mocks.saved).toHaveBeenCalledOnce());const call=fetch.mock.calls.find(c=>c[1]?.method==='POST')!;const command=JSON.parse(call[1]!.body as string);
     expect(command.effectiveOn).toBe('2026-09-10');expect(command.content.surgeries).toHaveLength(2);expect(new Set(command.content.surgeries.map((s:any)=>s.id)).size).toBe(2);expect(command.content.surgeries.every((s:any)=>s.occurredOn===null)).toBe(true);expect(command.reviewed).toBe(true);
   });
@@ -48,7 +48,7 @@ describe('Episode clinical review workflow',()=>{
     fireEvent.change(screen.getByRole('textbox',{name:'12. pozíció'}),{target:{value:''}});
     expect((screen.getByRole('checkbox',{name:'Implantátum: 12. pozíció'}) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByRole('button',{name:'3. Műtétek és jóváhagyás'}));
-    fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByRole('button',{name:'Felülvizsgált epizódadatok mentése'}));
+    fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByRole('button',{name:'Vizsgálat mentése'}));
     await waitFor(()=>expect(mocks.saved).toHaveBeenCalledOnce());
     const command=JSON.parse(fetch.mock.calls.find(call=>call[1]?.method==='POST')![1]!.body as string);
     expect(command.content.dental.meglevoImplantatumok).toEqual({...implants,'12':''});
@@ -66,7 +66,7 @@ describe('Episode clinical review workflow',()=>{
     },'traumás sérülés');
     setup([],template);await screen.findByLabelText('Név');
     if(mode==='guided')fireEvent.click(screen.getByRole('button',{name:'2. Anamnézis és állapot'}));
-    const chart=screen.getByLabelText('Epizód klinikai kartonja');
+    const chart=screen.getByLabelText('Vizsgálati adatok');
     await waitFor(()=>expect(within(chart).getByRole('combobox',{name:'BNO-kód keresése'}).getAttribute('aria-busy')).toBe('false'));
     const reason=within(chart).getByDisplayValue('traumás sérülés');
     expect(within(chart).getByDisplayValue('Mintabaleset')).toBeTruthy();

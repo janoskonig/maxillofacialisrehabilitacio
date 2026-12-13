@@ -411,7 +411,7 @@ function PatientListComponent({
                     <button
                       type="button"
                       onClick={() => onView(patient)}
-                      className="py-1 text-left font-semibold text-blue-700 hover:underline dark:text-blue-300"
+                      className="min-h-11 py-1 text-left font-semibold text-medical-primary hover:underline [overflow-wrap:anywhere]"
                     >
                       {patient.nev || "Név nélküli beteg"}
                     </button>

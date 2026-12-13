@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { VISIT_PHASES_SQL } from '@/lib/queries/todays-appointments';
+import { isValidUUID } from '@/lib/validation';
 import { getDbPool } from '@/lib/db';
 import { authedHandler, roleHandler } from '@/lib/api/route-handler';
 import { logger } from '@/lib/logger';
@@ -17,6 +19,30 @@ export const GET = authedHandler(async (req, { auth }) => {
   const limit = parseInt(searchParams.get('limit') || '50', 10);
   const offset = (page - 1) * limit;
   const patientId = searchParams.get('patientId');
+
+  // A chart deep link is scoped to the patient as well as the appointment.
+  // Never substitute another appointment from the patient's paginated history.
+  const appointmentId = searchParams.get('appointmentId');
+  if (appointmentId !== null) {
+    if (!isValidUUID(patientId) || !isValidUUID(appointmentId)) {
+      return NextResponse.json({error: 'Érvénytelen időpont vagy beteg.'}, { status: 400 });
+    }
+    const selected = await pool.query(`
+      SELECT a.id, a.patient_id AS "patientId", a.episode_id AS "episodeId",
+        ats.start_time AS "startTime", a.duration_minutes AS "durationMinutes",
+        hr.time_precision AS "timePrecision", a.appointment_type AS "appointmentType",
+        a.type_label AS "typeLabel", sc.label_hu AS "stepLabel", ${VISIT_PHASES_SQL}
+      FROM appointments a
+      JOIN available_time_slots ats ON ats.id = a.time_slot_id
+      LEFT JOIN retrospective_appointment_records hr ON hr.appointment_id = a.id
+      LEFT JOIN work_phase_catalog sc ON sc.work_phase_code = a.step_code AND sc.is_active
+      WHERE a.patient_id = $1 AND a.id = $2
+        AND (a.episode_id IS NULL OR EXISTS (
+          SELECT 1 FROM patient_episodes ep WHERE ep.id = a.episode_id AND ep.patient_id = a.patient_id
+        ))
+    `, [patientId, appointmentId]);
+    return NextResponse.json({appointments: selected.rows}, {headers: {'Cache-Control':'private, no-store'}});
+  }
 
   let whereClause = '';
   const queryParams: unknown[] = [];

@@ -19,6 +19,7 @@ interface AnamnezisEtcSectionProps {
   errors: FieldErrors<Patient>;
   isViewOnly: boolean;
   alwaysEditing?: boolean;
+  reviewMode?: boolean;
   selectedIndok: string | null | undefined;
   radioterapia: boolean | undefined;
   chemoterapia: boolean | undefined;
@@ -45,6 +46,7 @@ export function AnamnezisSection({
   errors,
   isViewOnly,
   alwaysEditing = false,
+  reviewMode = false,
   selectedIndok,
   radioterapia,
   chemoterapia,
@@ -80,10 +82,10 @@ export function AnamnezisSection({
       {editing ? (
         <div className="space-y-4">
           <div>
-            <label className={`form-label ${isReq('kezelesreErkezesIndoka') ? 'form-label-required' : ''}`}>
-              Kezelésre érkezés indoka
+            <label htmlFor="anamnesis-reason" className={`form-label ${isReq('kezelesreErkezesIndoka') ? 'form-label-required' : ''}`}>
+              {reviewMode?'A vizsgálatkor ismert kezelési indok':'Kezelésre érkezés indoka'}
             </label>
-            <select {...register('kezelesreErkezesIndoka')} className="form-input" disabled={isViewOnly}>
+            <select id="anamnesis-reason" {...register('kezelesreErkezesIndoka')} className="form-input" disabled={isViewOnly}>
               <option value="">Válasszon...</option>
               <option value="traumás sérülés">traumás sérülés</option>
               <option value="veleszületett rendellenesség">veleszületett rendellenesség</option>
@@ -153,7 +155,7 @@ export function AnamnezisSection({
                 <label className="form-label">TNM-staging</label>
                 <input {...register('tnmStaging')} className="form-input" placeholder="pl. pT3N2bM0, UICC 8. ed." readOnly={isViewOnly} />
               </div>
-              <div>
+              {!reviewMode && <><div>
                 <label className="form-label">Műtét ideje</label>
                 <DatePicker
                   selected={watch('mutetIdeje') ? new Date(watch('mutetIdeje') || '') : null}
@@ -169,7 +171,7 @@ export function AnamnezisSection({
               <div>
                 <label className="form-label">Primer műtét leírása</label>
                 <textarea {...register('primerMutetLeirasa')} rows={2} className="form-input" placeholder="Primer műtét rövid leírása (szabadszavas)" readOnly={isViewOnly} />
-              </div>
+              </div></>}
               <div>
                 <label className="form-label">Nyaki blokkdisszekció</label>
                 <select {...register('nyakiBlokkdisszekcio')} className="form-input" disabled={isViewOnly}>
@@ -228,7 +230,7 @@ export function AnamnezisSection({
               </div>
               <div>
                 <label className="form-label">Műtétek leírása, legutolsó beavatkozás</label>
-                <textarea {...register('veleszuletettMutetekLeirasa')} rows={2} className="form-input" placeholder="Műtétek leírása, legutolsó beavatkozás (szabadszavas)" readOnly={isViewOnly} />
+                <textarea {...register('veleszuletettMutetekLeirasa')} rows={2} className="form-input" placeholder={reviewMode?'Műtét hozzáadása a Műtétek lépésben':'Műtétek leírása, legutolsó beavatkozás (szabadszavas)'} readOnly={isViewOnly||reviewMode} />
               </div>
             </>
           )}

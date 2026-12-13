@@ -7,8 +7,12 @@ import type { Pool } from 'pg';
 
 export interface TodaysAppointmentRow {
   id: string;
+  rowVersion: string;
   patientId: string;
   startTime: string;
+  durationMinutes: number | null;
+  phaseLabels: string[];
+  timePrecision?: 'day' | 'exact' | null;
   patientName: string | null;
   patientTaj: string | null;
   cim: string | null;
@@ -32,6 +36,18 @@ export interface TodaysAppointmentRow {
   stageOptions: Array<{ code: string; labelHu: string; orderIndex: number }>;
 }
 
+// Both the calendar and today's queue render one booking, even for a multi-step visit.
+// Prefer the visit's current contents over a legacy link to a single work phase.
+export const VISIT_PHASES_SQL = `
+  ARRAY(
+    SELECT COALESCE(NULLIF(btrim(w.custom_label), ''), c.label_hu, replace(w.work_phase_code, '_', ' '))
+    FROM episode_work_phases w
+    JOIN episode_visits v ON v.id = w.visit_id AND v.episode_id = w.episode_id
+    LEFT JOIN work_phase_catalog c ON c.work_phase_code = w.work_phase_code
+    WHERE v.appointment_id = a.id AND w.episode_id = a.episode_id AND w.status <> 'skipped'
+    ORDER BY COALESCE(w.seq, w.pathway_order_index), w.id
+  ) AS "phaseLabels"`;
+
 // "Rebook needed": a plan-step appointment whose outcome released the step
 // (no-show / cancel / unsuccessful), the linked work phase is back to 'pending',
 // and no other active appointment already covers it. This is the signal turned
@@ -39,8 +55,12 @@ export interface TodaysAppointmentRow {
 export const TODAYS_APPOINTMENTS_QUERY = `
   SELECT
     a.id,
+    a.xmin::text as "rowVersion",
     a.patient_id as "patientId",
     ats.start_time as "startTime",
+    a.duration_minutes as "durationMinutes",
+    hr.time_precision AS "timePrecision",
+    ${VISIT_PHASES_SQL},
     p.nev as "patientName",
     p.taj as "patientTaj",
     ats.cim,
@@ -76,7 +96,8 @@ export const TODAYS_APPOINTMENTS_QUERY = `
       AND NOT EXISTS (
         SELECT 1 FROM appointments a2
         WHERE a2.episode_id = a.episode_id
-          AND a2.step_code = a.step_code
+          AND (a2.work_phase_id = a.work_phase_id
+               OR ((a.work_phase_id IS NULL OR a2.work_phase_id IS NULL) AND a2.step_code = a.step_code))
           AND a2.id <> a.id
           AND (a2.appointment_status IS NULL
                OR a2.appointment_status NOT IN ('cancelled_by_doctor','cancelled_by_patient','no_show','unsuccessful'))
@@ -84,6 +105,7 @@ export const TODAYS_APPOINTMENTS_QUERY = `
     ) as "rebookNeeded"
   FROM appointments a
   JOIN available_time_slots ats ON a.time_slot_id = ats.id
+  LEFT JOIN retrospective_appointment_records hr ON hr.appointment_id = a.id
   JOIN patients p ON a.patient_id = p.id
   LEFT JOIN users u ON a.dentist_email = u.email
   LEFT JOIN patient_episodes pe ON pe.id = a.episode_id
@@ -107,24 +129,22 @@ export const TODAYS_APPOINTMENTS_QUERY = `
     WHERE sc.reason = pe.reason
   ) stage_options ON true
   LEFT JOIN LATERAL (
-    SELECT ewp.custom_label, ewp.work_phase_code
+    SELECT COALESCE(NULLIF(btrim(ewp.custom_label), ''), catalog.label_hu) AS custom_label, ewp.work_phase_code
     FROM episode_work_phases ewp
+    LEFT JOIN work_phase_catalog catalog ON catalog.work_phase_code = ewp.work_phase_code
     WHERE ewp.episode_id = a.episode_id
       AND (ewp.id = a.work_phase_id OR (a.work_phase_id IS NULL AND ewp.work_phase_code = a.step_code))
     ORDER BY (ewp.id = a.work_phase_id) DESC
     LIMIT 1
   ) ewp ON true
-  WHERE ats.start_time >= $1
-  AND ats.start_time <= $2
-  ORDER BY ats.start_time ASC
+  WHERE ats.start_time >= ($1::date::timestamp AT TIME ZONE 'Europe/Budapest')
+    AND ats.start_time < (($1::date + 1)::timestamp AT TIME ZONE 'Europe/Budapest')
+  ORDER BY ats.start_time ASC, a.id
 `;
 
-/** A megadott nap [00:00, 23:59:59] ablakára eső időpontok. Alapértelmezés: ma. */
+/** Date boundaries are clinic-local, including 23 and 25 hour days. */
 export async function fetchTodaysAppointments(pool: Pool, day: Date = new Date()): Promise<TodaysAppointmentRow[]> {
-  const start = new Date(day);
-  start.setHours(0, 0, 0, 0);
-  const end = new Date(day);
-  end.setHours(23, 59, 59, 999);
-  const result = await pool.query(TODAYS_APPOINTMENTS_QUERY, [start.toISOString(), end.toISOString()]);
+  const localDay = day.toLocaleDateString('sv-SE', { timeZone: 'Europe/Budapest' });
+  const result = await pool.query(TODAYS_APPOINTMENTS_QUERY, [localDay]);
   return result.rows as TodaysAppointmentRow[];
 }

@@ -15,6 +15,9 @@ export default function PWARegister() {
     if (typeof window === "undefined") return;
     if (!("serviceWorker" in navigator)) return;
 
+    // The first worker taking control is an installation, not an update.
+    let controlled = Boolean(navigator.serviceWorker.controller);
+    const lifecycle = new AbortController();
     // SW regisztráció
     const register = async () => {
       try {
@@ -39,6 +42,7 @@ export default function PWARegister() {
 
         // Amikor a controller változik, az új SW átvette az irányítást
         navigator.serviceWorker.addEventListener("controllerchange", () => {
+          if (!controlled) { controlled = true; return; }
           if (refreshInProgressRef.current) return;
           
           // Rate limiting: maximum 1 update prompt per 5 perc
@@ -62,7 +66,7 @@ export default function PWARegister() {
           }
           
           setUpdateAvailable(true);
-        });
+        }, { signal: lifecycle.signal });
       } catch (e) {
         // Silent fail: PWA nem kritikus funkció, ne törje az appot
         if (process.env.NODE_ENV === "development") {
@@ -72,6 +76,7 @@ export default function PWARegister() {
     };
 
     register();
+    return () => lifecycle.abort();
   }, []);
 
   // Update prompt kezelés: újratöltés gomb
@@ -104,21 +109,21 @@ export default function PWARegister() {
   // Update prompt komponens (ha updateAvailable)
   if (updateAvailable) {
     return (
-      <div className="fixed bottom-4 right-4 z-50 max-w-sm">
-        <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-300 rounded-lg shadow-lg p-4 flex items-start gap-3">
-          <div className="flex-1 text-sm font-medium">
-            Frissítés elérhető. Kattintson az &apos;Újratöltés&apos; gombra a legújabb verzió használatához.
+      <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-3 right-3 md:left-auto md:bottom-4 z-50 max-w-sm">
+        <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-300 rounded-lg shadow-lg p-3 flex flex-wrap items-center gap-2">
+          <div className="flex-auto text-sm font-medium">
+            Frissítés érhető el. Újratöltés előtt mentse a módosításait.
           </div>
           <div className="flex gap-2 flex-shrink-0">
             <button
               onClick={handleReload}
-              className="px-3 py-1.5 bg-blue-600 text-white text-sm font-medium rounded hover:bg-blue-700 transition-colors"
+              className="min-h-11 px-3 py-1.5 bg-blue-600 text-white text-sm font-medium rounded hover:bg-blue-700 transition-colors"
             >
               Újratöltés
             </button>
             <button
               onClick={handleDismiss}
-              className="px-3 py-1.5 bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 text-sm font-medium rounded hover:bg-gray-300 dark:hover:bg-gray-600 transition-colors"
+              className="min-h-11 px-3 py-1.5 bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 text-sm font-medium rounded hover:bg-gray-300 dark:hover:bg-gray-600 transition-colors"
             >
               Később
             </button>

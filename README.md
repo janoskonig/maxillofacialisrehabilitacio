@@ -186,6 +186,20 @@ npm start
 - Follow-up scheduling
 - Insurance and emergency contact information
 
+## Patient chart rollout
+
+See the [Hungarian rollout and fallback guide](docs/BETEGKARTON_ATALLAS.md) and [NEAK printing guide](docs/NEAK_KERELEM.md). Migration 117 adds the patient chart revision ledger. The runtime flags `PATIENT_CHART_READ_ONLY=true` and `PATIENT_CHART_LEGACY_VIEW=true` separately control chart writes and the overview layout. Keep the ledger in place when switching views.
+
+## NEAK submission
+
+Build the client with `NEXT_PUBLIC_ENABLE_NEAK_EXPORT=true` and enable `ENABLE_NEAK_EXPORT=true` on the server for the full ZIP workflow. Rebuild when changing the public flag. Without it, the standalone FNMT.152.K workflow remains available. Deploy the current database migrations, the bundled `public/templates/FNMT.*.pdf` forms, both EB Garamond and DejaVu Sans font pairs, `public/fok-cimer.png` and `public/se-emblema.png`. The full submission needs the existing attachment storage connection.
+
+Open **Dokumentumok → NEAK-kérelem**. Select the reviewed examination and approved treatment plan with the same baseline. Check unlinked historical quotes manually. Confirm the doctor's name and stamp or leave them for completion by hand. The application does not verify the stamp against a registry. Verify provider settings in `lib/equity-request-config.ts`, the form versions and the letterhead against a local print proof before clinical use.
+
+Preview and download use the same selection and a digest over the actual generated documents and attachment bytes. Direct unverified ZIP downloads are blocked. Only six numbered PDFs and the selected originals are included. Technical evidence and the application records remain in `clinical_document_packages`. Neither the preview nor issuance publishes files to the patient portal. Original patient records, prior packages and their existing visibility are preserved.
+
+Run `npm run test -- neak` and, with an isolated test database, `npm run test:integration -- neak-package`. The PostgreSQL test uses synthetic attachment bytes and rolls back its transaction.
+
 ## Customization
 
 ### Adding New Fields
@@ -212,4 +226,3 @@ npm start
 This application is designed specifically for maxillofacial rehabilitation practices. The form structure and fields are tailored to capture the specific data needs of this medical specialty.
 
 For technical support or customization requests, please refer to the development team.
-

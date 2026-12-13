@@ -139,7 +139,7 @@ beforeAll(async () => {
   testPatientId = patientRes.rows[0].id;
 
   const episodeRes = await client.query(
-    `INSERT INTO patient_episodes (patient_id, status) VALUES ($1, 'open')
+    `INSERT INTO patient_episodes (patient_id, status, reason, chief_complaint) VALUES ($1, 'open', 'traumás sérülés', 'Szintetikus foglalási próba')
      RETURNING id`,
     [testPatientId]
   );
@@ -177,14 +177,14 @@ async function indexAllowsSecondInsertAfterFirstWith(
     // Two distinct, isolated time slots so the time_slot_id unique index
     // doesn't muddle the result.
     const slot1 = await client.query(
-      `INSERT INTO available_time_slots (user_id, start_time, end_time, duration_minutes, state)
-       VALUES ($1, now() + interval '1 day', now() + interval '1 day' + interval '30 minutes', 30, 'free')
+      `INSERT INTO available_time_slots (user_id, start_time, duration_minutes, state)
+       VALUES ($1, now() + interval '1 day', 30, 'free')
        RETURNING id`,
       [testProviderId]
     );
     const slot2 = await client.query(
-      `INSERT INTO available_time_slots (user_id, start_time, end_time, duration_minutes, state)
-       VALUES ($1, now() + interval '2 day', now() + interval '2 day' + interval '30 minutes', 30, 'free')
+      `INSERT INTO available_time_slots (user_id, start_time, duration_minutes, state)
+       VALUES ($1, now() + interval '2 day', 30, 'free')
        RETURNING id`,
       [testProviderId]
     );
@@ -207,7 +207,7 @@ async function indexAllowsSecondInsertAfterFirstWith(
             appointment_type, pool, duration_minutes, requires_precommit,
             appointment_status, work_phase_id, step_code, step_seq)
          VALUES ($1, $2, $3, 'parity_test', 'parity_test', 'munkafazis',
-                 'work', 30, false, NULL, $4, 'parity_test_phase', 0)`,
+                 'work', 30, false, NULL, $4, 'parity_test_phase', 1)`,
         [testPatientId, testEpisodeId, slot2.rows[0].id, testWorkPhaseId]
       );
     } catch (e) {

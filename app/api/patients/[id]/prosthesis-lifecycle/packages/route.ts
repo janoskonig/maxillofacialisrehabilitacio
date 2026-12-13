@@ -18,5 +18,5 @@ export const GET=roleHandler([...roles],async(req,{params})=>{
   if (!isValidUUID(params.id) || !id || !isValidUUID(id)) throw new HttpError(400,'Érvénytelen csomagazonosító');
   const r=await getDbPool().query('SELECT archive,sha256 FROM clinical_document_packages WHERE patient_id=$1 AND id=$2',[params.id,id]);
   if (!r.rows.length) throw new HttpError(404,'Dokumentumcsomag nem található');
-  return new NextResponse(new Uint8Array(r.rows[0].archive),{headers:{'Content-Type':'application/zip','Content-Disposition':`attachment; filename="meltanyossagi_${id}.zip"`,'Cache-Control':'private, no-store','X-Content-SHA256':r.rows[0].sha256}});
+  return new NextResponse(new Uint8Array(r.rows[0].archive),{headers:{'Content-Type':'application/zip','Content-Disposition':`attachment; filename="Belso_archivum_${id}.zip"`,'Cache-Control':'private, no-store','X-Content-SHA256':r.rows[0].sha256}});
 });

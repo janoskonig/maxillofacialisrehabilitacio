@@ -3,10 +3,10 @@ const pdfThumbCache = new Map<string, string>();
 
 let workerConfigured = false;
 
-async function ensurePdfWorker() {
+export async function ensurePdfWorker() {
   const pdfjs = await import('pdfjs-dist');
   if (!workerConfigured) {
-    pdfjs.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+    pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
     workerConfigured = true;
   }
   return pdfjs;

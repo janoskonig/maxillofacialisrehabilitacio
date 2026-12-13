@@ -22,6 +22,8 @@ import {
   getToothState,
 } from './patient-form';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
+import { useUnsavedNavigation } from '@/hooks/useUnsavedNavigation';
 import { AppointmentBookingSection } from './AppointmentBookingSection';
 import { ConditionalAppointmentBooking } from './ConditionalAppointmentBooking';
 import { ChainBookingCallout } from './ChainBookingCallout';
@@ -100,6 +102,7 @@ function normalizeValue(value: any): any {
 
 
 interface PatientFormProps {
+  unsavedChangesRef?: { current: (() => boolean) | null };
   episodeId?:string|null;
   clinicalReviewId?:string|null;
   patient?: Patient | null;
@@ -120,6 +123,7 @@ interface PatientFormProps {
 }
 
 export function PatientForm({
+  unsavedChangesRef,
   episodeId=null,clinicalReviewId=null,
   patient,
   onSave,
@@ -142,10 +146,15 @@ export function PatientForm({
   };
   
   const [userRole, setUserRole] = useState<string>('');
+  const [canSeeTasks,setCanSeeTasks] = useState(false);
   const [kezeloorvosOptions, setKezeloorvosOptions] = useState<Array<{ name: string; intezmeny: string | null }>>([]);
   const [doctorOptions, setDoctorOptions] = useState<Array<{ name: string; intezmeny: string | null }>>([]);
   const [institutionOptions, setInstitutionOptions] = useState<string[]>([]);
   const isNewPatient = !patient && !isViewOnly;
+  // Keep the hidden clinical sections out of writes from the smaller tab-specific forms.
+  const saveScope = !patient?.id || !showOnlySections?.length ? undefined
+    : showOnlySections.every(tab=>tab==='alapadatok'||tab==='szemelyes') ? 'profile'
+    : showOnlySections.every(tab=>tab==='adminisztracio') ? 'documents' : undefined;
   const [currentPatient, setCurrentPatient] = useState<Patient | null | undefined>(patient);
   const patientId = currentPatient?.id || null;
   
@@ -188,6 +197,7 @@ export function PatientForm({
       const user = await getCurrentUser();
       if (user) {
         setUserRole(user.role);
+        setCanSeeTasks(user.role!=='technikus' && !!user.intezmeny?.trim());
         // If surgeon role and new patient, set vanBeutalo to true
         if (user.role === 'beutalo_orvos' && isNewPatient && !initialVanBeutalo) {
           setVanBeutalo(true);
@@ -486,6 +496,7 @@ export function PatientForm({
     implantatumokRef,
     vanBeutaloRef,
   } = usePatientAutoSave({
+    saveScope,
     patientId: patient?.id ?? currentPatient?.id,
     currentPatientRef,
     isViewOnly,
@@ -533,11 +544,8 @@ export function PatientForm({
 
     if (previousPatientIdRef.current !== patient.id) {
       previousPatientIdRef.current = patient.id || null;
-      const patientWithPreservedKezelesreErkezesIndoka = {
-        ...patient,
-        kezelesreErkezesIndoka: patient.kezelesreErkezesIndoka ?? currentPatientRef.current?.kezelesreErkezesIndoka ?? null,
-      };
-      updateCurrentPatient(patientWithPreservedKezelesreErkezesIndoka);
+      // Never carry an indication from the previous patient across a route change.
+      updateCurrentPatient(patient);
       reset({
         ...patient,
         szuletesiDatum: formatDateForInput(patient.szuletesiDatum),
@@ -965,7 +973,7 @@ export function PatientForm({
     const validatedPatient = patientSchema.parse(patientData);
     
     // Save patient directly via API (bypassing onSave callback to avoid alert)
-    const savedPatient = await savePatient(validatedPatient);
+    const savedPatient = await savePatient({...validatedPatient,updatedAt:currentPatientRef.current?.updatedAt||validatedPatient.updatedAt}, {scope:saveScope});
     
     // Update local state (both state and ref)
     updateCurrentPatient(savedPatient);
@@ -1006,7 +1014,7 @@ export function PatientForm({
     // The patient is saved, but we don't want to show the "Beteg mentve" popup
     
     return savedPatient.id || null;
-  }, [getValues, fogak, implantatumok, currentPatient, reset, setImplantatumok, setFogak, onSave, vanBeutalo, setVanBeutalo]);
+  }, [getValues, fogak, implantatumok, currentPatient, reset, setImplantatumok, setFogak, onSave, vanBeutalo, setVanBeutalo, saveScope]);
 
   // Save patient for booking - used when booking appointment before saving form
   const savePatientForBooking = useCallback(async (): Promise<Patient> => {
@@ -1082,7 +1090,7 @@ export function PatientForm({
   // Helper function to compare field values with normalization
   const compareFieldValues = useCallback((field: keyof Patient, currentValue: any, originalValue: any): boolean => {
     // Normalize dates for comparison - do this BEFORE normalizeValue
-    const dateFields: (keyof Patient)[] = ['szuletesiDatum', 'mutetIdeje', 'felvetelDatuma', 'balesetIdopont'];
+    const dateFields: (keyof Patient)[] = ['szuletesiDatum', 'mutetIdeje', 'felvetelDatuma', 'balesetIdopont','halalDatum'];
     if (dateFields.includes(field)) {
       const currentDate = normalizeDate(currentValue);
       const originalDate = normalizeDate(originalValue);
@@ -1200,6 +1208,7 @@ export function PatientForm({
       
       // Check form fields
       const keyFields: (keyof Patient)[] = [
+          'kortortenetiOsszefoglalo', 'szakorvosiVelemény',
         'nev', 'taj', 'telefonszam', 'email', 'szuletesiDatum', 'nem',
         'cim', 'varos', 'iranyitoszam',
         'beutaloOrvos', 'beutaloIntezmeny', 'beutaloIndokolas', 'mutetIdeje',
@@ -1237,6 +1246,7 @@ export function PatientForm({
     } else if (isNewPatient && currentPatient?.id) {
       // For new patients that have been saved, check changes since last save
       const keyFields: (keyof Patient)[] = [
+          'kortortenetiOsszefoglalo', 'szakorvosiVelemény',
         'nev', 'taj', 'telefonszam', 'email', 'szuletesiDatum', 'nem',
         'cim', 'varos', 'iranyitoszam',
         'beutaloOrvos', 'beutaloIntezmeny', 'beutaloIndokolas', 'mutetIdeje',
@@ -1299,6 +1309,14 @@ export function PatientForm({
     // Use currentPatientRef for immediate access (updated synchronously after save)
     // Fall back to currentPatient state or patient prop
     const referencePatient = currentPatientRef.current || currentPatient || patient;
+    if (saveScope && referencePatient) {
+      // Unmounted sections can have normalized defaults that differ from their raw values.
+      const fields: (keyof Patient)[] = saveScope === 'documents'
+        ? ['kortortenetiOsszefoglalo','szakorvosiVelemény']
+        : ['nev','taj','telefonszam','email','szuletesiDatum','nem','halalDatum','cim','varos','iranyitoszam',
+           'torvenyesKepviseloNev','torvenyesKepviseloKapcsolat','torvenyesKepviseloEmail'];
+      return fields.some(field=>compareFieldValues(field,formValues[field],referencePatient[field]));
+    }
     
     // For existing patients: compare current values with original patient data
     if (!isNewPatient && referencePatient) {
@@ -1325,6 +1343,7 @@ export function PatientForm({
       // Compare all fields with the saved patient data
       // Complete list of all Patient schema fields that should be checked
       const keyFields: (keyof Patient)[] = [
+          'kortortenetiOsszefoglalo', 'szakorvosiVelemény',
         // Alapadatok
         'nev', 'taj', 'telefonszam', 'email', 'szuletesiDatum', 'nem',
         'cim', 'varos', 'iranyitoszam',
@@ -1386,6 +1405,7 @@ export function PatientForm({
       if (currentPatient?.id) {
         // Compare with saved patient - same logic as existing patients
         const keyFields: (keyof Patient)[] = [
+          'kortortenetiOsszefoglalo', 'szakorvosiVelemény',
           // Alapadatok
           'nev', 'taj', 'telefonszam', 'email', 'szuletesiDatum', 'nem',
           'cim', 'varos', 'iranyitoszam',
@@ -1460,7 +1480,18 @@ export function PatientForm({
     }
     
     return false;
-  }, [isViewOnly, patient, currentPatient, implantatumok, fogak, isNewPatient, formValues, compareFieldValues, vanBeutalo]);
+  }, [isViewOnly, patient, currentPatient, implantatumok, fogak, isNewPatient, formValues, compareFieldValues, vanBeutalo, saveScope]);
+
+  useUnsavedNavigation({
+    dirty: !!saveScope && hasUnsavedChanges(),
+    saving: !!saveScope && Boolean(savingSource),
+    navigate: href=>router.push(href),
+  });
+  useEffect(() => {
+    if (!unsavedChangesRef) return;
+    unsavedChangesRef.current = () => Boolean(savingSource) || hasUnsavedChanges();
+    return () => { unsavedChangesRef.current = null; };
+  }, [unsavedChangesRef, savingSource, hasUnsavedChanges]);
 
   // Handle form cancellation - check for unsaved changes
   const handleCancel = async () => {
@@ -1561,14 +1592,14 @@ export function PatientForm({
   const handleTAJChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (isViewOnly) return;
     const formatted = formatTAJ(e.target.value);
-    setValue('taj', formatted, { shouldValidate: true });
+    setValue('taj', formatted, { shouldValidate: true, shouldDirty:true });
   };
 
   // Handle phone number input change
   const handlePhoneChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (isViewOnly) return;
     const formatted = formatPhoneNumber(e.target.value);
-    setValue('telefonszam', formatted, { shouldValidate: true });
+    setValue('telefonszam', formatted, { shouldValidate: true, shouldDirty:true });
   };
 
   // Handle date input change - allow typing, only format on blur
@@ -1758,14 +1789,20 @@ export function PatientForm({
 
   return (
     <div
-      className={`p-3 sm:p-6 relative ${
+      className={saveScope ? 'relative min-w-0' : `p-3 sm:p-6 relative ${
         isViewOnly
           ? 'pb-[max(5rem,calc(5rem+env(safe-area-inset-bottom)))] sm:pb-24'
           : /* Mobil: alsó nav + fix CTA (akár 2 soros „Következő szekció”); desktop: egy soros CTA + lélegző tér */
           'max-md:pb-[calc(12rem+env(safe-area-inset-bottom,0px))] md:pb-40'
       }`}
     >
-      <div className="flex justify-between items-center mb-6">
+      {saveScope ? <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        {saveScope==='documents' && <h2 className="text-xl font-semibold">Dokumentumok</h2>}
+        {patient?.id && userRole!=='technikus' && <Link href={`/patients/${patient.id}/history`}
+          className="ml-auto inline-flex min-h-[44px] items-center gap-2 text-sm font-medium text-teal-800 hover:underline dark:text-teal-200">
+          <History aria-hidden size={16}/>Életút
+        </Link>}
+      </div> : <div className="flex justify-between items-center mb-6">
         <div className="flex items-center gap-4">
           <h3 className="text-2xl font-bold text-gray-900 dark:text-gray-100">
             {isViewOnly ? 'Beteg megtekintése' : patient ? 'Beteg szerkesztése' : 'Új beteg'}
@@ -1788,11 +1825,11 @@ export function PatientForm({
         >
           <X className="w-6 h-6" />
         </button>
-      </div>
+      </div>}
 
       {/* Szakasz-navigáció: xl+ képernyőn bal oldali tartalomjegyzék-sáv, alatta felső sáv/mobil lenyíló */}
       <div className="xl:flex xl:items-start xl:gap-6">
-        {visibleSections.length > 1 && (
+        {!saveScope && visibleSections.length > 1 && (
           <PatientFormSectionNavigation
             sections={visibleSections}
             activeSectionId={activeSectionId}
@@ -1803,7 +1840,7 @@ export function PatientForm({
           />
         )}
         <div className="min-w-0 xl:flex-1">
-          {visibleSections.length > 1 && (
+          {!saveScope && visibleSections.length > 1 && (
             <PatientFormSectionNavigation
               sections={visibleSections}
               activeSectionId={activeSectionId}
@@ -1999,12 +2036,10 @@ export function PatientForm({
         )}
 
         {/* Méltányossági kérelemhez szükséges adatok */}
-        {shouldShowSection('adminisztracio') && patientId && (
+        {shouldShowSection('adminisztracio') && patientId && !isViewOnly && (
           <MeltanyossagiSection
             episodeId={episodeId} clinicalReviewId={clinicalReviewId}
-            register={register}
             watch={watch}
-            errors={errors}
             isViewOnly={isViewOnly}
             patientId={patientId}
             currentPatientName={currentPatient?.nev}
@@ -2021,7 +2056,7 @@ export function PatientForm({
           />
         )}
 
-        {shouldShowSection('adminisztracio') && patientId && (
+        {canSeeTasks && shouldShowSection('adminisztracio') && patientId && (
           <PatientQuickTaskBlock patientId={patientId} />
         )}
 
@@ -2172,7 +2207,7 @@ export function PatientForm({
             if (freshUpdatedAt) payload.updatedAt = freshUpdatedAt;
             setFogak(serverFogak);
 
-            const saved = await savePatient(payload, { source: 'manual' });
+            const saved = await savePatient(payload, { source: 'manual', scope:saveScope });
             updateCurrentPatient(saved);
             conflict.dismissModal();
             showToast('Adatok felülírva', 'success');
@@ -2185,8 +2220,9 @@ export function PatientForm({
       />
 
       {/* Sticky Submit Bar */}
-      {!isViewOnly && (
+      {!isViewOnly && (!saveScope || hasUnsavedChanges() || savingSource || lastAutoSaveError) && (
         <StickySubmitBar
+          scoped={!!saveScope}
           patient={patient}
           breakpoint={breakpoint}
           visibleSections={visibleSections}

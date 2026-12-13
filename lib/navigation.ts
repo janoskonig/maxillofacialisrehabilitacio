@@ -32,7 +32,7 @@ export interface NavItem {
   roles: Role[] | 'all';
   /** Aktív állapot meghatározása az aktuális pathname alapján. */
   match: (pathname: string) => boolean;
-  /** true → a mobil alsó sávban önálló fülként jelenik meg (max 3 + „Egyéb"). */
+  /** true → a mobil alsó sávban önálló fülként jelenik meg (max 4 + „Egyéb"). */
   mobilePrimary?: boolean;
 }
 
@@ -58,7 +58,7 @@ export const NAV_GROUPS: NavGroup[] = [
     id: 'betegellatas',
     label: 'Betegellátás',
     items: [
-      { id: 'patients', label: 'Betegek', path: '/patients', icon: UserRound, roles: 'all', match: (p) => startsWith('/patients')(p) && !startsWith('/patients/pipeline')(p) && !startsWith('/patients/stages')(p) },
+      { id: 'patients', mobilePrimary: true, label: 'Betegek', path: '/patients', icon: UserRound, roles: 'all', match: (p) => startsWith('/patients')(p) && !startsWith('/patients/pipeline')(p) && !startsWith('/patients/stages')(p) },
       { id: 'tasks', label: 'Feladataim', path: '/tasks', icon: ClipboardList, roles: 'all', match: startsWith('/tasks') },
       { id: 'messages', label: 'Üzenetek', path: '/messages', icon: MessageCircle, roles: 'all', match: startsWith('/messages'), mobilePrimary: true },
       { id: 'pipeline', label: 'Beteg előkészítés', path: '/patients/pipeline', icon: Layers, roles: 'all', match: startsWith('/patients/pipeline') },
@@ -100,7 +100,7 @@ export const NAV_GROUPS: NavGroup[] = [
 // a komponensekben élnek, mert nincs hozzájuk útvonal.
 export const FOOTER_NAV: NavItem[] = [
   { id: 'settings', label: 'Beállítások', path: '/settings', icon: Settings, roles: 'all', match: startsWith('/settings') },
-  { id: 'guide', label: 'Használati útmutató', path: '/docs/kezelesi-ut-utmutato', icon: BookOpen, roles: 'all', match: startsWith('/docs/kezelesi-ut-utmutato') },
+  { id: 'guide', label: 'Súgó', path: '/docs/kezelesi-ut-utmutato', icon: BookOpen, roles: 'all', match: startsWith('/docs/kezelesi-ut-utmutato') },
 ];
 
 export function canSee(item: NavItem, role: Role): boolean {
@@ -121,9 +121,9 @@ export function visibleFooter(role: Role): NavItem[] {
 }
 
 // A mobil alsó sáv füljeinek rögzített sorrendje (a korábbi MobileBottomNav-et követve).
-const MOBILE_TAB_ORDER = ['home', 'calendar', 'messages'];
+const MOBILE_TAB_ORDER = ['home', 'patients', 'calendar', 'messages'];
 
-/** A mobil alsó sáv elsődleges füljei (Főoldal / Naptár / Üzenetek), szerep szerint. */
+/** A mobil alsó sáv elsődleges füljei (Mai nap / Betegek / Naptár / Üzenetek), szerep szerint. */
 export function mobileTabs(role: Role): NavItem[] {
   return NAV_GROUPS.flatMap((group) => group.items)
     .filter((item) => item.mobilePrimary && canSee(item, role))

@@ -1,5 +1,7 @@
 'use client';
 
+// Mount the popstate guard before the router, including on routes without forms.
+import '@/hooks/guardDraftHistory';
 import React, { createContext, useContext, useState, useCallback, ReactNode } from 'react';
 
 export type ToastType = 'success' | 'error' | 'info';

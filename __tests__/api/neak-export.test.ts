@@ -1,164 +1,169 @@
 // @vitest-environment node
-import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import PizZip from 'pizzip';
+import { PDFDocument } from 'pdf-lib';
+import { clinicalTemplate } from '@/lib/episode-clinical/model';
+import type { NeakSelection } from '@/lib/neak-export';
 
-const mocks = vi.hoisted(() => ({
-  query: vi.fn(), download: vi.fn(), dental: vi.fn(), markdown: vi.fn(),
-}));
+const mocks = vi.hoisted(() => ({ query: vi.fn(), download: vi.fn(), auth: vi.fn() }));
 vi.mock('@/lib/db', () => ({ getDbPool: () => ({ query: mocks.query }) }));
-vi.mock('@/lib/auth-server', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/lib/auth-server')>(),
-  requireAuth: vi.fn(async () => ({ userId: 'u1', role: 'admin', email: 'test@example.com' })),
+vi.mock('@/lib/auth-server', async original => ({
+  ...await original<typeof import('@/lib/auth-server')>(), requireAuth: mocks.auth,
 }));
 vi.mock('@/lib/legal/patient-data-access-log', () => ({ maybeLogPatientAccess: vi.fn() }));
 vi.mock('@/lib/ftp-client', () => ({ downloadFile: mocks.download }));
-vi.mock('@/lib/pdf/generateDentalStatusPDF', () => ({ generateDentalStatusPDF: mocks.dental }));
-vi.mock('@/lib/pdf/markdown-to-pdf', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/lib/pdf/markdown-to-pdf')>(), markdownToPDF: mocks.markdown,
-}));
-vi.mock('@/lib/pdf/equity-request', () => ({ generateEquityRequestPDF: vi.fn(async () => Buffer.from('dental form')) }));
-vi.mock('@/lib/pdf/equity-request-patient', () => ({
-  generatePatientDataEquityPDF: vi.fn(async () => ({ pdf: Buffer.from('patient form'), missingFields: ['anyja neve'] })),
-}));
-vi.mock('@/lib/pdf/treatment-plan', () => ({ generateTreatmentPlanPDF: vi.fn(async () => Buffer.from('treatment plan pdf')) }));
 
-import { GET } from '@/app/api/patients/[id]/export-neak/route';
-import { clinicalTemplate } from '@/lib/episode-clinical/model';
+import { GET, POST } from '@/app/api/patients/[id]/export-neak/route';
+import { POST as single } from '@/app/api/patients/[id]/generate-equity-request-pdf/route';
 
-const patient = {
-  id: 'p1', nev: 'Teszt Elek', nem: 'férfi', szuletesiDatum: '1980-01-01', taj: '123456789',
-  kezelesreErkezesIndoka: 'rehabilitáció', diagnozis: 'teszt', meglevoFogak: ['11'],
-  radioterapia: false, chemoterapia: false,
-};
-const op = { id: 'd1', filename: 'op.jpg', tags: [' OP '], fileSize: '10', filePath: '/patients/p1/op.jpg' };
-let currentPatient: typeof patient;
-let documents: Array<Record<string, unknown>>;
-
-const request = (dryRun = false) => GET(
-  new NextRequest(`http://localhost/api/patients/p1/export-neak${dryRun ? '?dryRun=1' : ''}`),
-  { params: { id: 'p1' } },
-);
+const patientId = crypto.randomUUID(), episodeId = crypto.randomUUID(), reviewId = crypto.randomUUID();
+const baseline = crypto.randomUUID(), approved = crypto.randomUUID(), draft = crypto.randomUUID();
+const op = { id: crypto.randomUUID(), filename: 'op.jpg', tags: [' OP '], fileSize: '10', filePath: 'op.jpg', links: [] };
+const quote = { ...op, id: crypto.randomUUID(), filename: 'ajanlat.pdf', tags: ['Árajánlat'] };
+const other = { ...quote, id: crypto.randomUUID(), links: [{ episode: crypto.randomUUID(), plan: approved, quote: true, active: true }] };
+const selection = { episodeId, clinicalReviewId: reviewId, planVersionId: approved, documentIds: [op.id] };
+const context = { params: { id: patientId } };
+let documents: Record<string, unknown>[];
+let reviewed: boolean;
+let content: ReturnType<typeof clinicalTemplate>;
+const run = (action: 'check' | 'preview' | 'download', chosen: NeakSelection = selection, verified?: string, file?: number, standalone = false) =>
+  (standalone ? single : POST)(new NextRequest('http://localhost/api/patients/' + patientId + '/export-neak', {
+    method: 'POST', body: JSON.stringify({ action, selection: chosen, verified, file }),
+  }), context);
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv('ENABLE_NEAK_EXPORT', 'true');
-  currentPatient = { ...patient };
-  documents = [{ ...op }];
-  mocks.query.mockImplementation(async (sql: string) => {
-    if (sql.includes('INSERT INTO clinical_document_packages')) return {rows:[{id:'preserved-package'}]};
-    if (sql.includes('FROM patients_full')) return { rows: [currentPatient] };
-    if (sql.includes('FROM lab_quote_requests')) return { rows: [] };
-    if (sql.includes('FROM patient_documents')) return { rows: documents };
-    if (sql.includes('FROM treatment_types')) return { rows: [{ code: 'complete', label: 'Teljes lemezes fogpótlás' }] };
-    if (sql.includes('to_regclass')) return { rows: [{ hasToothTreatments: true, hasToothCatalog: true, hasEpisodes: true, hasEpisodeTreatmentPlan: true, hasJawTreatmentPlans: true }] };
-    if (sql.includes('FROM tooth_treatments')) return { rows: [{ id: 't1', toothNumber: 16, treatmentCode: 'tomes', labelHu: 'Tömés', status: 'pending', notes: 'Okkluzális felszín' }] };
-    if (sql.includes('FROM patient_episodes')) return { rows: [] };
-    throw new Error(`Unexpected query: ${sql}`);
-  });
+  reviewed = true;
+  content = clinicalTemplate({
+    nev: 'Minta Őzike Tűnde', nem: 'no', taj: '000000000', szuletesiDatum: '1970-01-02',
+    email: 'minta@example.invalid', diagnozis: 'Szöveges diagnózis', kortortenetiOsszefoglalo: 'Összefoglaló.',
+    szakorvosiVelemény: 'Vélemény.', primerMutetLeirasa: 'Korábbi műtét.',
+  }, 'traumás sérülés');
+  content.baselineStateId = baseline;
+  documents = [{ ...op }, quote, other];
+  mocks.auth.mockResolvedValue({ userId: 'doctor', role: 'admin' });
   mocks.download.mockResolvedValue(Buffer.from('image data'));
-  mocks.dental.mockResolvedValue(Buffer.from('dental status'));
-  mocks.markdown.mockResolvedValue(Buffer.from('summary'));
+  mocks.query.mockImplementation(async (sql: string) => {
+    if (sql.includes('INSERT INTO clinical_document_packages')) return { rows: [{ id: 'preserved' }] };
+    if (sql.includes('SELECT id FROM patients')) return { rows: [{ id: patientId }] };
+    if (sql.includes('FROM patient_episodes pe')) return { rows: [{ id: episodeId, title: 'Próbakezelés', status: 'open' }] };
+    if (sql.includes('FROM episode_clinical_reviews r')) return { rows: reviewed ? [{
+      id: reviewId, episodeId, patientId, version: 1, baseline, effectiveOn: '2026-01-01', recordedAt: '2026-02-01', content,
+    }] : [] };
+    if (sql.includes('FROM prosthesis_plan_versions p')) return { rows: [
+      { id: draft, version: 2, baseline, approved: false, content: { description: 'Piszkozat' } },
+      { id: approved, version: 1, baseline, approved: true, content: { description: 'Jóváhagyott terv', devices: [{ jaw: 'felso' }] } },
+    ] };
+    if (sql.includes('FROM clinical_dental_states')) return { rows: [{
+      id: baseline, recorded_at: '2026-01-01', occurred_on: '2026-01-01', mode: 'assessment',
+      layers: { implants: {}, prostheses: {}, teeth: { '11': { base: 'missing' }, '13': { base: 'sound' } } },
+    }] };
+    if (sql.includes('FROM patient_documents')) return { rows: documents };
+    if (sql.includes('FROM lab_quote_requests')) return { rows: [] };
+    throw new Error('Unexpected query: ' + sql);
+  });
 });
 afterEach(() => vi.unstubAllEnvs());
 
-describe('NEAK export endpoint', () => {
-  it('uses the chosen episode observation instead of current chart fields and tooth status',async()=>{
-    const episodeId=crypto.randomUUID(),reviewId=crypto.randomUUID();
-    const content=clinicalTemplate({nev:null,nem:'ferfi',diagnozis:'Régi diagnózis'},'traumás sérülés');
-    const original=mocks.query.getMockImplementation()!;
-    mocks.query.mockImplementation(async(sql:string,...args:unknown[])=>sql.includes('FROM episode_clinical_reviews r')?{rows:[{id:reviewId,episodeId,version:1,effectiveOn:'2026-01-01',recordedAt:'2026-11-01',content}]}:original(sql,...args));
-    const response=await GET(new NextRequest(`http://localhost/api/patients/p1/export-neak?dryRun=1&episodeId=${episodeId}&clinicalReviewId=${reviewId}`),{params:{id:'p1'}});
-    const body=await response.json();expect(response.status).toBe(200);expect(body.clinicalReview.id).toBe(reviewId);expect(body.missingFields).toContainEqual({key:'nev',label:'Név'});expect(body.dentalContent.rows.some((r:{explicit:boolean})=>r.explicit)).toBe(false);
-    expect(mocks.query.mock.calls.some(([sql,params])=>sql.includes('tt.episode_id=$2')&&params[1]===episodeId)).toBe(true);
-  });
-  it('does not replace an unreviewed episode with today\'s chart during export',async()=>{
-    const original=mocks.query.getMockImplementation()!;mocks.query.mockImplementation(async(sql:string,...args:unknown[])=>sql.includes('FROM episode_clinical_reviews r')?{rows:[]}:original(sql,...args));
-    const response=await GET(new NextRequest(`http://localhost/api/patients/p1/export-neak?episodeId=${crypto.randomUUID()}`),{params:{id:'p1'}});
-    expect(response.status).toBe(409);expect((await response.json()).code).toBe('EPISODE_CLINICAL_REVIEW_REQUIRED');expect(mocks.download).not.toHaveBeenCalled();
-  });
-  it('honors the feature flag', async () => {
+describe('NEAK submission', () => {
+  it('keeps the flag and clinical access guard ahead of data lookup', async () => {
     vi.stubEnv('ENABLE_NEAK_EXPORT', 'false');
-    expect((await request()).status).toBe(404);
+    expect((await run('check')).status).toBe(404);
+    vi.stubEnv('ENABLE_NEAK_EXPORT', 'true');
+    mocks.auth.mockResolvedValueOnce({ role: 'technikus' });
+    expect((await run('check')).status).toBe(403);
     expect(mocks.query).not.toHaveBeenCalled();
   });
-  it('previews missing data without generating or downloading files', async () => {
-    currentPatient.nev = '';
-    const response = await request(true);
-    const body = await response.json();
-    expect(response.status).toBe(200);
-    expect(body.isReady).toBe(false);
-    expect(body.missingFields).toContainEqual({ key: 'nev', label: 'Név' });
-    expect(mocks.markdown).not.toHaveBeenCalled();
+
+  it('does not use a patient-level alternative when review, tooth baseline or opinion is missing', async () => {
+    reviewed = false;
+    expect((await run('preview', { episodeId })).status).toBe(409);
+    reviewed = true;
+    content.anamnesis.szakorvosiVelemény = null;
+    content.baselineStateId = null;
+    content.basics.nev = null;
+    const plan = await (await run('check')).json();
+    expect(plan.isReady).toBe(false);
+    expect(plan.missingFields).toContainEqual({ key: 'nev', label: 'Név' });
+    expect(plan.request.issues.map((i: { message: string }) => i.message).join(' ')).toContain('szakorvosi vélemény');
+    expect(plan.dentalContent.rows.every((row: { code: string }) => row.code === '?')).toBe(true);
     expect(mocks.download).not.toHaveBeenCalled();
+  });
+
+  it('allows inspection without fetching attachments and warns about a later draft', async () => {
+    const response = await GET(new NextRequest('http://localhost/api/patients/' + patientId + '/export-neak?dryRun=1'), context);
+    const plan = await response.json();
     expect(response.headers.get('cache-control')).toBe('private, no-store');
-  });
-  it('rechecks requirements at download time', async () => {
-    currentPatient.nev = '';
-    const response = await request();
-    expect(response.status).toBe(422);
-    expect((await response.json()).code).toBe('EXPORT_NOT_READY');
+    expect(plan.request.selection.planVersionId).toBe(approved);
+    expect(plan.request.available.map((d: { id: string }) => d.id)).toEqual([op.id, quote.id]);
+    expect(plan.includedDocuments).toEqual([]);
+    expect(plan.warnings.join(' ')).toContain('Újabb piszkozat');
+    expect(plan.treatmentContent.sections[0].lines).toEqual(['Jóváhagyott terv']);
+    expect(plan.isReady).toBe(false);
     expect(mocks.download).not.toHaveBeenCalled();
   });
-  it('rejects a known size violation before generation and download', async () => {
+
+  it('rejects stale targets, drafts and files of other treatments', async () => {
+    for (const change of [{ clinicalReviewId: crypto.randomUUID() }, { planVersionId: draft }, { documentIds: [op.id, other.id] }]) {
+      expect((await run('preview', { ...selection, ...change })).status).toBe(409);
+    }
+    expect(mocks.download).not.toHaveBeenCalled();
+  });
+
+  it('rechecks clinical completeness and metadata size before generating any files', async () => {
+    expect((await run('download')).status).toBe(409);
     documents[0].fileSize = 51 * 1024 * 1024;
-    const response = await request();
-    expect(response.status).toBe(413);
-    expect((await response.json()).code).toBe('FILE_TOO_LARGE');
-    expect(mocks.markdown).not.toHaveBeenCalled();
-  });
-  it('fails if a dental PDF cannot be generated', async () => {
-    mocks.dental.mockRejectedValueOnce(new Error('PDF generation failed'));
-    expect((await request()).status).toBe(500);
+    expect((await run('preview')).status).toBe(413);
+    documents[0].fileSize = 100;
+    content.basics.nev = '';
+    expect((await run('download')).status).toBe(422);
     expect(mocks.download).not.toHaveBeenCalled();
   });
-  it('fails if a selected attachment is unavailable or empty', async () => {
-    mocks.download.mockRejectedValueOnce(new Error('FTP unavailable'));
-    let response = await request();
-    expect(response.status).toBe(502);
-    expect((await response.json()).code).toBe('DOCUMENT_DOWNLOAD_FAILED');
-    mocks.download.mockResolvedValueOnce(Buffer.alloc(0));
-    response = await request();
-    expect(response.status).toBe(422);
-    expect((await response.json()).code).toBe('DOCUMENT_EMPTY');
-  });
-  it('fails if a selected attachment has no storage path', async () => {
+
+  it('aborts on absent paths, failed, empty and oversized actual downloads', async () => {
     delete documents[0].filePath;
-    const response = await request();
-    expect(response.status).toBe(422);
-    expect((await response.json()).code).toBe('DOCUMENT_UNAVAILABLE');
-  });
-  it('checks actual downloaded size, even if metadata underestimates it', async () => {
+    expect((await (await run('preview')).json()).code).toBe('DOCUMENT_UNAVAILABLE');
+    documents[0].filePath = op.filePath;
+    mocks.download.mockRejectedValueOnce(new Error('Unavailable'));
+    expect((await (await run('preview')).json()).code).toBe('DOCUMENT_DOWNLOAD_FAILED');
+    mocks.download.mockResolvedValueOnce(Buffer.alloc(0));
+    expect((await (await run('preview')).json()).code).toBe('DOCUMENT_EMPTY');
     mocks.download.mockResolvedValueOnce(Buffer.alloc(51 * 1024 * 1024));
-    const response = await request();
-    expect(response.status).toBe(413);
-    expect((await response.json()).code).toBe('FILE_TOO_LARGE');
-  });
-  it('produces a readable ZIP with every selected attachment and an accurate README', async () => {
-    const response = await request();
+    expect((await run('preview')).status).toBe(413);
+  }, 30000);
+
+  it('compares real PDF and attachment bytes, holds evidence internally and issues only the reviewed files', async () => {
+    const chosen = { ...selection, doctor: { name: 'Dr. Ősz Űrlap', stamp: '12345' } };
+    const plan = await (await run('preview', chosen)).json();
+    expect(plan.request.previews).toHaveLength(6);
+    const { verified, previews } = plan.request;
+    expect(mocks.query.mock.calls.some(([sql]) => sql.includes('INSERT'))).toBe(false);
+    const response = await run('download', chosen, verified);
     expect(response.status).toBe(200);
-    expect(response.headers.get('content-type')).toBe('application/zip');
-    // The repository's minimal PizZip declaration only exposes construction/generation.
-    const zip = new PizZip(Buffer.from(await response.arrayBuffer())) as PizZip & {
-      file(name: string): { asText(): string } | null;
-    };
-    expect(zip.file('documents/d1_op.jpg')?.asText()).toBe('image data');
-    const readme = zip.file('README.txt')?.asText();
-    expect(readme).toContain('documents/d1_op.jpg');
-    expect(readme).toContain('1 dokumentum');
-    expect(readme).toContain('anyja neve');
-    expect(zip.file('treatment_plan.pdf')?.asText()).toBe('treatment plan pdf');
-    expect(zip.file('treatment_plan.txt')?.asText()).toContain('16. fog: Tömés');
-    expect(zip.file('treatment_plan.txt')?.asText()).toContain('Okkluzális felszín');
-    const historyMarkdown = mocks.markdown.mock.calls[1][0];
-    expect(historyMarkdown).toContain('RT: Nem');
-    expect(historyMarkdown).toContain('CT: Nem');
-  });
-  it('previews the same dental and treatment content used in the documents', async () => {
-    const response = await request(true);
-    const body = await response.json();
-    expect(body.treatmentContent.sections.flatMap((section: { lines: string[] }) => section.lines).join('\n')).toContain('16. fog: Tömés');
-    expect(body.dentalContent.rows).toHaveLength(32);
-    expect(body.generatedFiles).toContain('treatment_plan.pdf');
-  });
+    expect(response.headers.get('x-clinical-package-id')).toBe('preserved');
+    type Reader = { file(name: string): { asText(): string; asNodeBuffer(): Buffer } | null };
+    const zip = new PizZip(Buffer.from(await response.arrayBuffer())) as unknown as Reader;
+    expect(zip.file('Mellekletek/01_op.jpg')?.asText()).toBe('image data');
+    for (const f of previews) {
+      const expected = Buffer.from(f.data, 'base64');
+      expect(zip.file(f.name)?.asNodeBuffer().equals(expected)).toBe(true);
+      expect((await PDFDocument.load(expected)).getPageCount()).toBeGreaterThan(0);
+    }
+    const saved = mocks.query.mock.calls.find(([sql]) => sql.includes('INSERT INTO clinical_document_packages'))!;
+    const internal = new PizZip(saved[1][3]) as unknown as Reader;
+    for (const name of ['episode_clinical_review.json', 'README.txt', 'treatment_plan.txt', 'quote_requests.txt']) {
+      expect(zip.file(name)).toBeNull();
+      expect(internal.file(name)).not.toBeNull();
+    }
+    const individual = await run('download', chosen, verified, 5);
+    expect(Buffer.from(await individual.arrayBuffer()).toString('base64')).toBe(previews[5].data);
+    const singleForm = await (await run('preview', chosen, undefined, undefined, true)).json();
+    expect(singleForm.request.previews[0].data).toBe(previews[5].data);
+    mocks.download.mockResolvedValueOnce(Buffer.from('changed'));
+    expect((await run('download', chosen, verified)).status).toBe(409);
+    content.anamnesis.diagnozis = 'Módosult diagnózis';
+    expect((await run('download', chosen, verified)).status).toBe(409);
+  }, 30000);
 });

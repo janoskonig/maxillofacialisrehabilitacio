@@ -7,17 +7,42 @@ export function episodeOverviewHref(patientId:string,episodeId?:string|null,sect
   const query=new URLSearchParams();if(episodeId)query.set('episodeId',episodeId);
   return `/patients/${patientId}/episodes${query.size?`?${query}`:''}${section==='financing'?'#finanszirozas':section==='plan'?'#kezelesi-terv':''}`;
 }
-export function episodeAnamnesisHref(patientId:string,episodeId?:string|null){
+export function episodeAnamnesisHref(patientId:string,episodeId?:string|null,clinicalReviewId?:string|null){
   const query=new URLSearchParams();if(episodeId)query.set('episodeId',episodeId);
-  return `/patients/${patientId}/anamnesis${query.size?`?${query}`:''}`;
+  if (clinicalReviewId && episodeId) query.set('clinicalReviewId', clinicalReviewId);
+  return `/patients/${patientId}/anamnesis${query.size?`?${query}`:''}${query.has('clinicalReviewId') ? '#adatfelulvizsgalat' : ''}`;
 }
 export function episodeDevices(data:Pick<ClinicalWorkspace,'prostheses'|'episodeLinks'>,episodeId:string){
   const links=(data.episodeLinks??[]).filter(l=>l.episode_id===episodeId);
   return data.prostheses.filter(p=>links.some(l=>l.prosthesis_id===p.id)||p.episode_id===episodeId);
 }
-export function selectEpisode(episodes:PatientEpisode[],data:Pick<ClinicalWorkspace,'prostheses'|'episodeLinks'>,requested?:string|null){
-  if(requested)return episodes.find(e=>e.id===requested)??null;
-  return episodes.find(e=>e.status==='open'&&episodeDevices(data,e.id).length>0)??episodes.find(e=>e.status==='open')??episodes[0]??null;
+/** Never infer an episode from device presence, recency or list order. */
+export function resolveTreatment(
+  episodes: PatientEpisode[],
+  requested?: string | null,
+  appointmentId?: string | null,
+  appointments: Array<{id: string; episodeId?: string | null}> = [],
+): {episode: PatientEpisode | null; issue?: 'appointment' | 'episode' | 'choose'} {
+  let target = requested;
+  if (appointmentId) {
+    const appointment = appointments.find(a => a.id === appointmentId);
+    if (!appointment || (target && appointment.episodeId && target !== appointment.episodeId)) {
+      return {episode: null, issue: 'appointment'};
+    }
+    target = appointment.episodeId ?? target;
+    if (!target) return {episode: null, issue: 'choose'};
+  }
+  if (target) {
+    const episode = episodes.find(e => e.id === target);
+    return episode ? {episode} : {episode: null, issue: 'episode'};
+  }
+  const active = episodes.filter(e => e.status === 'open');
+  if (active.length === 1) return {episode: active[0]};
+  if (episodes.length === 1) return {episode: episodes[0]};
+  return episodes.length ? {episode: null, issue: 'choose'} : {episode: null};
+}
+export function selectEpisode(episodes:PatientEpisode[],_data:Pick<ClinicalWorkspace,'prostheses'|'episodeLinks'>,requested?:string|null){
+  return resolveTreatment(episodes, requested).episode;
 }
 const contextFields={chiefComplaint:z.string().trim().min(1,'Az epizód indításának oka szükséges.').max(10000),caseTitle:z.string().trim().max(500).nullable(),triggerType:z.enum(['recidiva','fogelvesztes','potlasvesztes','kontrollbol_uj_panasz','egyeb']).nullable()};
 export const episodeContextSchema=z.object({requestKey:z.string().uuid(),expected:z.object({...contextFields,chiefComplaint:z.string().max(10000)}),...contextFields});

@@ -8,8 +8,6 @@ export const EQUITY_REQUEST_CONFIG = {
   cim: 'Budapest Üllői út 26 1085',
   varmegyeKod: 'U915',
   neakKod: 'U915',
-  megbizottNeve: 'Dr. Schmidt Péter',
-  pecsetszam: '59147',
   munkahelyAzonosito: '01H7213LV',
 } as const;
 

@@ -60,9 +60,9 @@ describe('navigation registry', () => {
     expect(groupIds).not.toContain('konzilium');
   });
 
-  it('mobileTabs minden szerepnél a 3 elsődleges fül (home, calendar, messages)', () => {
+  it('mobileTabs minden szerepnél a 4 elsődleges fül (home, patients, calendar, messages)', () => {
     for (const role of ALL_ROLES) {
-      expect(mobileTabs(role).map((t) => t.id)).toEqual(['home', 'calendar', 'messages']);
+      expect(mobileTabs(role).map((t) => t.id)).toEqual(['home', 'patients', 'calendar', 'messages']);
     }
   });
 

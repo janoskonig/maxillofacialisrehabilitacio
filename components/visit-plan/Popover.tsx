@@ -75,7 +75,10 @@ export function Popover({
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
+        rootRef.current?.querySelector('button')?.focus();
+      }
     };
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onKey);
@@ -101,7 +104,7 @@ export function Popover({
   }, [open]);
 
   return (
-    <div className="relative inline-block" ref={rootRef}>
+    <div className="relative inline-block max-w-full" ref={rootRef}>
       <button
         type="button"
         {...triggerProps}

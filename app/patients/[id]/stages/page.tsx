@@ -27,9 +27,10 @@ import { PatientStageSelector } from '@/components/PatientStageSelector';
 import { PatientStageStepper } from '@/components/PatientStageStepper';
 import { PatientCareTimeline } from '@/components/PatientCareTimeline';
 import { PatientQuickTaskBlock } from '@/components/PatientQuickTaskBlock';
-import { episodeOverviewHref, episodeAnamnesisHref } from '@/lib/episode-overview';
+import { resolveTreatment, episodeOverviewHref, episodeAnamnesisHref } from '@/lib/episode-overview';
 import { EpisodeRecallPanel } from '@/components/EpisodeRecallPanel';
 import { EpisodeObstaclesPanel } from '@/components/EpisodeObstaclesPanel';
+import { useUnsavedNavigation } from '@/hooks/useUnsavedNavigation';
 import { useToast } from '@/contexts/ToastContext';
 
 function WorkspaceSection({ id, title, open, onToggle, children }: {
@@ -106,18 +107,18 @@ export default function PatientStagesPage() {
     window.addEventListener('hashchange', handleHash);
     return () => window.removeEventListener('hashchange', handleHash);
   }, []);
-  // Több nyitott epizódnál a felhasználó által kiválasztott epizód vezérli a
-  // terv-kártyát, a steppert és a foglalást. Alapérték: az első nyitott.
+  // Multiple active treatments require an explicit choice before editing.
   const [selectedEpisodeId, setSelectedEpisodeId] = useState<string | null>(null);
 
   useEffect(() => {
     const query = new URLSearchParams(workspaceQuery);
     setSelectedEpisodeId(query.get('episodeId'));
+    setStatusAppointmentId(query.get('statusAppointmentId'));
     const view=query.get('view');
     setWorkView(view==='aftercare'||view==='plan'||view==='prostheses'?view:null);
     setRequestedAppointment(query.get('appointmentId')??undefined);
     if (!query.get('appointmentId')&&(query.get('plan')==='1'||['#kezelesi-terv','#finanszirozas'].includes(window.location.hash))){router.replace(episodeOverviewHref(patientId,query.get('episodeId'),window.location.hash==='#finanszirozas'?'financing':'plan'));return;}
-    if (query.get('appointmentId')) { setRequestedAppointment(query.get('appointmentId')!); if(query.get('view')!=='prostheses')setWorkView('aftercare'); }
+    if (query.get('appointmentId')) { setRequestedAppointment(query.get('appointmentId')!); if(!view)setWorkView('aftercare'); }
   }, [router,patientId,workspaceQuery]);
 
   const refreshStagesAndEpisodes = useCallback(() => {
@@ -212,8 +213,14 @@ export default function PatientStagesPage() {
 
   const handleStageChanged = () => refreshStagesAndEpisodes();
 
-  const openEpisodes = episodes.filter((e) => e.status === 'open');
-  const activeEpisode = episodes.find((e) => e.id === selectedEpisodeId) ?? openEpisodes[0] ?? episodes[0] ?? null;
+  const linkedAppointment = requestedAppointment ?? (statusAppointmentId && typeof statusAppointmentId==='string'?statusAppointmentId:undefined);
+  const {episode:activeEpisode,issue} = resolveTreatment(
+    episodes, selectedEpisodeId, linkedAppointment, care?.appointments
+  );
+  useEffect(()=>{
+    // Preserve the episode resolved from an appointment if the status panel closes.
+    if (!selectedEpisodeId && activeEpisode && linkedAppointment) setSelectedEpisodeId(activeEpisode.id);
+  },[activeEpisode,selectedEpisodeId,linkedAppointment]);
   const selectableEpisodes = episodes;
   const timeline = useTimelineData({ status: 'all', providerId: '', searchDebounced: '', patientId,
     careWorkspace: care, episodeId: activeEpisode?.id, enabled: authorized && !!activeEpisode,
@@ -225,16 +232,11 @@ export default function PatientStagesPage() {
   const currentStageDisplay = stageDisplay(timelineEpisode?.currentStageCode);
   async function chooseWorkView(view:'plan'|'aftercare'|'prostheses'){
     if(view===shownView||!await canLeaveWork())return;
-    setWorkView(view);setRequestedAppointment(undefined);setEntryState({dirty:false,saving:false});
+    setWorkView(view);setRequestedAppointment(undefined);setStatusAppointmentId(null);setEntryState({dirty:false,saving:false});
     const query=new URLSearchParams({view});if(activeEpisode)query.set('episodeId',activeEpisode.id);
     window.history.replaceState(null,'',`/patients/${patientId}/stages?${query}${view==='prostheses'?'#fogpotlasok':view==='aftercare'?'#gondozas':''}`);
   }
-  useEffect(()=>{if(!entryState.dirty)return;const guard=(e:BeforeUnloadEvent)=>{e.preventDefault();e.returnValue='';};window.addEventListener('beforeunload',guard);return()=>window.removeEventListener('beforeunload',guard);},[entryState.dirty]);
-  useEffect(() => {
-    if (!requestedAppointment || !care) return;
-    const appointment = care.appointments.find((a) => a.id === requestedAppointment);
-    if (appointment?.episodeId) setSelectedEpisodeId(appointment.episodeId);
-  }, [requestedAppointment, care]);
+  useUnsavedNavigation({...entryState,navigate:href=>router.push(href)});
   const openTimelineStep = async (step: TimelineStep) => {
     if (step.appointmentId && (step.stepCode.startsWith('care:') || step.status === 'completed')) {
       await openCareVisit(step.appointmentId);
@@ -250,11 +252,17 @@ export default function PatientStagesPage() {
     const query=new URLSearchParams({view:'aftercare',appointmentId});if(episodeId)query.set('episodeId',episodeId);
     window.history.replaceState(null,'',`/patients/${patientId}/stages?${query}#gondozas`);
   }
+  const careLoaded = Boolean(care);
   useEffect(() => {
+    if (linkedAppointment && !careLoaded) return;
+    if(window.location.hash==='#gyors-foglalas'){
+      document.getElementById('gyors-foglalas')?.scrollIntoView?.({block:'start'});
+      return;
+    }
     if (workView === 'plan') document.getElementById('kezelesi-alkalmak')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     if (workView === 'aftercare' && requestedAppointment) document.getElementById('gondozas')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     if (workView === 'prostheses') document.getElementById('fogpotlasok')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, [workView, requestedAppointment]);
+  }, [workView, requestedAppointment, linkedAppointment, careLoaded, loading]);
   const isDeceased = Boolean(patient?.halalDatum);
   const canEditEpisodeSettings = userRole === 'admin' || userRole === 'fogpótlástanász';
   const rawReason = activeEpisode?.reason ?? patient?.kezelesreErkezesIndoka ?? null;
@@ -294,27 +302,44 @@ export default function PatientStagesPage() {
       {/* Állandó beteg-fejléc — ugyanaz, mint a beteg profilon */}
       <PatientHeaderBar
         patient={patient}
+        episodeId={activeEpisode?.id}
         currentStage={headerStage}
-        canSeeNextStep={false}
+        canSeeNextStep={!!activeEpisode}
+        onEditDetails={async()=>{if(await canLeaveWork())router.push('/patients/'+patientId+'/view?tab=torzsadatok'+(activeEpisode?'&episodeId='+activeEpisode.id:'')+(requestedAppointment?'&appointmentId='+requestedAppointment:''));}}
         canAssignDoctor={userRole === 'admin' || userRole === 'fogpótlástanász'}
-        onGoToScheduling={openAppointments}
+        onGoToScheduling={()=>openAppointments()}
       />
 
-      {/* Közös fülsor a profillal — itt a „Kezelés menete" fül az aktív */}
-      <PatientTabsNav patientId={patientId} activeTab="stadiumok" episodeId={activeEpisode?.id} onNavigate={async href=>{if(await canLeaveWork())router.push(href);}}/>
+      <PatientTabsNav patientId={patientId} activeTab="stadiumok" episodeId={activeEpisode?.id} appointmentId={requestedAppointment} onNavigate={async href=>{if(await canLeaveWork())router.push(href);}}/>
 
-      <div className="space-y-4">
+      {linkedAppointment&&!care?<section className="rounded-xl border p-4">
+        {careError?<p role="alert">{careError} <button type="button" className="min-h-11 underline" onClick={()=>setCareRetry(v=>v+1)}>Újrapróbálás</button></p>:<p role="status">Időpont ellenőrzése…</p>}
+      </section>:issue?<section className="space-y-3 rounded-xl border p-4">
+        {issue!=='choose'&&<p role="alert" className="rounded-xl bg-amber-50 p-3 text-amber-900">A hivatkozott kezelés vagy időpont nem található a megadott adatokkal.</p>}
+        {episodes.length>0?<label className="block font-medium">Kezelés kiválasztása
+          <select value="" className="mt-2 block min-h-11 w-full rounded-lg border p-2 dark:bg-slate-900" onChange={e=>{
+            const id=e.target.value;
+            const query=new URLSearchParams({episodeId:id});
+            if(workView)query.set('view',workView);
+            setRequestedAppointment(undefined);setStatusAppointmentId(null);setSelectedEpisodeId(id);
+            window.history.replaceState(null,'','/patients/'+patientId+'/stages?'+query+window.location.hash);
+          }}>
+            <option value="" disabled>Válassz kezelést…</option>
+            {episodes.map(ep=><option key={ep.id} value={ep.id}>{ep.caseTitle||ep.chiefComplaint} · {ep.status==='open'?'Aktív':ep.status==='closed'?'Lezárt':'Szünetel'}</option>)}
+          </select>
+        </label>:<Link href={episodeOverviewHref(patientId)} className="inline-block py-3 underline">Kezelések megnyitása</Link>}
+      </section>:<div className="space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-2xl font-semibold">Kezelés, fogpótlások és gondozás</h1><p className="mt-1 text-sm text-slate-500">Közös idővonal az elkészítéstől az átadáson át a kontrollokig.</p></div><FormModeSwitch/></div>
         <section className="rounded-xl border border-gray-200 bg-white px-4 py-3 dark:border-gray-800 dark:bg-gray-900">
           <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 basis-full sm:flex-1">
               {activeEpisode ? <>
-                {selectableEpisodes.length > 1 ? <label className="block text-xs text-gray-500 dark:text-gray-400">Epizód kiválasztása
-                  <select value={activeEpisode.id} onChange={async (e) => { const id = e.target.value;if(!await canLeaveWork())return; setSelectedEpisodeId(id); setWorkView(null); setRequestedAppointment(undefined);setEntryState({dirty:false,saving:false});const query=new URLSearchParams({episodeId:id});window.history.replaceState(null,'',`/patients/${patientId}/stages?${query}`); }} className="mt-1 block w-full rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-sm font-medium text-gray-900 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100">
+                {selectableEpisodes.length > 1 ? <label className="block text-xs text-gray-500 dark:text-gray-400">Kezelés kiválasztása
+                  <select value={activeEpisode.id} onChange={async (e) => { const id = e.target.value;if(!await canLeaveWork())return; setSelectedEpisodeId(id); setWorkView(null); setRequestedAppointment(undefined);setStatusAppointmentId(null);setEntryState({dirty:false,saving:false});const query=new URLSearchParams({episodeId:id});window.history.replaceState(null,'',`/patients/${patientId}/stages?${query}`); }} className="mt-1 block w-full rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-sm font-medium text-gray-900 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100">
                     {selectableEpisodes.map((ep) => <option key={ep.id} value={ep.id}>{ep.caseTitle || ep.chiefComplaint}{ep.status === 'closed' ? ' · Lezárt' : ep.status === 'paused' ? ' · Szünetel' : ''}</option>)}
                   </select>
                 </label> : <>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">{activeEpisode.status === 'open' ? 'Aktív epizód' : 'Korábbi epizód'}</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">{activeEpisode.status === 'open' ? 'Aktív kezelés' : 'Korábbi kezelés'}</p>
                   <h2 className="mt-0.5 font-semibold text-gray-900 dark:text-gray-100">{activeEpisode.caseTitle || activeEpisode.chiefComplaint}</h2>
                 </>}
                 {timelineEpisode?.currentStageCode && <span className={`mt-1 inline-block rounded px-2 py-0.5 text-xs ${currentStageDisplay.badge}`}>{timelineEpisode.currentStageLabel && timelineEpisode.currentStageLabel !== timelineEpisode.currentStageCode ? timelineEpisode.currentStageLabel : currentStageDisplay.label}</span>}
@@ -322,9 +347,9 @@ export default function PatientStagesPage() {
                 {activeEpisode.assignedProviderName && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Felelős orvos: {activeEpisode.assignedProviderName}</p>}
               </> : <p className="text-sm text-gray-500 dark:text-gray-400">{isDeceased ? 'Az ellátás lezárult.' : 'Nincs aktív kezelés.'}</p>}
             </div>
-            <div className="flex items-center gap-4">
-              {activeEpisode&&<Link href={episodeOverviewHref(patientId,activeEpisode.id)} onClick={async e=>{e.preventDefault();if(await canLeaveWork())router.push(episodeOverviewHref(patientId,activeEpisode.id));}} className="text-sm font-medium text-medical-primary underline">Epizód és terv megnyitása</Link>}
-              {!activeEpisode&&!isDeceased&&<Link href={`${episodeOverviewHref(patientId)}?new=1`} className="inline-flex items-center gap-1 text-sm font-medium text-medical-primary"><Plus className="h-4 w-4"/>Új epizód indítása</Link>}
+            <div className="flex flex-wrap items-center gap-4">
+              {activeEpisode&&<Link href={episodeOverviewHref(patientId,activeEpisode.id)} onClick={async e=>{e.preventDefault();if(await canLeaveWork())router.push(episodeOverviewHref(patientId,activeEpisode.id));}} className="text-sm font-medium text-medical-primary underline">Kezelési terv megnyitása</Link>}
+              {!activeEpisode&&!isDeceased&&<Link href={`${episodeOverviewHref(patientId)}?new=1`} className="inline-flex items-center gap-1 text-sm font-medium text-medical-primary"><Plus className="h-4 w-4"/>Új kezelés indítása</Link>}
               {activeEpisode&&<button type="button" onClick={()=>setDetailsOpen(v=>!v)} aria-expanded={detailsOpen} className="inline-flex items-center gap-1 text-sm text-gray-500">Stádium módosítása<ChevronDown className={`h-4 w-4 ${detailsOpen?'rotate-180':''}`}/></button>}
             </div>
           </div>
@@ -359,7 +384,7 @@ export default function PatientStagesPage() {
         {phase==='mixed'&&<p className="text-xs text-amber-700 dark:text-amber-300">Készítés és gondozás párhuzamosan</p>}
         {activeEpisode&&(phase==='assessment'||phase==='planning')&&<Link href={episodeAnamnesisHref(patientId,activeEpisode.id)} className="inline-block text-sm text-medical-primary underline">Anamnézis és vizsgálati adatok</Link>}
         {shownView==='prostheses'?<section id="fogpotlasok" className="scroll-mt-24">
-          <ProsthesisLifecycle key={`devices-${activeEpisode?.id??'all'}-${requestedAppointment??''}`} patientId={patientId} selectedEpisodeId={activeEpisode?.id} initialAppointmentId={requestedAppointment} embedded onStateChange={setEntryState} onOpenLegacyVisit={id=>{void openCareVisit(id);}} onSaved={()=>{setCareRetry(v=>v+1);refreshStagesAndEpisodes();setSettingsVersion(v=>v+1);}}/>
+          <ProsthesisLifecycle key={`devices-${activeEpisode?.id??'all'}-${requestedAppointment??''}`} patientId={patientId} selectedEpisodeId={activeEpisode?.id} initialAppointmentId={requestedAppointment} embedded onStateChange={setEntryState} onOpenRepair={id=>router.push(episodeOverviewHref(patientId,id,'plan'))} onOpenLegacyVisit={id=>{void openCareVisit(id);}} onSaved={()=>{setCareRetry(v=>v+1);refreshStagesAndEpisodes();setSettingsVersion(v=>v+1);}}/>
         </section>:activeEpisode&&<>
           {shownView === 'aftercare' ? <div id="gondozas" className="scroll-mt-24 rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-900">
             <button type="button" onClick={()=>{void chooseWorkView('prostheses');}} className="mb-4 text-sm font-medium text-medical-primary underline">Fogpótlások, javítások és gondozási előzmények</button>
@@ -374,6 +399,7 @@ export default function PatientStagesPage() {
               // (duplikált) kártya-példányokat hagyott a DOM-ban.
               key={`plan-${activeEpisode.id}`}
               presentation="workspace"
+              appointmentId={requestedAppointment}
               onManageAppointments={openAppointments}
               episodeId={activeEpisode.id}
               patientId={patientId}
@@ -417,7 +443,7 @@ export default function PatientStagesPage() {
             <PatientCareTimeline key={refreshKey} patientId={patientId} onRefresh={handleStageChanged} canEditStageStart={userRole === 'admin'} />
           </WorkspaceSection>
         </div>
-      </div>
+      </div>}
     </AppShell>
   );
 }

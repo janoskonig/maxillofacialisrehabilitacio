@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { User, Lock, Eye, EyeOff, UserX } from 'lucide-react';
 import Link from 'next/link';
+import { resumeStaffPage } from '@/lib/staff-return';
 import { Logo } from '@/components/Logo';
 
 export default function Login() {
@@ -53,7 +54,7 @@ export default function Login() {
       }
 
       // Sikeres bejelentkezés
-      router.push('/');
+      router.replace(resumeStaffPage(data.user?.role));
     } catch (err) {
       console.error('Login error:', err);
       setError('Bejelentkezési hiba történt');
@@ -62,12 +63,12 @@ export default function Login() {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex flex-col justify-center py-12 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex flex-col justify-center py-6 px-3 sm:px-6 lg:px-8">
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
         <div className="flex justify-center">
-          <Logo width={100} height={115} />
+          <Logo width={58} height={66} />
         </div>
-        <h2 className="mt-6 text-center text-3xl font-bold text-gray-900 dark:text-gray-100">
+        <h2 className="mt-3 text-center text-2xl font-bold text-gray-900 dark:text-gray-100">
           Maxillofaciális Rehabilitáció
         </h2>
         <p className="mt-2 text-center text-sm text-gray-600 dark:text-gray-400">
@@ -79,11 +80,7 @@ export default function Login() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* Orvosos bejelentkezés - Bal oldal */}
           <div className="card py-8 px-4 sm:px-10 shadow-soft-lg">
-            <div className="bg-medical-primary/10 border border-medical-primary/20 rounded-lg p-4 mb-6">
-              <p className="text-sm text-blue-800 dark:text-blue-200 font-medium mb-2">
-                Ha Ön beküldő orvos, kérem regisztráljon vagy lépjen be.
-              </p>
-            </div>
+            <h2 className="text-xl font-semibold mb-5">Munkatársak és beküldő orvosok</h2>
             <form className="space-y-6" onSubmit={handleSubmit}>
               <div>
                 <label htmlFor="email" className="form-label">
@@ -124,7 +121,7 @@ export default function Login() {
                   <Lock className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 dark:text-gray-500 w-4 h-4" />
                   <button
                     type="button"
-                    className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-300 transition-colors"
+                    className="mobile-touch-target grid place-items-center absolute right-0 top-1/2 transform -translate-y-1/2 text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-300 transition-colors"
                     onClick={() => setShowPassword(!showPassword)}
                     aria-label={showPassword ? 'Jelszó elrejtése' : 'Jelszó megjelenítése'}
                     aria-pressed={showPassword}
@@ -197,17 +194,9 @@ export default function Login() {
 
           {/* Páciens portál - Jobb oldal */}
           <div className="card py-8 px-4 sm:px-10 shadow-soft-lg flex flex-col justify-center">
-            <div className="bg-medical-success/10 border border-medical-success/20 rounded-lg p-4">
-              <p className="text-sm text-green-800 dark:text-green-200 font-medium mb-2">
-                Ha Ön páciens, kérem kattintson az alábbi linkre és kövesse az utasításokat.
-              </p>
-              <Link
-                href="/patient-portal"
-                className="btn-primary w-full mt-3 text-center inline-block"
-              >
-                Páciens portál
-              </Link>
-            </div>
+            <h2 className="text-xl font-semibold">Páciensportál</h2>
+            <p className="my-4 text-slate-600 dark:text-slate-300">Időpontjaim, dokumentumaim és üzeneteim</p>
+            <Link href="/patient-portal" className="btn-secondary text-center">Belépés páciensként</Link>
           </div>
         </div>
       </div>
@@ -216,11 +205,11 @@ export default function Login() {
       <div className="mt-8 text-center space-y-2">
         <div className="flex justify-center gap-4 text-xs">
           <Link href="/privacy" className="text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-300 transition-colors">
-            Privacy Policy
+            Adatvédelem
           </Link>
           <span className="text-gray-300 dark:text-gray-700">|</span>
           <Link href="/terms" className="text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-300 transition-colors">
-            Terms of Service
+            Felhasználási feltételek
           </Link>
         </div>
         <p className="text-xs text-gray-400 dark:text-gray-500">
@@ -230,4 +219,3 @@ export default function Login() {
     </div>
   );
 }
-

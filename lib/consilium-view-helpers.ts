@@ -88,18 +88,20 @@ export function orphanPrepCommentsByKey(
 
 export function consiliumPresentationDiagnosisText(ps: {
   bnoDescription?: string | null;
+  diagnosisDay?: string | null;
   diagnozis?: string | null;
 }): string | null {
   const b = (ps.bnoDescription || '').trim();
   const d = (ps.diagnozis || '').trim();
   if (!b && !d) return null;
-  if (b && d && b === d) return b;
-  if (b && d) return `${b}\n\n${d}`;
-  return b || d;
+  const value = b && d && b !== d ? `${b}\n\n${d}` : b || d;
+  return ps.diagnosisDay ? `${ps.diagnosisDay} · ${value}` : value;
 }
 
 export function consiliumPresentationOncologyRows(ps: {
   primerMutetLeirasa?: string | null;
+  chartReason?: string | null;
+  chartSurgeries?: string | null;
   radioterapia?: boolean | null;
   radioterapiaDozis?: string | null;
   radioterapiaDatumIntervallum?: string | null;
@@ -114,7 +116,8 @@ export function consiliumPresentationOncologyRows(ps: {
   const chemoterapiaLeiras = ps.chemoterapiaLeiras?.trim() || null;
   const chemoterapiaValue = chemoterapiaLeiras ? `${chemoterapiaBase} · ${chemoterapiaLeiras}` : chemoterapiaBase;
   return [
-    { label: 'Primer műtét leírása', value: ps.primerMutetLeirasa?.trim() || null },
+    { label: 'Kezelésre érkezés indoka', value: ps.chartReason || 'Még nincs rögzítve' },
+    { label: 'Műtéti előzmények', value: ps.chartSurgeries || ps.primerMutetLeirasa?.trim() || null },
     { label: 'Sugárkezelés', value: radioterapiaValue },
     { label: 'Kemoterápia', value: chemoterapiaValue },
   ];

@@ -58,7 +58,7 @@ export const clinicalCommandSchema = z.discriminatedUnion('action', [
     clinician: text.max(200), clinicalMinutes: z.number().int().min(1).max(1440).nullable(),
     links: z.array(activity).min(1).max(20) }),
   z.object({ action: z.literal('repair'), ...meta, prosthesisId: uuid, baselineStateId: uuid,
-    reason: text, plan: text, documentIds: z.array(uuid).max(50).default([]), laboratoryTasks: z.array(text.max(1000)).max(50).default([]) }),
+    reason: text, plan: z.string().trim().max(10000).default(''), documentIds: z.array(uuid).max(50).default([]), laboratoryTasks: z.array(text.max(1000)).max(50).default([]) }),
   z.object({ action: z.literal('repair_result'), ...meta, repairCaseId: uuid, result: text,
     outcome: z.enum(['completed','remake']), }),
   z.object({ action: z.literal('remake'), ...meta, prosthesisId: uuid, repairCaseId: uuid.optional(), label: text.max(160), reason: text }),

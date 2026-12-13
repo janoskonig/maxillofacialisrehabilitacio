@@ -19,7 +19,7 @@ vi.mock('@/components/layout/AppShell', () => ({ AppShell: ({ children }: { chil
 vi.mock('@/components/PatientHeaderBar', () => ({ PatientHeaderBar: () => <div>Betegfejléc</div> }));
 vi.mock('@/components/PatientTabsNav', () => ({ PatientTabsNav: () => <nav>Fülek</nav> }));
 vi.mock('@/components/EpisodeTreatmentPlanEditor', () => ({ EpisodeTreatmentPlanEditor: ({ episodeId, onStateChange }: { episodeId: string; onStateChange?: (state: { dirty: boolean; saving: boolean }) => void }) => <div data-testid="clinical-plan">{episodeId}<button onClick={() => onStateChange?.({ dirty: true, saving: false })}>Mark plan unsaved</button></div> }));
-vi.mock('@/components/EpisodeStepsManager', () => ({ EpisodeStepsManager: ({ episodeId, presentation, onManageAppointments }: { episodeId: string; presentation: string; onManageAppointments: () => void }) => <div data-testid="plan">{episodeId}:{presentation}<button onClick={onManageAppointments}>Státusz megnyitása</button></div> }));
+vi.mock('@/components/EpisodeStepsManager', () => ({ EpisodeStepsManager: ({ episodeId, presentation, onManageAppointments }: { episodeId: string; presentation: string; onManageAppointments: () => void }) => <div data-testid="plan">{episodeId}:{presentation}<button onClick={()=>onManageAppointments()}>Státusz megnyitása</button></div> }));
 vi.mock('@/components/AppointmentBookingSection', () => ({ AppointmentBookingSection: ({ episodeId }: { episodeId: string }) => <div data-testid="appointments">{episodeId}</div> }));
 vi.mock('@/components/PatientStageStepper', () => ({ PatientStageStepper: ({ episodeId }: { episodeId: string }) => <div data-testid="stage">{episodeId}</div> }));
 vi.mock('@/components/PatientStageSelector', () => ({ PatientStageSelector: () => <div>Régi stádiumkezelés</div> }));
@@ -36,6 +36,9 @@ async function setup({ deceased = false, stage = 'STAGE_5', prostheses = [], pen
   { id: 'upper', caseTitle: 'Felső fogpótlás', status: 'open' },
   { id: 'lower', caseTitle: 'Alsó fogpótlás', status: 'open' },
 ] }: { deceased?: boolean; stage?: string; prostheses?: Prosthesis[]; pendingWork?: boolean; appointments?: AftercareWorkspace['appointments']; episodes?: Array<{ id: string; caseTitle: string; status: string }> } = {}) {
+  if(window.location.pathname==='/'&&!window.location.search&&episodes.some(e=>e.id==='upper')){
+    window.history.replaceState(null,'','/?episodeId=upper'+window.location.hash);
+  }
   mocks.user.mockResolvedValue({ role: 'admin' });
   mocks.confirm.mockResolvedValue(true);
   mocks.timeline = episodes.map((ep) => timelineEpisode({ episodeId: ep.id, currentStageCode: stage, steps: pendingWork ? [timelineStep({ status: 'planned' })] : [] }));
@@ -60,15 +63,15 @@ describe('Treatment plan and appointments page', () => {
     fireEvent.click(screen.getByRole('button',{name:'Nem mentett fogpótlás'}));mocks.confirm.mockResolvedValue(false);
     await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Kezelési alkalmak'}));});
     expect(screen.getByTestId('prostheses')).toBeInTheDocument();expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
-    await act(async()=>{fireEvent.change(screen.getByLabelText('Epizód kiválasztása'),{target:{value:'lower'}});});
+    await act(async()=>{fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'),{target:{value:'lower'}});});
     expect(screen.getByTestId('prostheses')).toHaveTextContent('upper:');
     mocks.confirm.mockResolvedValue(true);
-    await act(async()=>{fireEvent.change(screen.getByLabelText('Epizód kiválasztása'),{target:{value:'lower'}});});
+    await act(async()=>{fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'),{target:{value:'lower'}});});
     expect(screen.getByTestId('plan')).toHaveTextContent('lower:workspace');
   });
   it('preserves a prosthesis visit link without switching to the legacy care form',async()=>{
     window.history.replaceState(null,'','/?episodeId=lower&view=prostheses&appointmentId=clinical-visit');
-    await setup();expect(screen.getByTestId('prostheses')).toHaveTextContent('lower:clinical-visit');expect(screen.queryByTestId('aftercare')).not.toBeInTheDocument();
+    await setup({appointments:[{id:'clinical-visit',episodeId:'lower',startTime:'2026-10-01T10:00:00Z',occurredOn:'2026-10-01',appointmentStatus:'completed',clinician:'Doctor'}]});expect(screen.getByTestId('prostheses')).toHaveTextContent('lower:clinical-visit');expect(screen.queryByTestId('aftercare')).not.toBeInTheDocument();
   });
   it('opens a legacy visit from appliance history on its own episode within the same page',async()=>{
     window.history.replaceState(null,'','/?episodeId=upper&view=prostheses');
@@ -87,7 +90,7 @@ describe('Treatment plan and appointments page', () => {
   it('keeps plan, booking and follow-up on the selected active episode', async () => {
     await setup();
     await screen.findByTestId('plan');
-    await act(async () => { fireEvent.change(screen.getByLabelText('Epizód kiválasztása'), { target: { value: 'lower' } }); });
+    await act(async () => { fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'), { target: { value: 'lower' } }); });
     expect(screen.getByTestId('plan')).toHaveTextContent('lower:workspace');
     expect(screen.getByTestId('obstacles')).toHaveTextContent('lower');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Státusz megnyitása' })); });
@@ -114,13 +117,13 @@ describe('Treatment plan and appointments page', () => {
     await screen.findByTestId('plan');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stádium módosítása' })); });
     expect(screen.getByTestId('stage')).toHaveTextContent('upper');
-    expect(screen.getByRole('link',{name:'Epizód és terv megnyitása'}).getAttribute('href')).toBe('/patients/patient/episodes?episodeId=upper');
+    expect(screen.getByRole('link',{name:'Kezelési terv megnyitása'}).getAttribute('href')).toBe('/patients/patient/episodes?episodeId=upper');
     expect(screen.queryByTestId('new-episode')).not.toBeInTheDocument();
   });
 
   it('offers a clear start when there is no active treatment', async () => {
     await setup({ episodes: [] });
-    expect((await screen.findByRole('link',{name:'Új epizód indítása'})).getAttribute('href')).toBe('/patients/patient/episodes?new=1');
+    expect((await screen.findByRole('link',{name:'Új kezelés indítása'})).getAttribute('href')).toBe('/patients/patient/episodes?new=1');
     expect(screen.queryByTestId('new-episode')).not.toBeInTheDocument();
     expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
   });
@@ -129,7 +132,7 @@ describe('Treatment plan and appointments page', () => {
     await setup({ deceased: true, episodes: [] });
     await screen.findByText('Az ellátás lezárult.');
     expect(screen.queryByRole('button', { name: 'Új kezelés' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('link',{name:'Új epizód indítása'})).not.toBeInTheDocument();
+    expect(screen.queryByRole('link',{name:'Új kezelés indítása'})).not.toBeInTheDocument();
   });
 });
 
@@ -175,7 +178,7 @@ it('keeps a generic old care link usable when every episode is closed', async ()
   window.history.replaceState(null, '', '/?view=aftercare');
   await setup({ stage: 'STAGE_7', episodes: [{ id: 'closed', caseTitle: 'Korábbi fogpótlás', status: 'closed' }] });
   expect(screen.getByTestId('aftercare')).toHaveTextContent('closed');
-  expect(screen.getByText('Korábbi epizód')).toBeInTheDocument();
+  expect(screen.getByText('Korábbi kezelés')).toBeInTheDocument();
 });
 
 
@@ -184,10 +187,10 @@ it('allows switching between closed episodes for subsequent care', async () => {
     { id: 'recent', caseTitle: 'Újabb fogpótlás', status: 'closed' },
     { id: 'older', caseTitle: 'Korábbi fogpótlás', status: 'closed' },
   ] });
-  await act(async () => { fireEvent.change(screen.getByLabelText('Epizód kiválasztása'), { target: { value: 'older' } }); });
+  await act(async () => { fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'), { target: { value: 'older' } }); });
   expect(screen.getByTestId('aftercare')).toHaveTextContent('older');
   expect(screen.getByTestId('journey')).toHaveTextContent('older');
-  expect(screen.getByRole('link', { name: 'Epizód és terv megnyitása' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Kezelési terv megnyitása' })).toBeInTheDocument();
 });
 
 
@@ -195,7 +198,7 @@ it('keeps the clinical goal editor on the episode page and the work plan on Trea
   await setup({stage:'STAGE_2'});
   expect(screen.queryByTestId('clinical-plan')).not.toBeInTheDocument();
   expect(screen.getByTestId('plan')).toHaveTextContent('upper:workspace');
-  expect(screen.getByRole('link',{name:'Epizód és terv megnyitása'}).getAttribute('href')).toBe('/patients/patient/episodes?episodeId=upper');
+  expect(screen.getByRole('link',{name:'Kezelési terv megnyitása'}).getAttribute('href')).toBe('/patients/patient/episodes?episodeId=upper');
 });
 
 it('redirects an old clinical plan link with its exact episode and financing section',async()=>{
@@ -203,4 +206,17 @@ it('redirects an old clinical plan link with its exact episode and financing sec
   await setup();
   expect(mocks.router.replace).toHaveBeenCalledWith('/patients/patient/episodes?episodeId=lower#finanszirozas');
   expect(screen.queryByTestId('clinical-plan')).not.toBeInTheDocument();
+});
+
+it('requires a choice for multiple open treatments and refuses invalid direct links',async()=>{
+  window.history.replaceState(null,'','/?view=plan');
+  await setup();
+  expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
+  await act(async()=>fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'),{target:{value:'lower'}}));
+  expect(screen.getByTestId('plan')).toHaveTextContent('lower:workspace');
+  cleanup();
+  window.history.replaceState(null,'','/?episodeId=missing');
+  await setup();
+  expect(screen.getByRole('alert')).toHaveTextContent('nem található');
+  expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
 });

@@ -5,7 +5,7 @@ import { Patient, patientStageOptions, PatientStageEntry } from '@/lib/types';
 import type { WorklistItemBackend } from '@/lib/worklist-types';
 import { selectPatientNextStep, patientNextStepLabel } from '@/lib/patient-next-step';
 import { requiresGuardian } from '@/lib/legal/legal-capacity';
-import { Phone, CalendarPlus, ArrowRight, ChevronDown } from 'lucide-react';
+import { Phone, ClipboardList, UserRound, ChevronDown } from 'lucide-react';
 import Link from 'next/link';
 import { completenessEditHref } from '@/lib/completeness-deeplinks';
 import { KezeloorvosDelegationWidget } from '@/components/KezeloorvosDelegationWidget';
@@ -21,6 +21,10 @@ interface MissingItemLite {
 
 interface PatientHeaderBarProps {
   patient: Patient;
+  episodeId?: string | null;
+  onImpersonate?: () => void;
+  onEditDetails?: () => void;
+  onOpenPlan?: () => void;
   currentStage: PatientStageEntry | null;
   /** Időpont CTA / „következő lépés” kattintás → ugrás a „Kezelési terv & időpont” fülre. */
   onGoToScheduling?: () => void;
@@ -61,6 +65,10 @@ function getInitials(name?: string | null): string {
  */
 export function PatientHeaderBar({
   patient,
+  episodeId,
+  onImpersonate,
+  onEditDetails,
+  onOpenPlan,
   currentStage,
   onGoToScheduling,
   canSeeNextStep = true,
@@ -107,7 +115,7 @@ export function PatientHeaderBar({
     return () => {
       cancelled = true;
     };
-  }, [patient.id]);
+  }, [patient.id, patient.updatedAt]);
 
   useEffect(() => {
     setNextStepLabel(null);
@@ -122,8 +130,12 @@ export function PatientHeaderBar({
         if (!res.ok) return;
         const data = await res.json();
         const items: WorklistItemBackend[] = data.items ?? [];
-        const first = selectPatientNextStep(items, patient.id!);
-        if (!cancelled) setNextStepLabel(first ? patientNextStepLabel(first) : null);
+        const scoped = items.filter(item => !episodeId || item.episodeId === episodeId);
+        const multiple = new Set(scoped.map(item => item.episodeId)).size > 1;
+        const first = multiple ? null : selectPatientNextStep(scoped, patient.id!);
+        const date = first?.bookedAppointmentStartTime;
+        const time = date ? new Date(date).toLocaleString('hu-HU', { timeZone:'Europe/Budapest', dateStyle:'short', timeStyle:'short' }) : '';
+        if (!cancelled) setNextStepLabel(first ? [time, patientNextStepLabel(first)].filter(Boolean).join(' · ') : null);
       } catch {
         /* non-critical */
       }
@@ -131,7 +143,7 @@ export function PatientHeaderBar({
     return () => {
       cancelled = true;
     };
-  }, [patient.id, canSeeNextStep]);
+  }, [patient.id, canSeeNextStep, episodeId]);
 
   const stageLabel = currentStage
     ? patientStageOptions.find((opt) => opt.value === currentStage.stage)?.label || currentStage.stage
@@ -142,189 +154,53 @@ export function PatientHeaderBar({
   const isMinor = requiresGuardian(patient.szuletesiDatum);
   const guardianName = patient.torvenyesKepviseloNev?.trim() || '';
 
-  const completenessDot =
-    completeness == null
-      ? ''
-      : completeness.score >= 90
-      ? 'bg-green-500'
-      : completeness.score >= 70
-      ? 'bg-amber-500'
-      : 'bg-red-500';
-  const totalMissing = completeness
-    ? completeness.clinicalMissing + completeness.researchMissing + completeness.recommendedMissing
-    : 0;
-  const completenessTitle =
-    completeness == null
-      ? ''
-      : totalMissing === 0
-      ? 'Adatteljesség: minden értelmezhető adat megvan'
-      : `Adatteljesség — ${completeness.clinicalMissing} klinikai · ${completeness.researchMissing} kutatási hiányzó adat${
-          completeness.recommendedMissing > 0
-            ? ` · ${completeness.recommendedMissing} ajánlott (nem kötelező)`
-            : ''
-        }`;
-
+  const missing = completeness ? completeness.clinicalMissing + completeness.researchMissing + completeness.recommendedMissing : 0;
+  const groups = completeness ? [
+    { title: 'Kötelező', items: completeness.clinicalMissingItems.filter(m => m.severity !== 'warning') },
+    { title: 'Ajánlott', items: completeness.clinicalMissingItems.filter(m => m.severity === 'warning') },
+    { title: 'Kutatási', items: completeness.researchMissingItems },
+  ] : [];
   return (
-    <div className="bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-800 px-3 sm:px-4 py-3 mb-4 sm:mb-6">
-      <div className="flex items-center gap-3">
-        {/* Avatar / monogram */}
-        <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 flex items-center justify-center font-medium text-sm shrink-0">
-          {getInitials(patient.nev)}
-        </div>
-
-        {/* Név + meta */}
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-base font-medium text-gray-900 dark:text-gray-100 truncate">
-              {patient.nev || 'Névtelen beteg'}
-            </span>
-            {stageLabel && (
-              <span
-                className={`px-2 py-0.5 rounded-full text-xs font-medium ${getStageBadgeColor(currentStage!.stage)}`}
-                title={currentStage?.notes || stageLabel}
-              >
-                {stageLabel}
-              </span>
-            )}
-            {isMinor &&
-              (guardianName ? (
-                <span
-                  className="px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300"
-                  title={`Kiskorú páciens — a nyilatkozatokat a törvényes képviselő teszi meg: ${guardianName}`}
-                >
-                  Kiskorú · képviselő: {guardianName}
-                </span>
-              ) : (
-                <Link
-                  href={`/patients/${patient.id}/view?tab=torzsadatok#section-szemelyes`}
-                  className="px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-300 hover:bg-red-200 dark:hover:bg-red-950/70"
-                  title="Kiskorú páciens — a nyilatkozatokhoz törvényes képviselő szükséges. Kattintson a pótláshoz."
-                >
-                  Kiskorú · törvényes képviselő hiányzik
-                </Link>
-              ))}
+    <>
+      <div className="sticky top-0 z-20 flex flex-wrap items-center gap-x-4 gap-y-1 py-2 bg-[#f3f6f8] dark:bg-gray-950 [overflow-wrap:anywhere]">
+        <span aria-hidden className="hidden sm:grid place-items-center w-14 h-14 rounded-full bg-[#ddf3ee] text-medical-primary dark:bg-teal-950 text-lg font-bold">{getInitials(patient.nev)}</span>
+        <div className="min-w-0 flex-1 basis-44">
+          <h2 className="font-bold text-lg sm:text-2xl">{patient.nev || 'Névtelen beteg'}</h2>
+          <div className="text-sm text-slate-600 dark:text-slate-300 flex flex-wrap gap-x-3">
+            <PatientDemographics patient={patient} className="flex gap-x-3 flex-wrap" />
+            {patient.taj && <span>TAJ ••• ••• {patient.taj.slice(-3)}</span>}
           </div>
-          <PatientDemographics
-            patient={patient}
-            className="text-xs sm:text-[13px] text-gray-500 dark:text-gray-400 mt-0.5"
-          />
-          <div className="text-xs sm:text-[13px] text-gray-500 dark:text-gray-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
-            {patient.taj && <span>TAJ {patient.taj}</span>}
-            {patient.telefonszam && (
-              <a
-                href={`tel:${patient.telefonszam.replace(/\s/g, '')}`}
-                className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300"
-              >
-                <Phone className="w-3 h-3" />
-                {patient.telefonszam}
-              </a>
-            )}
-            <span className="text-gray-300 dark:text-gray-600">·</span>
-            <KezeloorvosDelegationWidget patientId={patient.id!} canAssign={canAssignDoctor} />
-            {completeness && (
-              totalMissing > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setChecklistOpen((v) => !v)}
-                  className="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400 hover:text-medical-primary"
-                  title={completenessTitle}
-                  aria-expanded={checklistOpen}
-                >
-                  <span className={`w-1.5 h-1.5 rounded-full ${completenessDot}`} />
-                  Adatteljesség {completeness.score}%
-                  <ChevronDown
-                    className={`w-3 h-3 transition-transform ${checklistOpen ? 'rotate-180' : ''}`}
-                  />
-                </button>
-              ) : (
-                <span
-                  className="inline-flex items-center gap-1 text-gray-400 dark:text-gray-500"
-                  title={completenessTitle}
-                >
-                  <span className={`w-1.5 h-1.5 rounded-full ${completenessDot}`} />
-                  Adatteljesség {completeness.score}%
-                </span>
-              )
-            )}
-          </div>
-          {canSeeRegistration && (
-            <div className="mt-2">
-              <PatientRegistrationDetails patient={patient} />
-            </div>
-          )}
-
-          {/* Kattintható hiány-checklist: deep-link a betegűrlap megfelelő füléhez */}
-          {completeness && checklistOpen && totalMissing > 0 && (
-            <div className="mt-2 rounded-md border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/50 p-2">
-              <div className="text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1">
-                Hiányzó adatok – kattintson a pótláshoz
-              </div>
-              <ul className="flex flex-wrap gap-1.5">
-                {[
-                  ...completeness.clinicalMissingItems.map((m) => ({ ...m, group: 'clinical' as const })),
-                  ...completeness.researchMissingItems.map((m) => ({ ...m, group: 'research' as const })),
-                ].map((m) => {
-                  // Ajánlott (nem kötelező) klinikai tétel — pl. email: nem piros hiány, csak jelzés.
-                  const isRecommended = m.group === 'clinical' && m.severity === 'warning';
-                  return (
-                    <li key={`${m.group}:${m.key}`}>
-                      <Link
-                        href={completenessEditHref(patient.id!, m.key)}
-                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors ${
-                          m.group === 'clinical' && !isRecommended
-                            ? 'border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950/60'
-                            : 'border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/60'
-                        }`}
-                        title={isRecommended ? 'Ajánlott, nem kötelező adat' : undefined}
-                      >
-                        {m.label}
-                        {isRecommended && <span className="ml-1 font-normal opacity-80">(ajánlott)</span>}
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          )}
         </div>
-
-        {/* Következő lépés + CTA — foglalási jog nélkül csak információs címke */}
-        <div className="text-right shrink-0 hidden sm:block">
-          {canSeeNextStep && nextStepLabel && (
-            onGoToScheduling ? (
-              <button
-                type="button"
-                onClick={onGoToScheduling}
-                className="block w-full text-right group"
-                title="Ugrás a Kezelési terv & időpont fülre"
-              >
-                <span className="block text-[11px] text-gray-400 dark:text-gray-500 leading-none">Következő lépés</span>
-                <span className="text-[13px] font-medium text-gray-900 dark:text-gray-100 group-hover:text-medical-primary inline-flex items-center gap-1">
-                  {nextStepLabel}
-                  <ArrowRight className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity" />
-                </span>
-              </button>
-            ) : (
-              <div className="text-right">
-                <span className="block text-[11px] text-gray-400 dark:text-gray-500 leading-none">Következő lépés</span>
-                <span className="text-[13px] font-medium text-gray-900 dark:text-gray-100">{nextStepLabel}</span>
-              </div>
-            )
-          )}
-        </div>
-
-        {onGoToScheduling && (
-          <button
-            type="button"
-            onClick={onGoToScheduling}
-            className="btn-secondary flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-sm shrink-0"
-            title="Időpontfoglalás"
-          >
-            <CalendarPlus className="w-4 h-4" />
-            <span className="hidden sm:inline">Időpont</span>
-          </button>
-        )}
+        {onOpenPlan && <button className="btn-primary flex items-center gap-2 px-3" type="button" onClick={onOpenPlan}><ClipboardList size={17} />Kezelési terv</button>}
       </div>
-    </div>
+      <div className="flex items-center flex-wrap gap-x-4 text-sm">
+        {onEditDetails && <button className="inline-flex items-center gap-2 min-h-11 font-medium text-medical-primary" onClick={onEditDetails}><UserRound size={16}/>Törzsadatok</button>}
+        <details className="group min-w-0">
+          <summary className="cursor-pointer min-h-11 flex items-center gap-1">Részletek <ChevronDown size={16} className="group-open:rotate-180"/></summary>
+          <div className="py-2 space-y-2 [overflow-wrap:anywhere]">
+            {patient.telefonszam && <a className="inline-flex min-h-11 items-center gap-2 text-medical-primary" href={`tel:${patient.telefonszam.replace(/\s/g, '')}`}><Phone size={16} />{patient.telefonszam}</a>}
+            <KezeloorvosDelegationWidget patientId={patient.id!} canAssign={canAssignDoctor} />
+            {canSeeRegistration && <PatientRegistrationDetails patient={patient} />}
+            {onImpersonate && <button className="btn-secondary block" onClick={onImpersonate}>Belépés betegként</button>}
+            {stageLabel && <span className={`block px-2 py-1 rounded text-sm ${getStageBadgeColor(currentStage!.stage)}`} title={currentStage?.notes || stageLabel}>{stageLabel}</span>}
+          </div>
+        </details>
+        {isMinor && (guardianName ? <span>Kiskorú · képviselő {guardianName}</span> :
+          <Link className="text-red-700 dark:text-red-300 underline" href={`/patients/${patient.id}/view?tab=torzsadatok#section-szemelyes`}>Kiskorú · törvényes képviselő hiányzik</Link>)}
+        {completeness && <button type="button" disabled={!missing} aria-expanded={checklistOpen} onClick={() => setChecklistOpen(v => !v)}
+          className={`inline-flex items-center gap-1 min-h-11 text-left ${completeness.clinicalMissing ? 'text-amber-900 dark:text-amber-200 font-semibold' : 'text-slate-600 dark:text-slate-300'}`}>
+          {completeness.clinicalMissing ? `${completeness.clinicalMissing} kötelező adat hiányzik` : 'Minden kötelező adat megvan'}
+          {missing > 0 && <ChevronDown size={16} />}
+        </button>}
+        {canSeeNextStep && nextStepLabel && <button className="text-left min-h-11 font-medium text-medical-primary" disabled={!onGoToScheduling} onClick={onGoToScheduling}>Következő lépés · {nextStepLabel}</button>}
+      </div>
+      {checklistOpen && missing > 0 && <div className="card !p-3 text-sm space-y-3">
+        {groups.filter(group => group.items.length).map(group => <section key={group.title}>
+          <h3 className="font-semibold">{group.title} adatok</h3>
+          <div className="flex flex-wrap gap-x-4">{group.items.map(item => <Link className="inline-flex items-center min-h-11 text-medical-primary underline" key={item.key}
+            href={completenessEditHref(patient.id!, item.key)}>{item.label}</Link>)}</div>
+        </section>)}
+      </div>}
+    </>
   );
 }

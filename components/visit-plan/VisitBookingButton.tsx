@@ -29,32 +29,32 @@ export function VisitBookingButton({
 }: VisitBookingButtonProps) {
   if (state === 'BOOKING_IN_PROGRESS' || busy) {
     return (
-      <span className="inline-flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 px-1">
+      <span className="inline-flex items-center gap-1 text-sm text-gray-500 dark:text-gray-400 px-1">
         <Loader2 className="w-3 h-3 animate-spin" /> Foglalás…
       </span>
     );
   }
   if (state === 'OVERRIDE_REQUIRED') {
     return (
-      <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-orange-100 dark:bg-orange-950/50 text-orange-800 dark:text-orange-300" title="A foglaláshoz felülírási megerősítés szükséges">
+      <span className="text-sm font-medium px-2 py-0.5 rounded bg-orange-100 dark:bg-orange-950/50 text-orange-800 dark:text-orange-300" title="A foglaláshoz felülírási megerősítés szükséges">
         Felülírás szükséges
       </span>
     );
   }
   if (state === 'NEEDS_REVIEW') {
     return (
-      <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300" title="Hiányzó foglalási adat (időtartam, időablak vagy pool)">
+      <span className="text-sm font-medium px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300" title="Hiányzó foglalási adat (időtartam, időablak vagy pool)">
         Ellenőrizendő
       </span>
     );
   }
   if (state === 'READY') {
     return (
-      <div className="inline-flex items-stretch rounded overflow-hidden">
+      <div className="inline-flex items-stretch rounded">
         <button
           type="button"
           onClick={onBook}
-          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-white bg-medical-primary hover:bg-medical-primary-dark transition-colors"
+          className="inline-flex min-h-11 items-center gap-1 rounded-l-lg px-2 py-1 text-sm font-semibold text-white bg-medical-primary hover:bg-medical-primary-dark transition-colors"
           title={needsMerge ? 'Az alkalom fázisai egy időpontra kerülnek, majd időpont választása' : 'Időpont foglalása erre az alkalomra'}
         >
           <CalendarPlus className="w-3 h-3" />
@@ -64,7 +64,7 @@ export function VisitBookingButton({
           align="right"
           widthClass="w-60"
           triggerAriaLabel="További foglalási lehetőségek"
-          triggerClassName="px-1 text-white bg-medical-primary hover:bg-medical-primary-dark border-l border-white/20"
+          triggerClassName="min-h-11 min-w-11 rounded-r-lg flex items-center justify-center px-1 text-white bg-medical-primary hover:bg-medical-primary-dark border-l border-white/20"
           trigger={<ChevronDown className="w-3 h-3" />}
         >
           {(close) => (
@@ -87,7 +87,7 @@ export function VisitBookingButton({
         align="right"
         widthClass="w-60"
         triggerAriaLabel="Foglalt alkalom műveletei"
-        triggerClassName="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 rounded hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors"
+        triggerClassName="min-h-11 inline-flex items-center gap-1 px-2 py-1 text-sm font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 rounded hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors"
         trigger={
           <>
             <CalendarClock className="w-3 h-3" />

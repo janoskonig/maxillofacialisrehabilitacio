@@ -2,6 +2,7 @@
 
 import { startOfWeek, endOfWeek, eachDayOfInterval, format, isToday } from 'date-fns';
 import { hu } from 'date-fns/locale';
+import { budapestHour } from '@/lib/datetime';
 import { CalendarEvent } from './CalendarEvent';
 import { VirtualLane } from './VirtualLane';
 
@@ -55,8 +56,9 @@ export function WeekView({
     });
   }
 
-  // Show hours 07:00-17:00 (08:00-16:00 with buffer)
-  const hours = Array.from({ length: 11 }, (_, i) => i + 7); // 7, 8, 9, ..., 17
+  const bookedHours = appointments.filter(a => a.timePrecision !== 'day').map(a => budapestHour(new Date(a.startTime)));
+  const startHour = Math.min(7, ...bookedHours);
+  const hours = Array.from({ length: Math.max(17, ...bookedHours) - startHour + 1 }, (_, i) => i + startHour);
 
   const getAppointmentsForDate = (date: Date): Appointment[] => {
     const dateKey = format(date, 'yyyy-MM-dd');
@@ -68,7 +70,7 @@ export function WeekView({
     return dayAppointments.filter((apt) => {
       if(apt.timePrecision==='day')return false;
       const aptDate = new Date(apt.startTime);
-      return aptDate.getHours() === hour;
+      return budapestHour(aptDate) === hour;
     });
   };
 
@@ -163,4 +165,3 @@ export function WeekView({
     </div>
   );
 }
-

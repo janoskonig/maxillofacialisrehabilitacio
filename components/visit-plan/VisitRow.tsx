@@ -60,12 +60,13 @@ export function VisitRow({
 }: VisitRowProps) {
   const bookedOpen = visitHasOpenAppointment(visit);
   const emptyBooked = bookedOpen && phaseCount === 0;
+  const historical = !!visit.appointmentStatus || statusSummary.key==='teljesult';
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
-    useSortable({ id: `visit:${visit.id}`, data: { type: 'visit', visitId: visit.id }, disabled: pending });
+    useSortable({ id: `visit:${visit.id}`, data: { type: 'visit', visitId: visit.id }, disabled: pending || historical });
   const { setNodeRef: setDropRef, isOver } = useDroppable({
     id: `visitdrop:${visit.id}`,
     data: { type: 'visit-drop', visitId: visit.id },
-    disabled: pending,
+    disabled: pending || historical,
   });
   const style: React.CSSProperties = {
     transform: CSS.Transform.toString(transform),
@@ -101,14 +102,14 @@ export function VisitRow({
       >
         {/* ─── Fejléc ─────────────────────────────────────────────────── */}
         <div
-          className="flex items-center gap-2 px-2 py-1.5 cursor-pointer"
+          className="flex flex-wrap items-center gap-2 px-2 py-2 cursor-pointer"
           onClick={onActivate}
           role="button"
           tabIndex={0}
           aria-pressed={isActive}
           aria-label={`${index + 1}. alkalom kiválasztása`}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
+            if (e.currentTarget === e.target && (e.key === 'Enter' || e.key === ' ')) {
               e.preventDefault();
               onActivate();
             }
@@ -117,7 +118,7 @@ export function VisitRow({
           <button
             ref={setActivatorNodeRef}
             type="button"
-            className="touch-none p-1 rounded hover:bg-gray-200 dark:hover:bg-gray-700 cursor-grab active:cursor-grabbing shrink-0 text-gray-400 dark:text-gray-500"
+            className="touch-none min-w-11 justify-items-center p-1 rounded hover:bg-gray-200 dark:hover:bg-gray-700 cursor-grab active:cursor-grabbing shrink-0 text-gray-400 dark:text-gray-500"
             {...attributes}
             {...listeners}
             tabIndex={-1}
@@ -149,17 +150,17 @@ export function VisitRow({
               className="flex-1 min-w-0 text-sm border border-gray-300 dark:border-gray-700 rounded px-2 py-0.5 bg-white dark:bg-gray-900"
             />
           ) : (
-            <span className="text-sm text-gray-700 dark:text-gray-300 truncate min-w-0" title={title}>
+            <span className="flex-1 min-w-28 break-words text-sm font-medium text-gray-700 dark:text-gray-300" title={title}>
               {title}
             </span>
           )}
           {pending && <Loader2 className="w-3.5 h-3.5 animate-spin text-gray-400 shrink-0" aria-label="Mentés…" />}
-          <span className={`text-[11px] font-medium px-1.5 py-0.5 rounded shrink-0 ${statusSummary.chipClass}`}>
+          <span className={`text-sm font-medium px-1.5 py-0.5 rounded shrink-0 ${statusSummary.chipClass}`}>
             {statusSummary.label}
           </span>
           {dateInfo && (
             <span
-              className={`hidden sm:inline-flex items-center gap-1 text-xs shrink-0 ${
+              className={`inline-flex items-center gap-1 text-xs shrink-0 ${
                 dateInfo.kind === 'booked'
                   ? 'text-blue-600 dark:text-blue-300'
                   : dateInfo.kind === 'done'
@@ -174,7 +175,7 @@ export function VisitRow({
           )}
           {totalMinutes != null && (
             <span
-              className="hidden sm:inline-flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 shrink-0 tabular-nums"
+              className="inline-flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 shrink-0 tabular-nums"
               data-testid="visit-total-minutes"
               title="Az alkalom összideje"
             >
@@ -182,7 +183,7 @@ export function VisitRow({
               {totalMinutes}′
             </span>
           )}
-          <div className="ml-auto flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()} role="presentation">
+          <div className="ml-auto flex max-w-full flex-wrap items-center gap-1" onClick={(e) => e.stopPropagation()} role="presentation">
             {bookingSlot ??
               (bookedOpen && visit.appointmentStart ? (
                 <span
@@ -200,7 +201,7 @@ export function VisitRow({
               disabled={pending}
               triggerAriaLabel="Alkalom műveletei"
               triggerTitle="Alkalom műveletei"
-              triggerClassName="p-1 rounded text-gray-400 dark:text-gray-500 hover:text-medical-primary hover:bg-medical-primary/10 transition-colors disabled:opacity-50"
+              triggerClassName="min-w-11 justify-items-center p-1 rounded text-gray-400 dark:text-gray-500 hover:text-medical-primary hover:bg-medical-primary/10 transition-colors disabled:opacity-50"
               trigger={<MoreHorizontal className="w-4 h-4" />}
             >
               {(close) => (
@@ -214,7 +215,7 @@ export function VisitRow({
                   <MenuItem disabled={index >= visitCount - 1} onClick={() => { onMoveDown(); close(); }}>
                     <ChevronDown className="w-3.5 h-3.5" /> Hátrébb
                   </MenuItem>
-                  {!bookedOpen && onAttachAppointment && (
+                  {!historical&&!bookedOpen && onAttachAppointment && (
                     <MenuItem
                       disabled={unattachedCount === 0}
                       onClick={() => { onAttachAppointment(); close(); }}
@@ -232,7 +233,7 @@ export function VisitRow({
                   )}
                   <MenuItem
                     tone="danger"
-                    disabled={phaseCount > 0}
+                    disabled={historical||phaseCount > 0}
                     onClick={() => { onDeleteEmpty(); close(); }}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -254,19 +255,19 @@ export function VisitRow({
           {phaseCount === 0 && (
             <span className={`text-xs px-1 ${emptyBooked ? 'text-blue-700 dark:text-blue-300' : 'text-gray-400 dark:text-gray-500'}`}>
               {emptyBooked
-                ? 'Foglalt időpont tartalom nélkül — válasszon a palettáról, vagy húzzon ide kezelést.'
-                : 'Üres alkalom — válasszon a bal oldali palettáról, vagy húzzon ide kezelést.'}
+                ? 'Foglalt időpont. Adj hozzá munkafázist.'
+                : 'Új alkalom. Adj hozzá munkafázist.'}
             </span>
           )}
-          {!isActive && phaseCount > 0 && (
+          {!historical && (
             <button
               type="button"
               onClick={onActivate}
-              className="inline-flex items-center justify-center w-6 h-6 rounded-full text-gray-400 dark:text-gray-500 hover:text-medical-primary hover:bg-medical-primary/10 transition-colors"
-              title="Ide pakolok (a paletta erre az alkalomra tesz)"
+              className="inline-flex items-center justify-center min-w-11 min-h-11 rounded-lg border px-2 text-sm text-medical-primary dark:text-gray-500 hover:text-medical-primary hover:bg-medical-primary/10 transition-colors"
+              title="Munkafázisok hozzáadása ehhez az alkalomhoz"
               aria-label={`${index + 1}. alkalom kiválasztása célként`}
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-3.5 h-3.5" />Munkafázis
             </button>
           )}
         </div>

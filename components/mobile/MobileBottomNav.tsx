@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { MoreHorizontal, MessageCircle, LogOut } from 'lucide-react';
+import { canNavigateAway } from '@/hooks/useUnsavedNavigation';
 import { useRouter, usePathname } from 'next/navigation';
 import { getCurrentUser, logout, type AuthUser } from '@/lib/auth';
 import { useFeedback } from '@/components/FeedbackContext';
@@ -56,7 +57,7 @@ export function MobileBottomNav({ user: userProp, taskSummary: taskProp, inboxSu
         aria-busy="true"
       >
         <div className="flex items-center justify-around h-14">
-          {[0, 1, 2, 3].map((i) => (
+          {[0, 1, 2, 3, 4].map((i) => (
             <div key={i} className="w-10 h-8 rounded-md bg-gray-100 dark:bg-gray-800 animate-pulse" />
           ))}
         </div>
@@ -67,7 +68,7 @@ export function MobileBottomNav({ user: userProp, taskSummary: taskProp, inboxSu
   const role = user.role as Role;
   const primaryTabs = mobileTabs(role);
   // Az „Egyéb" lap a desktop oldalsávval azonos csoportokba tagolva — az
-  // elsődleges fülek (Főoldal/Naptár/Üzenetek) kihagyva.
+  // elsődleges fülek (Mai nap/Betegek/Naptár/Üzenetek) kihagyva.
   const primaryIds = new Set(primaryTabs.map((t) => t.id));
   const sheetGroups = visibleGroups(role)
     .map((g) => ({ id: g.id, label: g.label, items: g.items.filter((item) => !primaryIds.has(item.id)) }))
@@ -96,15 +97,16 @@ export function MobileBottomNav({ user: userProp, taskSummary: taskProp, inboxSu
     );
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     setMoreOpen(false);
-    logout();
+    if (!await canNavigateAway()) return;
+    await logout();
     router.push('/login');
   };
 
-  const handleNavigate = (path: string) => {
+  const handleNavigate = async (path: string) => {
     setMoreOpen(false);
-    router.push(path);
+    if (await canNavigateAway()) router.push(path);
   };
 
   return (
@@ -119,10 +121,11 @@ export function MobileBottomNav({ user: userProp, taskSummary: taskProp, inboxSu
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => router.push(tab.path)}
+                aria-current={isActive ? 'page' : undefined}
+                onClick={() => handleNavigate(tab.path)}
                 aria-label={isMessages ? uzenetekAriaLabel(patientUnread, doctorUnread) : undefined}
                 className={`flex flex-col items-center justify-center flex-1 h-full gap-0.5 transition-colors relative ${
-                  isActive ? 'text-medical-primary dark:text-medical-primary-lighter' : 'text-gray-500 active:text-gray-700 dark:text-gray-400 dark:active:text-gray-200'
+                  isActive ? 'bg-teal-50 dark:bg-teal-950 font-semibold text-medical-primary dark:text-medical-primary-lighter' : 'text-gray-500 active:text-gray-700 dark:text-gray-400 dark:active:text-gray-200'
                 } ${isMessages && patientUnread > 0 ? 'ring-2 ring-inset ring-red-400/40 rounded-lg' : ''} ${
                   isMessages && patientUnread === 0 && doctorUnread > 0 ? 'ring-2 ring-inset ring-amber-400/40 rounded-lg' : ''
                 }`}
@@ -133,18 +136,20 @@ export function MobileBottomNav({ user: userProp, taskSummary: taskProp, inboxSu
                     <UzenetekIndicators patientUnread={patientUnread} doctorUnread={doctorUnread} />
                   )}
                 </span>
-                <span className="text-[10px] font-medium leading-tight">{tab.label}</span>
+                <span className="text-[11px] xs:text-xs font-medium leading-tight">{tab.label}</span>
               </button>
             );
           })}
 
           <button
             type="button"
+            aria-expanded={moreOpen}
+            aria-label={taskUnviewed > 0 ? `Egyéb, ${taskUnviewed} új feladat` : 'Egyéb'}
             onClick={() => setMoreOpen(true)}
             className="flex flex-col items-center justify-center flex-1 h-full gap-0.5 transition-colors text-gray-500 active:text-gray-700 dark:text-gray-400 dark:active:text-gray-200"
           >
             <MoreHorizontal className="w-5 h-5" />
-            <span className="text-[10px] font-medium leading-tight">Egyéb</span>
+            <span className="text-[11px] xs:text-xs font-medium leading-tight">Egyéb{taskUnviewed > 0 && <span className="text-red-600 dark:text-red-300"> •</span>}</span>
           </button>
         </div>
       </nav>

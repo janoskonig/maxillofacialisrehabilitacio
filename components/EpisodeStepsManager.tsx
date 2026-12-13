@@ -17,6 +17,7 @@
  * (useWorkPhaseBooking) modáljai nyílnak.
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useToast } from '@/contexts/ToastContext';
 import {
   Loader2, ChevronDown, ChevronUp, ChevronRight, Plus, AlertTriangle, CalendarDays, Layers, CalendarCheck2, Link2,
@@ -29,6 +30,7 @@ import {
 import { SortableContext, verticalListSortingStrategy, sortableKeyboardCoordinates, arrayMove } from '@dnd-kit/sortable';
 import type { WorklistItemBackend } from '@/lib/worklist-types';
 import { useWorkPhaseBooking } from '@/hooks/useWorkPhaseBooking';
+import { PLAN_TREATMENT_LABELS } from '@/lib/episode-treatment-plan';
 import { PlanValidationPanel } from './PlanValidationPanel';
 import { WorkPhaseBookingModals } from './WorkPhaseBookingModals';
 import { PlanStartDateControl } from './PlanStartDateControl';
@@ -47,6 +49,7 @@ import {
   visitGapDays,
   visitHasOpenAppointment,
   visitTotalMinutes,
+  visitTimeConflict,
   type EpisodeStep,
   type EpisodeVisit,
   type VisitGroup,
@@ -114,6 +117,8 @@ export interface EpisodeStepsManagerProps {
   /** Külső frissítő kulcs (pl. beállítás-mentés után) — változásra teljes újratöltés. */
   refreshTrigger?: number;
   /** Everyday overview, with the detailed plan board available on demand. */
+  appointmentId?: string;
+  clinicalTreatments?: Array<{toothNumber:number;treatmentCode:string}>;
   presentation?: 'editor' | 'workspace';
   onManageAppointments?: (appointmentId?: string) => void;
 }
@@ -164,6 +169,7 @@ export function EpisodeStepsManager({
   settingsPanel,
   refreshTrigger,
   presentation = 'editor',
+  appointmentId, clinicalTreatments = [],
   onManageAppointments,
 }: EpisodeStepsManagerProps) {
   const { showToast, confirm } = useToast();
@@ -191,6 +197,37 @@ export function EpisodeStepsManager({
     onPlanChanged,
     refreshTrigger,
   });
+
+  const query = useSearchParams();
+  const rebooking = !appointmentId && query?.get('episodeId') === episodeId;
+  const phaseId = rebooking && query?.get('rebookPhase');
+  const stepCode = rebooking && query?.get('rebookStep');
+  // A legacy code can occur several times. Never guess which phase to book,
+  // and never fall back to another phase when an explicit ID is stale.
+  let rebookVisitId: string | null | undefined;
+  if (phaseId || stepCode) {
+    const matches = board.steps.filter(s => s.episodeId === episodeId &&
+      (phaseId ? s.id === phaseId : s.stepCode === stepCode));
+    const match = matches.length === 1 ? matches[0] : null;
+    rebookVisitId = match?.status === 'pending' && !match.appointmentId
+      ? board.groups.find(g => g.primaries.some(p => p.id === match.id))?.visit.id ?? null
+      : null;
+  }
+
+  const focusedAppointment = useRef<string>();
+  const {loading: visitsLoading, groups: visitGroups, setActiveVisitId: selectVisit} = board;
+  useEffect(()=>{
+    if(!appointmentId || focusedAppointment.current===appointmentId || visitsLoading)return;
+    const target=visitGroups.find(g=>g.visit.appointmentId===appointmentId);
+    if(!target)return;
+    focusedAppointment.current=appointmentId;
+    if(!target.visit.appointmentStatus)selectVisit(target.visit.id);
+    // A direct link to the plan keeps the appointment selected without scrolling
+    // past the editor once the asynchronous visit list arrives.
+    if(!window.location.hash)requestAnimationFrame(()=>{
+      if(!window.location.hash)document.getElementById('appointment-'+appointmentId)?.scrollIntoView?.({block:'center'});
+    });
+  },[appointmentId,visitsLoading,visitGroups,selectVisit]);
 
   const handleBookingChanged = useCallback(() => {
     void board.reload();
@@ -366,6 +403,7 @@ export function EpisodeStepsManager({
 
   /** Lánc-foglalás: előbb minden több-fázisú alkalom egy blokkba, aztán a köteg. */
   const handleConvertAll = async () => {
+    if (!await confirm('Lefoglalod a hátralévő alkalmak időpontjait?',{title:'Több alkalom foglalása',confirmText:'Foglalás',cancelText:'Mégse'})) return;
     const multi = board.groups.filter((g) => openPrimariesOf(g).length > 1);
     for (const g of multi) {
       const id = await board.prepareVisitBooking(g.visit.id);
@@ -550,15 +588,55 @@ export function EpisodeStepsManager({
     )
   );
 
+  const focusPalette=()=>{
+    if(window.innerWidth<768)requestAnimationFrame(()=>{
+      document.getElementById('palette-'+episodeId)?.scrollIntoView?.({block:'start'});
+    });
+  };
+  const createVisit=()=>void board.createEmptyVisit().then(id=>{if(id)focusPalette();});
+  const activateVisit=(id:string)=>{
+    const target=board.groups.find(g=>g.visit.id===id);
+    if(!target||target.visit.appointmentStatus||summarizeVisitStatusV2(target.visit,target.primaries).key==='teljesult')return;
+    board.setActiveVisitId(id);
+    focusPalette();
+  };
+  const startEditing=(visitId?:string)=>{
+    if(visitId)activateVisit(visitId);
+    setEditingPlan(true);
+    setExpanded(true);
+  };
+  const copied = new Set(board.steps.filter(s=>s.status!=='skipped').map(getStepLabel));
+  const planned = clinicalTreatments.flatMap(t=>{
+    const name=PLAN_TREATMENT_LABELS[t.treatmentCode];
+    const label=name+' – '+t.toothNumber;
+    if(!name||copied.has(label)||board.availableToothTreatments.some(x=>x.treatmentCode===t.treatmentCode&&String(x.toothNumber)===String(t.toothNumber)))return [];
+    copied.add(label);
+    return [{label,t}];
+  });
+  if (board.loadError) return <div role="alert" className="rounded-xl border p-4 text-sm">
+    {board.loadError} <button type="button" className="min-h-11 underline" onClick={()=>void board.reload()}>Újrapróbálás</button>
+  </div>;
   if (presentation === 'workspace' && !editingPlan) {
     return (
-      <section className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900" aria-label="Kezelési terv és időpontok">
-        <div className="flex items-center justify-between gap-3 border-b border-gray-100 px-4 py-4 dark:border-gray-800">
-          <h2 className="font-semibold text-gray-900 dark:text-gray-100">Alkalmak és időpontok</h2>
-          <button type="button" onClick={() => { setEditingPlan(true); setExpanded(true); }} className="text-sm font-medium text-medical-primary hover:underline">Munkafázisok szerkesztése</button>
+      <section className="min-w-0 rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900" aria-label="Kezelési terv és időpontok">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-gray-800">
+          <h2 className="font-semibold text-gray-900 dark:text-gray-100">Kezelési alkalmak</h2>
+          <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
+            <button type="button" onClick={()=>startEditing()} className="min-h-11 text-medical-primary hover:underline">Munkafázisok szerkesztése</button>
+            {(hasPathways||settingsPanel)&&<button type="button" disabled={board.loading||board.generating}
+              onClick={()=>{startEditing();setSettingsOpen(!!settingsPanel);}} className="inline-flex min-h-11 items-center gap-1 rounded-lg border px-3">
+              <Layers className="h-4 w-4"/>Sablonból
+            </button>}
+            <button type="button" disabled={board.loading||board.visits.some(v=>isTempId(v.id))} onClick={()=>{
+              startEditing(); createVisit();
+            }} className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-teal-700 px-3 text-teal-800 dark:text-teal-200">
+              <Plus className="h-4 w-4"/>Új alkalom
+            </button>
+          </div>
         </div>
         {board.loading ? <div className="flex items-center gap-2 p-5 text-sm text-gray-500"><Loader2 className="h-4 w-4 animate-spin" />Betöltés…</div> : <>
           <div className="empty:hidden px-4 pt-3">{bookingNotices}</div>
+          {appointmentId&&!board.groups.some(g=>g.visit.appointmentId===appointmentId)&&<p role="status" className="px-4 pt-2 text-sm">A megnyitott időpont még nincs ehhez az alkalomsorhoz rendelve.</p>}
           <PlanVisitOverview
             groups={board.groups}
             unassignedCount={board.unassigned.length}
@@ -566,7 +644,9 @@ export function EpisodeStepsManager({
             projectionByPhaseId={board.projectionByPhaseId}
             getStepLabel={getStepLabel}
             renderBooking={(group) => renderVisitBooking(group, true)}
-            onEdit={() => { setEditingPlan(true); setExpanded(true); }}
+            onEdit={startEditing}
+            appointmentId={appointmentId}
+            rebookVisitId={rebookVisitId}
             onManageAppointments={onManageAppointments}
           />
           {showConvertAll && <div className="border-t border-gray-100 px-4 py-3 dark:border-gray-800"><button type="button" onClick={() => void handleConvertAll()} disabled={booking.convertAllBusy} className="text-sm font-medium text-medical-primary hover:underline disabled:opacity-50">{booking.convertAllBusy ? 'Lefoglalás…' : 'Hátralévő alkalmak foglalása egyszerre'}</button></div>}
@@ -577,7 +657,7 @@ export function EpisodeStepsManager({
   }
 
   return (
-    <div className="bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-800">
+    <div className="min-w-0 bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 [&_button]:min-h-11 [&_input]:min-h-11 [&_input]:text-base">
       {presentation === 'workspace' && <div className="px-4 pt-3"><button type="button" onClick={() => setEditingPlan(false)} className="text-sm font-medium text-medical-primary hover:underline">← Vissza az alkalmakhoz</button></div>}
       {/* Fejléc: cím (lenyitó) + a felelős orvos feltűnő chipje — a chip az
           epizód tulajdonsága, a sablontól független, lecsukott kártyán is látszik. */}
@@ -589,9 +669,9 @@ export function EpisodeStepsManager({
           aria-expanded={expanded}
         >
           <div className="min-w-0">
-            <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">Kezelési lépések</h3>
+            <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">Kezelési alkalmak</h3>
             <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
-              Kezelések hozzáadása, sorrendje és alkalmakba rendezése.
+              Válassz alkalmat, majd add hozzá a munkafázisokat. Az időköz az előző alkalomtól számít.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -722,6 +802,15 @@ export function EpisodeStepsManager({
                   modifiers={activeDragType === 'visit' ? [restrictToVerticalAxis] : []}
                 >
                   <div className="grid grid-cols-1 md:grid-cols-[minmax(220px,260px)_minmax(0,1fr)] gap-3 items-start">
+                    <div id={'palette-'+episodeId} className="min-w-0 space-y-3 scroll-mt-36">
+                      {planned.length>0&&<div className="rounded-lg border p-3">
+                        <h4 className="text-sm font-semibold">A mentett tervből {paletteTargetHint}</h4>
+                        {planned.map(({label,t})=><button type="button" key={label} disabled={board.pendingIds.size>0}
+                          onClick={()=>void board.addFreeText(label,undefined,{planTreatment:t})}
+                          className="flex min-h-11 items-center gap-1 text-left text-sm text-medical-primary">
+                          <Plus className="h-4 w-4"/>{label}
+                        </button>)}
+                      </div>}
                     <PhasePalette
                       catalog={board.catalog}
                       toothTreatments={board.availableToothTreatments}
@@ -736,6 +825,7 @@ export function EpisodeStepsManager({
                       targetHint={paletteTargetHint}
                       dragEnabled
                     />
+                    </div>
 
                     <div className="min-w-0 space-y-1" data-testid="visit-board">
                       {/* ─── A váz: alkalom nélküli foglalt időpontok ───────────── */}
@@ -828,12 +918,12 @@ export function EpisodeStepsManager({
                                 visitCount={board.visits.length}
                                 title={visitDisplayLabel(group.visit, group.phases, getStepLabel)}
                                 statusSummary={summarizeVisitStatusV2(group.visit, group.primaries)}
-                                totalMinutes={visitTotalMinutes(group.visit, group.primaries)}
+                                totalMinutes={visitTotalMinutes(group.visit, group.phases)}
                                 dateInfo={visitDateInfoV2(group.visit, group.primaries, board.projectionByPhaseId)}
                                 phaseCount={group.phases.length}
                                 isActive={board.activeVisitId === group.visit.id}
                                 pending={pending}
-                                onActivate={() => board.setActiveVisitId(group.visit.id)}
+                                onActivate={() => activateVisit(group.visit.id)}
                                 onMoveUp={() => void board.moveVisit(group.visit.id, -1)}
                                 onMoveDown={() => void board.moveVisit(group.visit.id, 1)}
                                 onDeleteEmpty={() => void board.deleteEmptyVisit(group.visit.id)}
@@ -846,6 +936,7 @@ export function EpisodeStepsManager({
                               >
                                 {group.phases.map(renderPill)}
                               </VisitRow>
+                              {visitTimeConflict(group.visit,group.phases)&&<p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{visitTimeConflict(group.visit,group.phases)}</p>}
                             </Fragment>
                           );
                         })}
@@ -908,7 +999,7 @@ export function EpisodeStepsManager({
                       )}
 
                       <NewVisitZone
-                        onCreate={() => void board.createEmptyVisit()}
+                        onCreate={createVisit}
                         disabled={board.visits.some((v) => isTempId(v.id))}
                       />
                     </div>

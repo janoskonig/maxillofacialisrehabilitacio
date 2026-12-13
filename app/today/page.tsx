@@ -1,236 +1,156 @@
-"use client";
+'use client';
 
-import { useEffect, useState, useCallback, useMemo } from "react";
-import { useRouter } from "next/navigation";
-import Link from "next/link";
-import { Dashboard } from "@/components/Dashboard";
-import { ReferredPatientsPanel } from "@/components/staff/ReferredPatientsPanel";
-import { RemoteDataState } from "@/components/ui/RemoteDataState";
-import { format } from "date-fns";
-import { hu } from "date-fns/locale";
-import { CalendarCheck, CheckCircle2, Clock, AlertCircle } from "lucide-react";
-import { ToothIcon } from "@/components/icons/ToothIcon";
-import { getCurrentUser } from "@/lib/auth";
-import { AppShell } from "@/components/layout/AppShell";
-import { StatCard } from "@/components/ui/StatCard";
-import { EmptyState } from "@/components/ui/EmptyState";
-import { AppointmentOutcomeList } from "@/components/appointments/AppointmentOutcomeList";
-import type { OutcomeAppointment } from "@/hooks/useAppointmentOutcomes";
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import Link from 'next/link';
+import { ArrowRight, CalendarCheck, CalendarDays, Clock, RefreshCw, UserPlus } from 'lucide-react';
+import { Dashboard } from '@/components/Dashboard';
+import { ReferredPatientsPanel } from '@/components/staff/ReferredPatientsPanel';
+import { RemoteDataState } from '@/components/ui/RemoteDataState';
+import { getCurrentUser, type AuthUser } from '@/lib/auth';
+import { AppShell } from '@/components/layout/AppShell';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { AppointmentOutcomeList } from '@/components/appointments/AppointmentOutcomeList';
+import type { OutcomeAppointment } from '@/hooks/useAppointmentOutcomes';
+import { appointmentChartHref, calendarVisitHref, clinicDay, nextVisit, visitLabel, visitTime } from '@/lib/appointment-navigation';
+
+function Upcoming({ visit, now }: { visit: OutcomeAppointment; now: number }) {
+  const { from, until, start } = visitTime(visit);
+  return (
+    <section className="rounded-xl border border-[#afdcd1] bg-[#dff2ed] dark:bg-teal-950 dark:border-teal-800 p-4 lg:p-5 [overflow-wrap:anywhere]">
+      <h2 className="flex items-center gap-2 text-xs tracking-wider uppercase font-bold text-medical-primary">
+        <Clock size={16} /> {start <= now ? 'Aktuális időpont' : 'Következő beteg'}
+      </h2>
+      <Link prefetch={false} href={appointmentChartHref(visit)} className="flex items-center min-h-11 text-xl font-bold hover:underline">{visit.patientName || 'Név nélküli beteg'}</Link>
+      <Link prefetch={false} href={calendarVisitHref(visit)} className="inline-flex items-center gap-2 font-semibold text-medical-primary hover:underline tabular-nums min-h-11 -my-2">
+        {from}{until && ' – ' + until}{until && <span>· {visit.durationMinutes} perc</span>}
+      </Link>
+      <p className="text-sm mt-2">{visitLabel(visit)}</p>
+      {(visit.teremszam || visit.dentistName) && <p className="text-sm text-slate-600 dark:text-slate-200">{[visit.dentistName, visit.teremszam && visit.teremszam + '. terem'].filter(Boolean).join(' · ')}</p>}
+      <Link prefetch={false} href={appointmentChartHref(visit)} className="btn-primary flex items-center justify-center gap-2 mt-4">
+        <ArrowRight size={17} /> Betegkarton megnyitása
+      </Link>
+    </section>
+  );
+}
 
 export default function TodaysAppointmentsPage() {
   const router = useRouter();
-  const [authorized, setAuthorized] = useState(false);
-  const [role, setRole] = useState<string | null>(null);
-  const [dataStatus, setDataStatus] = useState<"loading" | "error" | "success">(
-    "loading",
-  );
-  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [dataStatus, setDataStatus] = useState<'loading' | 'error' | 'success'>('loading');
   const [appointments, setAppointments] = useState<OutcomeAppointment[]>([]);
-  const [selectedDentist, setSelectedDentist] = useState<string | null>(null);
+  const [doctor, setDoctor] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const [stale, setStale] = useState(false);
+  const [pending, setPending] = useState(false);
+  const day = clinicDay(new Date(now));
+  const loadedDay = useRef('');
+  const request = useRef<AbortController>();
 
   useEffect(() => {
-    (async () => {
-      try {
-        const user = await getCurrentUser();
-        if (!user) {
-          router.push("/login");
-          return;
-        }
-        setRole(user.role);
-        setAuthorized(true);
-      } catch {
-        router.push("/login");
-      } finally {
-        setLoading(false);
-      }
-    })();
+    getCurrentUser().then(u => u ? setUser(u) : router.replace('/login')).catch(() => router.replace('/login'));
+    const tick = () => setNow(Date.now());
+    const timer = window.setInterval(tick, 30000);
+    window.addEventListener('focus', tick);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', tick);
+      request.current?.abort();
+    };
   }, [router]);
 
   const fetchData = useCallback(async () => {
-    setDataStatus("loading");
+    request.current?.abort();
+    const ctrl = new AbortController();
+    request.current = ctrl;
+    const changingDay = loadedDay.current !== day;
+    if (changingDay) setDataStatus('loading');
+    setPending(true);
     try {
-      const res = await fetch("/api/appointments/today", {
-        credentials: "include",
-      });
-      if (!res.ok) throw new Error("Request failed");
-      if (res.ok) {
-        const data = await res.json();
-        setAppointments(data.appointments ?? []);
-        setDataStatus("success");
+      const res = await fetch('/api/appointments/today', { credentials: 'include', signal: ctrl.signal, cache: 'no-store' });
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      if (ctrl.signal.aborted) return;
+      if (!Array.isArray(data.appointments)) throw new Error();
+      loadedDay.current = day;
+      setAppointments(data.appointments);
+      if (changingDay) {
+        let saved = '';
+        try { saved = sessionStorage.getItem('today:' + user?.id + ':' + day) || ''; } catch {}
+        setDoctor(data.appointments.some((a: OutcomeAppointment) => a.dentistEmail === saved) ? saved : '');
+      } else {
+        setDoctor(old => data.appointments.some((a: OutcomeAppointment) => a.dentistEmail === old) ? old : '');
       }
-    } catch (error) {
-      setDataStatus("error");
-      console.error("Error fetching today's appointments:", error);
+      setDataStatus('success');
+      setStale(false);
+    } catch {
+      if (ctrl.signal.aborted) return;
+      if (changingDay) setDataStatus('error');
+      else setStale(true);
+    } finally {
+      if (!ctrl.signal.aborted) setPending(false);
     }
-  }, []);
+  }, [day, user?.id]);
 
   useEffect(() => {
-    if (authorized) fetchData();
-  }, [authorized, fetchData]);
+    if (user && !editing && loadedDay.current !== day) void fetchData();
+  }, [user, day, editing, fetchData]);
 
-  // Orvos-szűrő opciói: a mai időpontokban szereplő orvosok (csak akik közt van mit szűrni).
   const doctors = useMemo(() => {
     const map = new Map<string, string>();
-    for (const a of appointments) {
-      if (a.dentistEmail)
-        map.set(a.dentistEmail, a.dentistName || a.dentistEmail);
-    }
-    return Array.from(map, ([email, name]) => ({ email, name })).sort((x, y) =>
-      x.name.localeCompare(y.name, "hu"),
-    );
+    for (const a of appointments) if (a.dentistEmail) map.set(a.dentistEmail, a.dentistName || a.dentistEmail);
+    return Array.from(map, ([email, name]) => ({ email, name })).sort((x, y) => x.name.localeCompare(y.name, 'hu'));
   }, [appointments]);
+  const visible = useMemo(() => doctor ? appointments.filter(a => a.dentistEmail === doctor) : appointments, [doctor, appointments]);
+  if (!user) return <p className="p-6" role="status">Rendelés betöltése…</p>;
 
-  // A szűrő eldobása, ha a kiválasztott orvosnak már nincs mai időpontja (újratöltés után).
-  useEffect(() => {
-    if (selectedDentist && !doctors.some((d) => d.email === selectedDentist)) {
-      setSelectedDentist(null);
-    }
-  }, [doctors, selectedDentist]);
-
-  const visible = useMemo(
-    () =>
-      selectedDentist
-        ? appointments.filter((a) => a.dentistEmail === selectedDentist)
-        : appointments,
-    [appointments, selectedDentist],
-  );
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
-        <div className="animate-pulse text-gray-500 dark:text-gray-400">
-          Betöltés…
+  const canEdit = user.role !== 'technikus';
+  const next = stale || loadedDay.current !== day ? undefined : nextVisit(visible, now);
+  const openCount = visible.filter(a => !a.appointmentStatus).length;
+  const completed = visible.filter(a => a.appointmentStatus === 'completed').length;
+  const missed = visible.filter(a => a.appointmentStatus === 'no_show').length;
+  const date = new Date(now).toLocaleDateString('hu-HU', { timeZone: 'Europe/Budapest', year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
+  return (
+    <AppShell title="Mai nap" maxWidth="xl">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <div>
+          <p aria-hidden className="hidden md:block text-3xl font-bold">Mai nap</p>
+          <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300">{date}</p>
+        </div>
+        <div className="flex items-center gap-2 min-w-0 w-full sm:w-auto">
+          {doctors.length > 1 && <select aria-label="Szűrés orvosra" className="form-input min-w-0 max-w-full sm:max-w-[15rem] sm:!w-auto" disabled={editing} value={doctor} onChange={e => {
+            setDoctor(e.target.value);
+            try { sessionStorage.setItem('today:' + user.id + ':' + day, e.target.value); } catch {}
+          }}>
+            <option value="">Összes orvos ({appointments.length})</option>
+            {doctors.map(d => <option key={d.email} value={d.email}>{d.email === user.email ? 'Saját rendelés' : d.name} ({appointments.filter(a => a.dentistEmail === d.email).length})</option>)}
+          </select>}
+          <Link className="btn-secondary hidden md:flex items-center gap-2 whitespace-nowrap" href={`/calendar?view=day&date=${day}`}><CalendarDays size={17} />Naptár</Link>
+          {canEdit && <Link className="btn-secondary flex shrink-0 items-center justify-center px-3 gap-2" aria-label="Új beteg" href="/patients/new"><UserPlus size={18}/><span className={doctors.length > 1 ? 'hidden xl:inline' : ''}>Új beteg</span></Link>}
+          <button type="button" disabled={editing || pending} aria-label="Mai időpontok frissítése" onClick={fetchData} className="btn-secondary mobile-touch-target grid place-items-center px-2"><RefreshCw size={17} className={pending ? 'animate-spin' : ''} /></button>
         </div>
       </div>
-    );
-  }
-  if (!authorized) return null;
-
-  const total = visible.length;
-  const completed = visible.filter(
-    (a) => a.appointmentStatus === "completed",
-  ).length;
-  const noShow = visible.filter(
-    (a) => a.appointmentStatus === "no_show",
-  ).length;
-  const pending = visible.filter((a) => !a.appointmentStatus).length;
-  const today = format(new Date(), "yyyy. MMMM d., EEEE", { locale: hu });
-
-  return (
-    <AppShell
-      title="Mai nap"
-      maxWidth="xl"
-      actions={
-        <div className="flex flex-wrap gap-2">
-          <Link href="/patients" className="btn-secondary">
-            Betegek
-          </Link>
-          {role !== "technikus" && (
-            <Link href="/patients/new" className="btn-primary">
-              Új beteg
-            </Link>
-          )}
-        </div>
-      }
-    >
-      <div className="space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-body-sm text-gray-500 dark:text-gray-400 capitalize">
-            {today}
-          </p>
-          {doctors.length > 1 && (
-            <label className="flex items-center gap-2 text-sm">
-              <ToothIcon className="w-4 h-4 text-gray-400 dark:text-gray-500 flex-shrink-0" />
-              <span className="text-gray-500 dark:text-gray-400 font-medium hidden sm:inline">
-                Orvos:
-              </span>
-              <select
-                value={selectedDentist ?? ""}
-                onChange={(e) => setSelectedDentist(e.target.value || null)}
-                className="form-input !w-auto !py-1.5 text-sm"
-                aria-label="Szűrés orvosra"
-              >
-                <option value="">Összes orvos ({appointments.length})</option>
-                {doctors.map((d) => (
-                  <option key={d.email} value={d.email}>
-                    {d.name} (
-                    {
-                      appointments.filter((a) => a.dentistEmail === d.email)
-                        .length
-                    }
-                    )
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-        </div>
-
-        <Dashboard userRole={role ?? undefined} showAppointments={false} />
-        {role === "beutalo_orvos" && <ReferredPatientsPanel />}
-
-        <section aria-label="Mai időpontok" className="space-y-4">
-          <h2 className="text-heading-3">Mai időpontok</h2>
-          <RemoteDataState
-            status={dataStatus}
-            label="A mai időpontok"
-            onRetry={fetchData}
-          >
-            {/* KPI-k */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <StatCard
-                label="Mai összesen"
-                value={total}
-                icon={CalendarCheck}
-                tone="primary"
-              />
-              <StatCard
-                label="Teljesült"
-                value={completed}
-                icon={CheckCircle2}
-                tone="success"
-              />
-              <StatCard
-                label="Hátravan"
-                value={pending}
-                icon={Clock}
-                tone="warning"
-                delta={pending > 0 ? "kimenetel rögzítendő" : undefined}
-              />
-              <StatCard
-                label="Nem jelent meg"
-                value={noShow}
-                icon={AlertCircle}
-                tone="error"
-              />
-            </div>
-
-            {/* Lista */}
-            {total === 0 ? (
-              <EmptyState
-                icon={CalendarCheck}
-                title={
-                  selectedDentist
-                    ? "Nincs időpont ehhez az orvoshoz"
-                    : "Nincsenek mai időpontok"
-                }
-                description={
-                  selectedDentist
-                    ? "A kiválasztott orvosnak ma nincs rögzített időpontja."
-                    : "Ma nincs rögzített időpont. A foglalások a Naptárban és az időpontkezelőben jelennek meg."
-                }
-              />
-            ) : (
-              <div className="card !p-3 md:!p-4">
-                <AppointmentOutcomeList
-                  key={selectedDentist ?? "all"}
-                  appointments={visible}
-                  onUpdate={fetchData}
-                />
-              </div>
-            )}
-          </RemoteDataState>
+      {user.role === 'beutalo_orvos' && <div className="mb-4"><ReferredPatientsPanel /></div>}
+      {editing && loadedDay.current !== day && <p role="status">Új nap kezdődött. Mentés után frissül a rendelés.</p>}
+      {stale && <p role="alert" className="p-3 mb-3 rounded-xl bg-amber-100 text-amber-950">A frissítés sikertelen, a lista elavult lehet. <button className="min-h-11 underline" onClick={fetchData} disabled={editing}>Újrapróbálás</button></p>}
+      <div className="grid gap-4 lg:gap-5 items-start lg:grid-cols-[minmax(0,1fr)_minmax(275px,34%)]">
+        {dataStatus === 'success' && next && <div className="lg:col-start-2 lg:row-start-1"><Upcoming visit={next} now={now} /></div>}
+        <section aria-label="Mai időpontok" className="card !p-0 min-w-0 lg:col-start-1 lg:row-start-1 lg:row-span-3">
+          <div className="px-3 sm:px-5 py-4 flex justify-between items-center border-b border-slate-200 dark:border-gray-700">
+            <h2 className="font-bold text-lg">Mai időpontok</h2>
+            {dataStatus === 'success' && <span className="text-sm text-slate-600 dark:text-slate-300">{visible.length} időpont</span>}
+          </div>
+          <div className={dataStatus === 'success' ? '' : 'px-4'}>
+            <RemoteDataState status={dataStatus} label="A mai időpontok" onRetry={fetchData}>
+              {visible.length === 0 ? <EmptyState icon={CalendarCheck} title="Nincsenek mai időpontok" description="A foglalásokat a naptárban találja." /> : <>
+                <AppointmentOutcomeList appointments={visible} canEdit={canEdit && !pending} now={now} nextId={next?.id} onUpdate={fetchData} onEditing={setEditing} />
+                <p className="py-4 px-3 sm:px-5 text-sm text-slate-600 dark:text-slate-300 border-t dark:border-gray-700">{completed} ellátva · {openCount} nyitott · {missed} nem jelent meg</p>
+              </>}
+            </RemoteDataState>
+          </div>
         </section>
+        <div className="card !p-4 lg:col-start-2"><Dashboard userRole={user.role} showAppointments={false} /></div>
       </div>
     </AppShell>
   );

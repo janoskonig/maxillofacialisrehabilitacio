@@ -617,7 +617,7 @@ describe('POST /api/episodes/:id/recall-tasks — kézi visszarendelés', () => 
     await createTestStageEvent(undefined, {
       patientId: patient.id,
       episodeId: episode.id,
-      at: new Date('2026-06-01T10:00:00.000Z'),
+      at: new Date(Date.now() - 24 * 60 * 60 * 1000), // keep +180 days later than the new manual +14 day recall
     });
 
     const postReq = await authedRequest(

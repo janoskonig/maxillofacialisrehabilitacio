@@ -26,7 +26,6 @@ const nextConfig = {
     cpus: 1,
     webpackBuildWorker: true,
     serverSourceMaps: false,
-    enablePrerenderSourceMaps: false,
     optimizePackageImports: ['recharts', 'lucide-react', '@dnd-kit/core', '@dnd-kit/sortable'],
   },
   
@@ -41,6 +40,28 @@ const nextConfig = {
   // Production build optimalizációk
   swcMinify: true,
   
+  // Next 14 tries to parse the pre-minified, standalone PDF.js ESM worker as
+  // a classic script. Keep the hashed, same-origin asset byte-for-byte intact.
+  webpack(config, { dev, webpack }) {
+    if (!dev) config.plugins.push({
+      apply(compiler) {
+        const name = 'KeepPdfWorkerModule';
+        compiler.hooks.compilation.tap(name, compilation => {
+          compilation.hooks.processAssets.tap({
+            name, stage: webpack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE - 1,
+          }, () => {
+            for (const asset of compilation.getAssets()) {
+              if (/^static\/media\/pdf\.worker\.min\.[\da-f]+\.mjs$/.test(asset.name)) {
+                compilation.updateAsset(asset.name, asset.source, { minimized: true });
+              }
+            }
+          });
+        });
+      },
+    });
+    return config;
+  },
+
   // React strict mode (development-ben)
   reactStrictMode: process.env.NODE_ENV === 'production',
   

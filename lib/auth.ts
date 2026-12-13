@@ -1,3 +1,4 @@
+import { rememberStaffPage } from './staff-return';
 // Auth utilities - szerver oldali cookie alapú hitelesítés
 
 export type AuthUser = {
@@ -22,6 +23,7 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
     }
     
     if (!response.ok) {
+      if (response.status === 401) rememberStaffPage();
       cachedUser = null;
       return null;
     }
@@ -73,4 +75,3 @@ export const logout = async (): Promise<void> => {
 export const getCachedUser = (): AuthUser | null => {
   return cachedUser;
 };
-

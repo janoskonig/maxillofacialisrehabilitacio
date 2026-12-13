@@ -117,7 +117,7 @@ export const PATCH = roleHandler(['admin', 'fogpótlástanász', 'beutalo_orvos'
     await client.query('BEGIN');
 
     const appointmentResult = await client.query(
-      `SELECT id,
+      `SELECT id, xmin::text AS "rowVersion",
               appointment_status AS "appointmentStatus",
               episode_id         AS "episodeId",
               step_code          AS "stepCode",
@@ -137,6 +137,14 @@ export const PATCH = roleHandler(['admin', 'fogpótlástanász', 'beutalo_orvos'
     }
 
     const apptBefore = appointmentResult.rows[0];
+    // Compare inside the row lock, before any stage, task or work-phase side effects.
+    if (body.expectedVersion !== undefined && body.expectedVersion !== apptBefore.rowVersion) {
+      await client.query('ROLLBACK');
+      return NextResponse.json({
+        error: 'Ezt az időpontot időközben módosították. A beírt szöveg itt maradt. Ellenőrizze az új adatokat mentés előtt.',
+        code: 'APPOINTMENT_CONFLICT',
+      }, { status: 409 });
+    }
     const oldStatus = apptBefore.appointmentStatus ?? null;
     const episodeIdForEwp: string | null = apptBefore.episodeId ?? null;
     episodeIdForStage = episodeIdForEwp;
@@ -238,7 +246,7 @@ export const PATCH = roleHandler(['admin', 'fogpótlástanász', 'beutalo_orvos'
      SET ${updateFields.join(', ')} 
      WHERE id = $${paramIndex}
      RETURNING
-       id,
+       id, xmin::text AS "rowVersion",
        appointment_status as "appointmentStatus",
        completion_notes as "completionNotes",
        is_late as "isLate",

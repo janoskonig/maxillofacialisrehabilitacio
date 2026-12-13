@@ -1184,6 +1184,7 @@ export function StatsCsvExport({
 
   const [bulkRunning, setBulkRunning] = useState(false);
   const [researchExportStatus, setResearchExportStatus] = useState<string | null>(null);
+  const [researchUnit,setResearchUnit] = useState('patient');
 
   const researchExportEnabled = stats?.registry?.researchExportPipeline === true;
 
@@ -1280,8 +1281,9 @@ export function StatsCsvExport({
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          exportLabel: `stats_bulk_${todayIso()}`,
+          exportLabel: `stats_bulk_${researchUnit}_${todayIso()}`,
           source: 'patients',
+          observationUnit: researchUnit,
         }),
       });
       if (res.ok) {
@@ -1296,7 +1298,7 @@ export function StatsCsvExport({
     } catch {
       setResearchExportStatus('Hálózati hiba a kutatási export regisztrálásakor');
     }
-  }, []);
+  }, [researchUnit]);
 
   const triggerAll = useCallback(async () => {
     if (datasets.length === 0) return;
@@ -1338,7 +1340,7 @@ export function StatsCsvExport({
               Aggregált dataframe-ek letöltése későbbi R / pandas elemzésre — UTF-8
               + BOM, vesszős, CRLF (RFC 4180).
               {researchExportEnabled
-                ? ' Kutatási export pipeline aktív: tömeges letöltéskor de-identifikált kohorsz is regisztrálódik.'
+                ? ' A tömeges letöltés külön regisztrálja az engedélyezett kutatási adatsort is.'
                 : null}
             </p>
           </div>
@@ -1361,6 +1363,15 @@ export function StatsCsvExport({
         </div>
       </div>
 
+      {researchExportEnabled&&<label className="mb-4 block text-sm font-medium">
+        A regisztrált kutatási adatsor egy sora
+        <select className="form-input mt-2 min-h-[44px] max-w-md" value={researchUnit} disabled={bulkRunning}
+          onChange={event=>setResearchUnit(event.target.value)}>
+          <option value="patient">Egy beteg · a karton létrehozásának napja</option>
+          <option value="treatment">Egy kezelés · a kezelés kezdete</option>
+          <option value="examination">Egy vizsgálati adatfelvétel · a vizsgálat napja</option>
+        </select>
+      </label>}
       {researchExportStatus ? (
         <p className="mb-3 text-xs text-emerald-800 dark:text-emerald-300" role="status">
           {researchExportStatus}

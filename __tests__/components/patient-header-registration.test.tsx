@@ -32,7 +32,7 @@ afterEach(() => {
 describe('patient header registration visibility', () => {
   it('shows the recorded registrar and registration date by default', async () => {
     render(<PatientHeaderBar patient={patient} currentStage={null} />);
-    await screen.findByText('Adatteljesség 100%');
+    await screen.findByText('Minden kötelező adat megvan');
 
     expect(screen.getByText('Más regisztrálta')).toBeTruthy();
     expect(screen.getByText('Regisztráló: regisztralo.orvos@example.com')).toBeTruthy();
@@ -48,7 +48,7 @@ describe('patient header registration visibility', () => {
         canSeeRegistration={false}
       />,
     );
-    await screen.findByText('Adatteljesség 100%');
+    await screen.findByText('Minden kötelező adat megvan');
 
     expect(screen.getByText('Minta Anna')).toBeTruthy();
     expect(screen.queryByText('Más regisztrálta')).toBeNull();

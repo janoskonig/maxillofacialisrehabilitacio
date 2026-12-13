@@ -1,4 +1,5 @@
 import { getDbPool } from '@/lib/db';
+import { probeColumnExists } from '@/lib/schema-probe';
 import {
   REQUIRED_FIELDS,
   REQUIRED_DOC_RULES,
@@ -204,15 +205,15 @@ const RESEARCH_RULES: ResearchRule[] = [
   },
   {
     key: 'mutetLeiras',
-    label: 'Primer műtét leírása',
+    label: 'Műtéti leírás',
     applicable: (r) => r.kezelesre_erkezes_indoka === ONKO,
-    missing: (r) => isBlank(r.primer_mutet_leirasa),
+    missing: (r) => isBlank(r.primer_mutet_leirasa) && !r.has_surgery,
   },
   {
     key: 'mutetIdeje',
     label: 'Műtét ideje',
     applicable: (r) => r.kezelesre_erkezes_indoka === ONKO,
-    missing: (r) => r.mutet_ideje === null || r.mutet_ideje === undefined,
+    missing: (r) => !r.mutet_ideje && !r.has_surgery_date,
   },
   {
     key: 'szovettan',
@@ -266,6 +267,7 @@ export async function getPatientDataCompleteness(
 ): Promise<PatientCompletenessReport> {
   const pool = getDbPool();
 
+  const chartReady = await probeColumnExists(pool,'patient_chart_revisions','revision');
   const params: unknown[] = [];
   let whereClause = '';
   if (options?.patientId) {
@@ -285,13 +287,16 @@ export async function getPatientDataCompleteness(
         ku.doktor_neve AS kezeleoorvos_name,
         p.kezeleoorvos AS kezeleoorvos_text,
         a.kezelesre_erkezes_indoka,
-        a.diagnozis,
+        CASE WHEN diagnosis.found THEN diagnosis.data->>'diagnozis' ELSE a.diagnozis END AS diagnozis,
         a.tnm_staging,
-        a.bno,
+        CASE WHEN diagnosis.found THEN diagnosis.data->>'bno' ELSE a.bno END AS bno,
         a.alkoholfogyasztas,
         a.dohanyzas_szam,
         pr.beutalo_orvos,
-        pr.beutalo_indokolas,
+        ${chartReady?`COALESCE(NULLIF(trim(pr.beutalo_indokolas),''), (
+            SELECT c.command->>'indication' FROM patient_chart_revisions c
+            WHERE c.patient_id=p.id AND c.kind='referral' ORDER BY c.revision DESC LIMIT 1
+        ))`:'pr.beutalo_indokolas'} AS beutalo_indokolas,
         pr.primer_mutet_leirasa,
         pr.mutet_ideje,
         pr.szovettani_diagnozis,
@@ -305,7 +310,8 @@ export async function getPatientDataCompleteness(
         a.mandibuladefektus_van,
         a.radioterapia,
         a.radioterapia_dozis,
-        d.meglevo_fogak,
+        COALESCE(dental.teeth,d.meglevo_fogak) AS meglevo_fogak,
+        operations.has_surgery, operations.has_surgery_date,
         COALESCE(op.op_count, 0)::int AS op_count,
         EXISTS (
           SELECT 1 FROM ohip14_responses o
@@ -318,6 +324,33 @@ export async function getPatientDataCompleteness(
      LEFT JOIN patient_dental_status d ON d.patient_id = p.id
      LEFT JOIN patient_referral pr ON pr.patient_id = p.id
      LEFT JOIN users ku ON ku.id = p.kezeleoorvos_user_id
+     LEFT JOIN LATERAL (
+        SELECT true AS found, r.content->'anamnesis' AS data
+        FROM episode_clinical_reviews r WHERE r.patient_id=p.id
+          AND COALESCE(NULLIF(r.content#>>'{anamnesis,diagnozis}',''), NULLIF(r.content#>>'{anamnesis,bno}','')) IS NOT NULL
+        ORDER BY r.effective_on DESC,r.recorded_at DESC,r.version DESC,r.id DESC LIMIT 1
+     ) diagnosis ON true
+     LEFT JOIN LATERAL (
+        SELECT r.content#>'{dental,meglevoFogak}' AS teeth
+        FROM episode_clinical_reviews r WHERE r.patient_id=p.id
+          AND jsonb_typeof(r.content#>'{dental,meglevoFogak}')='object'
+          AND r.content#>'{dental,meglevoFogak}' <> '{}'::jsonb
+        ORDER BY r.effective_on DESC,r.recorded_at DESC,r.version DESC,r.id DESC LIMIT 1
+     ) dental ON true
+     LEFT JOIN LATERAL (
+       SELECT bool_or(NULLIF(trim(op->>'procedure'),'') IS NOT NULL) AS has_surgery,
+              bool_or(COALESCE(NULLIF(op->>'occurredOn',''),NULLIF(op->>'approximateDate','')) IS NOT NULL) AS has_surgery_date
+       FROM (
+         SELECT DISTINCT ON (op->>'id') op FROM (
+           SELECT s.op, NULL::bigint AS revision,r.effective_on,r.version,r.recorded_at,r.id
+           FROM episode_clinical_reviews r CROSS JOIN LATERAL jsonb_array_elements(r.content->'surgeries') s(op)
+           WHERE r.patient_id=p.id
+           ${chartReady?`UNION ALL
+             SELECT c.command->'surgery',c.revision,NULL,NULL,c.recorded_at,NULL
+             FROM patient_chart_revisions c WHERE c.patient_id=p.id AND c.kind='surgery'`:''}
+         ) grouped_ops ORDER BY op->>'id', revision DESC NULLS LAST,effective_on DESC,recorded_at DESC,version DESC,id DESC
+       ) chart_ops
+     ) operations ON true
      LEFT JOIN LATERAL (
         SELECT array_agg(field_key) AS keys,
                json_object_agg(field_key, reason_code) AS reason_map

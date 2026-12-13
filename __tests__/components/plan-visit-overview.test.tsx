@@ -66,3 +66,39 @@ describe('Everyday visit overview', () => {
     expect(within(screen.getByTestId('plan-visit-overview')).getAllByRole('listitem')).toHaveLength(6);
   });
 });
+
+it('warns when two phases need more time than their single reserved slot',()=>{
+  const visit=group('Felső', 'scheduled',null);
+  const added={...visit.primaries[0],id:'second',durationMinutes:15,stepCode:'Szín',mergedIntoStepId:visit.primaries[0].id};
+  visit.phases.push(added);
+  visit.visit.appointmentEnd='2026-11-02T09:30:00Z';
+  overview([visit],{appointmentId:visit.visit.appointmentId!});
+  expect(screen.getByRole('alert')).toHaveTextContent('45 perc nem fér a lefoglalt 30 percbe');
+  expect(screen.getByText('Kiválasztott időpont').closest('li')).toHaveAttribute('aria-current','true');
+  expect(screen.getAllByRole('listitem')).toHaveLength(1);
+});
+
+it('shows a planned gap separately from a booked date',()=>{
+  const later=group('Második');
+  later.visit.daysOffset=14;
+  overview([group('Első'),later]);
+  expect(screen.getByText('+ 2 hét az előző alkalom után')).toBeInTheDocument();
+  expect(screen.queryByText('Időpont lefoglalva')).toBeNull();
+});
+
+it('offers the normal booking action for a reopened attempt and leaves prior outcomes visible', () => {
+  const reopened = group('Próba', 'pending', 'unsuccessful');
+  reopened.primaries[0].appointmentId = null;
+  const book = vi.fn();
+  overview([reopened], {rebookVisitId: 'Próba',
+    renderBooking: g => <button onClick={() => book(g.visit.id)}>Foglalás</button>});
+  expect(screen.getByText('Újrafoglalás erre az alkalomra').closest('li')).toHaveTextContent('Sikertelen');
+  fireEvent.click(screen.getByRole('button', {name:'Foglalás'}));
+  expect(book).toHaveBeenCalledWith('Próba');
+});
+
+it('does not highlight a visit already rebooked by a colleague', () => {
+  overview([group('Próba', 'scheduled', null)], {rebookVisitId: 'Próba'});
+  expect(screen.getByRole('status')).toHaveTextContent('már nem vár foglalásra');
+  expect(screen.queryByText('Újrafoglalás erre az alkalomra')).toBeNull();
+});

@@ -13,16 +13,18 @@ export function PatientNextAction({
   item,
   doctor,
   onGoToScheduling,
+  compact = false,
 }: {
   item: WorklistItemBackend | null;
   doctor?: string | null;
   onGoToScheduling?: () => void;
+  compact?: boolean;
 }) {
   const booked = Boolean(item?.bookedAppointmentId);
   const date = (value: string) =>
     format(new Date(value), "yyyy. MMM d.", { locale: hu });
   return (
-    <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+    <div className={compact ? "flex min-w-0 flex-col gap-3" : "flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"}>
       <div className="min-w-0 space-y-2">
         <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
           {item ? patientNextStepLabel(item) : "Nincs következő munkafázis."}
@@ -57,7 +59,7 @@ export function PatientNextAction({
         <button
           type="button"
           onClick={onGoToScheduling}
-          className="btn-primary inline-flex shrink-0 items-center justify-center gap-2 self-start"
+          className={(compact?"btn-secondary":"btn-primary")+" inline-flex min-h-[44px] max-w-full items-center justify-center gap-2 self-start"}
         >
           {booked ? (
             <CalendarClock className="h-4 w-4" aria-hidden="true" />

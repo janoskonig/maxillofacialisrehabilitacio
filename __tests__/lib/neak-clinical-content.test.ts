@@ -27,7 +27,8 @@ describe('NEAK dental content', () => {
   });
   it('distinguishes undocumented teeth and an entirely missing status', () => {
     expect(row(32).explicit).toBe(false);
-    expect(row(32).code).toBe('É*');
+    expect(row(32).code).toBe('?');
+    expect(buildDentalExportContent({ meglevoFogak: { '18': { base: 'sound' } } }).rows[0].code).toBe('É');
     const empty = buildDentalExportContent({});
     expect(empty.hasStatus).toBe(false);
     expect(empty.rows.every((r) => r.code === '?')).toBe(true);

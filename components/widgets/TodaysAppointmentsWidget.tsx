@@ -1,5 +1,6 @@
 'use client';
 
+import { appointmentChartHref } from '@/lib/appointment-navigation';
 import Link from 'next/link';
 import { Calendar, Clock, ArrowRight, CheckCircle2, AlertCircle } from 'lucide-react';
 import { format } from 'date-fns';
@@ -79,7 +80,7 @@ export function TodaysAppointmentsWidget({ appointments }: TodaysAppointmentsWid
             return (
               <Link
                 key={a.id}
-                href={`/patients/${a.patientId}/view`}
+                href={appointmentChartHref(a)}
                 className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50/60 dark:bg-gray-800/50 hover:border-medical-primary/30 hover:bg-medical-primary/5 transition-colors"
               >
                 <span className="font-bold text-sm text-gray-900 dark:text-gray-100 tabular-nums">

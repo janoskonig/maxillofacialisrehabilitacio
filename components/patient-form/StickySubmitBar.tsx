@@ -5,6 +5,7 @@ import { Patient } from '@/lib/types';
 import { Section } from '../mobile/PatientFormSectionNavigation';
 
 interface StickySubmitBarProps {
+  scoped?: boolean;
   patient: Patient | null | undefined;
   breakpoint: string;
   visibleSections: Section[];
@@ -27,6 +28,7 @@ function formatSavedTime(date: Date): string {
 }
 
 export function StickySubmitBar({
+  scoped = false,
   patient,
   breakpoint,
   visibleSections,
@@ -40,6 +42,22 @@ export function StickySubmitBar({
   onRetryAutoSave,
 }: StickySubmitBarProps) {
   const hasError = autoSaveError !== null && !isSaving && !isAutoSaving;
+
+  if (scoped) {
+    const busy = isSaving || isAutoSaving;
+    return <div role="region" aria-label="Űrlap mentése"
+      className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-20 mt-4 flex min-w-0 flex-wrap items-center justify-end gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-lg dark:border-slate-700 dark:bg-slate-900 md:bottom-3">
+      <div role="status" aria-live="polite" className={`mr-auto flex items-center gap-2 px-2 text-sm ${hasError?'text-red-700 dark:text-red-200':'text-slate-700 dark:text-slate-200'}`}>
+        {hasError ? <><AlertTriangle size={18} aria-hidden/>Sikertelen mentés</>
+          : busy ? <><Loader2 className="animate-spin" size={18} aria-hidden/>Mentés…</>
+          : 'Nem mentett módosítások'}
+      </div>
+      <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={handleCancel} data-patient-form-cancel>Mégse</button>
+      <button type="submit" form="patient-form" className="btn-primary min-h-[44px]" disabled={busy} aria-busy={busy}>
+        {hasError?'Újrapróbálás':'Mentés'}
+      </button>
+    </div>;
+  }
 
   const saveStatus = isSaving || isAutoSaving
     ? 'Mentés folyamatban…'

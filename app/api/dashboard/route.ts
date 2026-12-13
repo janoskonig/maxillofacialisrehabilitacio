@@ -9,16 +9,13 @@ export const dynamic = 'force-dynamic';
 export const GET = authedHandler(async (req, { auth }) => {
   const pool = getDbPool();
   const now = new Date();
-  const todayStart = new Date(now);
-  todayStart.setHours(0, 0, 0, 0);
-  const todayEnd = new Date(now);
-  todayEnd.setHours(23, 59, 59, 999);
+  const compact = req.nextUrl.searchParams.get('compact') === '1';
 
   const [nextAppointmentsResult, pendingAppointmentsResult, newRegistrationsResult, qualitySummary] =
     await Promise.all([
-    pool.query(
+    compact ? Promise.resolve({ rows: [] }) : pool.query(
       TODAYS_APPOINTMENTS_QUERY,
-      [todayStart.toISOString(), todayEnd.toISOString()]
+      [now.toLocaleDateString('sv-SE', { timeZone: 'Europe/Budapest' })]
     ),
     pool.query(
       `SELECT 
@@ -40,7 +37,7 @@ export const GET = authedHandler(async (req, { auth }) => {
       AND ats.start_time >= NOW()
       ORDER BY ats.start_time ASC`
     ),
-    pool.query(
+    compact ? Promise.resolve({ rows: [] }) : pool.query(
       `SELECT 
         p.id,
         p.nev,
@@ -63,13 +60,21 @@ export const GET = authedHandler(async (req, { auth }) => {
         AND p.created_by IS NULL
       ORDER BY p.created_at ASC`
     ),
-    fetchQualitySummary(pool),
+    compact ? null : fetchQualitySummary(pool),
   ]);
 
+  const tasks = compact ? (await pool.query(
+    `SELECT t.id, t.title, p.nev AS "patientName", t.patient_id AS "patientId"
+     FROM user_tasks t LEFT JOIN patients p ON p.id = t.patient_id
+     WHERE t.assignee_kind = 'staff' AND t.assignee_user_id = $1 AND t.status = 'open'
+     ORDER BY t.viewed_at NULLS FIRST, t.due_at NULLS LAST, t.created_at DESC LIMIT 3`,
+    [auth.userId]
+  )).rows : undefined;
   return NextResponse.json({
+    tasks,
     nextAppointments: nextAppointmentsResult.rows,
     pendingAppointments: pendingAppointmentsResult.rows,
     newRegistrations: newRegistrationsResult.rows,
-    qualitySummary: qualitySummary.enabled ? qualitySummary : null,
+    qualitySummary: qualitySummary?.enabled ? qualitySummary : null,
   });
 });

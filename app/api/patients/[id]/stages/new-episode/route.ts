@@ -49,7 +49,7 @@ export const POST = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász']
     if (r && allowedReasons.has(r)) {
       reason = r;
     } else {
-      reason = 'onkológiai kezelés utáni állapot';
+      return NextResponse.json({ error: 'A kezelés megkezdéséhez válaszd ki annak indokát.' }, { status: 400 });
     }
   }
 

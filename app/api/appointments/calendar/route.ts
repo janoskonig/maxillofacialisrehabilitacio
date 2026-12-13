@@ -1,3 +1,4 @@
+import { VISIT_PHASES_SQL } from '@/lib/queries/todays-appointments';
 import { NextRequest, NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
 import { authedHandler } from '@/lib/api/route-handler';
@@ -72,6 +73,10 @@ export const GET = authedHandler(async (req, { auth }) => {
   const appointmentsQuery = `
     SELECT 
       a.id,
+      a.episode_id as "episodeId",
+      a.duration_minutes as "durationMinutes",
+      a.type_label as "typeLabel",
+      ${VISIT_PHASES_SQL},
       a.patient_id as "patientId",
       a.time_slot_id as "timeSlotId",
       a.created_by as "createdBy",

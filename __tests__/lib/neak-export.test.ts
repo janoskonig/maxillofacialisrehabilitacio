@@ -30,7 +30,7 @@ describe('NEAK export plan', () => {
     expect(plan.missingDocRules).toEqual([{ tag: 'op', label: 'OP röntgenfelvétel', minCount: 1, actualCount: 0 }]);
   });
 
-  it('selects the latest quote even if it also has another export tag, and orders deterministically', () => {
+  it('never picks a quote by upload time and orders other tags deterministically', () => {
     const docs = [op,
       { id: 'a', tags: ['árajánlat'], uploadedAt: '2026-01-02' },
       { id: 'b', tags: ['árajánlat', 'technikus méltányossági'], uploadedAt: '2026-01-03' },
@@ -42,12 +42,13 @@ describe('NEAK export plan', () => {
     expect(buildNeakExportPlan(patient, [...docs].reverse()).includedDocuments).toEqual(plan.includedDocuments);
   });
 
-  it('breaks equal quote timestamps by id and falls back to creation time', () => {
+  it('allows only explicitly selected quotes, regardless of timestamp', () => {
     const plan = buildNeakExportPlan(patient, [op,
       { id: 'a', tags: ['arajanlat'], createdAt: '2026-01-02' },
       { id: 'b', tags: ['arajanlat'], createdAt: '2026-01-02' },
     ]);
-    expect(plan.includedDocuments.map((doc) => doc.id)).toEqual(['b', 'op']);
+    expect(plan.includedDocuments.map((doc) => doc.id)).toEqual(['op']);
+    expect(buildNeakExportPlan(patient, [op, { id: 'a', tags: ['árajánlat'] }], true).includedDocuments.map(d => d.id)).toEqual(['a', 'op']);
   });
 
   it('preserves technician tag aliases with punctuation and accents', () => {

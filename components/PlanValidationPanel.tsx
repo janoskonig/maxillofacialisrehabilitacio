@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarClock, CheckCircle2, Loader2, ShieldCheck, ShieldOff, XCircle } from 'lucide-react';
 
 interface PlanIssue {
@@ -53,28 +53,41 @@ export function PlanValidationPanel({ episodeId, patientId, signature, canEdit =
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState(false);
 
+  const [error,setError] = useState('');
+  const request = useRef<AbortController>();
   const load = useCallback(async () => {
+    request.current?.abort();
+    const current = new AbortController();
+    request.current = current;
+    setLoading(true);
+    setError('');
     try {
-      const res = await fetch(`/api/episodes/${episodeId}/plan-validation`);
-      if (!res.ok) return;
-      setData(await res.json());
+      const res = await fetch(`/api/episodes/${episodeId}/plan-validation`, { signal: current.signal });
+      if (!res.ok) throw new Error();
+      const result = await res.json();
+      if (!current.signal.aborted) setData(result);
     } catch {
-      /* ignore — non-critical UI */
+      if (!current.signal.aborted) setError('Az ütemezés ellenőrzése nem sikerült.');
     } finally {
-      setLoading(false);
+      if (!current.signal.aborted) setLoading(false);
     }
   }, [episodeId]);
 
   // Re-validate on mount and whenever the plan changes.
   useEffect(() => {
     void load();
+    const controller = request.current;
+    return () => controller?.abort();
   }, [load, signature]);
 
   const approve = async () => {
     setActing(true);
     try {
       const res = await fetch(`/api/episodes/${episodeId}/plan-validation`, { method: 'POST' });
-      if (res.ok) setData(await res.json());
+      if (!res.ok) throw new Error();
+      await load();
+    } catch {
+      setError('Az ütemezés jóváhagyását nem sikerült megerősíteni.');
     } finally {
       setActing(false);
     }
@@ -84,12 +97,18 @@ export function PlanValidationPanel({ episodeId, patientId, signature, canEdit =
     setActing(true);
     try {
       const res = await fetch(`/api/episodes/${episodeId}/plan-validation`, { method: 'DELETE' });
-      if (res.ok) await load();
+      if (!res.ok) throw new Error();
+      await load();
+    } catch {
+      setError('A jóváhagyás visszavonását nem sikerült megerősíteni.');
     } finally {
       setActing(false);
     }
   };
 
+  if (error) return <div className="mb-4 rounded-lg border border-amber-300 px-3 text-sm" role="alert">
+    {error} <button type="button" className="min-h-11 underline" onClick={()=>void load()}>Állapot újraellenőrzése</button>
+  </div>;
   if (loading || !data) return null;
 
   const errors = data.issues;
@@ -98,12 +117,12 @@ export function PlanValidationPanel({ episodeId, patientId, signature, canEdit =
 
   return (
     <div className="mb-4 rounded-lg border border-gray-200 dark:border-gray-800 overflow-hidden text-sm">
-      <div className="flex items-center justify-between gap-3 px-3 py-2 bg-gray-50 dark:bg-gray-800/60">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 bg-gray-50 dark:bg-gray-800/60">
         <div className="flex items-center gap-2 min-w-0">
           {approved ? (
             <>
               <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" />
-              <span className="font-medium text-emerald-700 dark:text-emerald-300">Terv jóváhagyva</span>
+              <span className="font-medium text-emerald-700 dark:text-emerald-300">Ütemezés jóváhagyva</span>
               <span className="text-gray-500 dark:text-gray-400 truncate">
                 {new Date(data.approvedAt as string).toLocaleString('hu-HU')}
               </span>
@@ -111,7 +130,7 @@ export function PlanValidationPanel({ episodeId, patientId, signature, canEdit =
           ) : clean ? (
             <>
               <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" />
-              <span className="font-medium text-emerald-700 dark:text-emerald-300">A terv rendben — foglalásra kész</span>
+              <span className="font-medium text-emerald-700 dark:text-emerald-300">Az ütemezés foglalásra kész</span>
             </>
           ) : (
             <>
@@ -127,20 +146,20 @@ export function PlanValidationPanel({ episodeId, patientId, signature, canEdit =
               <button
                 onClick={revoke}
                 disabled={acting}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs border border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:bg-white dark:hover:bg-gray-800 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-2.5 min-h-11 py-1 rounded-md text-sm border border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:bg-white dark:hover:bg-gray-800 disabled:opacity-50"
               >
                 {acting ? <Loader2 className="w-3 h-3 animate-spin" /> : <ShieldOff className="w-3 h-3" />}
-                Jóváhagyás visszavonása
+                Ütemezés jóváhagyásának visszavonása
               </button>
             ) : (
               <button
                 onClick={approve}
                 disabled={acting || !data.approvable}
                 title={data.approvable ? '' : 'Előbb javítsd a hibákat'}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed"
+                className="inline-flex items-center gap-1.5 px-2.5 min-h-11 py-1 rounded-md text-sm bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {acting ? <Loader2 className="w-3 h-3 animate-spin" /> : <ShieldCheck className="w-3 h-3" />}
-                Terv jóváhagyása
+                Ütemezés jóváhagyása
               </button>
             )}
           </div>
@@ -167,10 +186,10 @@ export function PlanValidationPanel({ episodeId, patientId, signature, canEdit =
             </span>
             {patientId && (
               <a
-                href={`/patients/${patientId}/view`}
-                className="shrink-0 inline-flex items-center gap-1 text-xs font-medium text-amber-800 dark:text-amber-300 underline hover:text-amber-900 dark:hover:text-amber-200"
+                href={`/patients/${patientId}/stages?episodeId=${episodeId}#gyors-foglalas`}
+                className="shrink-0 inline-flex items-center gap-1 text-sm font-medium text-amber-800 dark:text-amber-300 underline hover:text-amber-900 dark:hover:text-amber-200"
               >
-                Újrafoglalás a munkalistán →
+                Időpontok kezelése →
               </a>
             )}
           </div>

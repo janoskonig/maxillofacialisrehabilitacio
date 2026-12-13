@@ -86,6 +86,14 @@ export function MonthView({
                   ? 'bg-gray-50 dark:bg-gray-800/40'
                   : 'bg-white dark:bg-gray-900'
               } cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-950/30 transition-colors`}
+              tabIndex={0}
+              aria-label={format(day, 'yyyy. MM. dd.') + ' · ' + dayAppointments.length + ' időpont'}
+              onKeyDown={e => {
+                if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                  e.preventDefault();
+                  onDateClick?.(day);
+                }
+              }}
               onClick={() => onDateClick?.(day)}
             >
               <div
@@ -144,4 +152,3 @@ export function MonthView({
     </div>
   );
 }
-

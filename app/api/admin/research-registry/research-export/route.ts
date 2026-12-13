@@ -6,7 +6,7 @@ import {
   CURRENT_EXPORT_SCHEMA_VERSION,
 } from '@/lib/research-registry/export-service';
 import { getComplianceFeatureFlag } from '@/lib/research-registry/feature-flags';
-import { deidentifyPatientRow } from '@/lib/research-registry/research-patient-view';
+import { chartUnits, researchObservations, sourceDateFields, type ChartUnit } from '@/lib/research-registry/chart-observations';
 import {
   assertResearchExportModeAllowsCohortExport,
   ResearchExportBlockedError,
@@ -29,7 +29,8 @@ export const GET = roleHandler(['admin'], async (req) => {
 
   const pool = getDbPool();
   const r = await pool.query(
-    `SELECT id, export_label, schema_version, row_count, content_hash, created_at, status
+    `SELECT id, export_label, schema_version, row_count, content_hash, created_at, status,
+            query_definition->>'observationUnit' AS "observationUnit", query_definition->>'sourceDateField' AS "sourceDateField"
      FROM analysis_exports
      ORDER BY created_at DESC
      LIMIT $1`,
@@ -52,6 +53,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
   const body = (await req.json().catch(() => ({}))) as {
     exportLabel?: string;
     source?: 'patients' | 'custom';
+    observationUnit?: ChartUnit;
     rows?: Record<string, unknown>[];
     keyColumns?: string[];
     queryDefinition?: Record<string, unknown>;
@@ -62,7 +64,10 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
   let rows: Record<string, unknown>[] = body.rows ?? [];
   let patientIds: string[] = [];
 
-  if (body.source === 'patients' || (!body.rows?.length && body.source !== 'custom')) {
+  const cohort = body.source === 'patients' || (!body.rows?.length && body.source !== 'custom');
+  const unit = body.observationUnit ?? 'patient';
+  if (!chartUnits.includes(unit)) return NextResponse.json({error:'Érvénytelen megfigyelési egység.'},{status:400});
+  if (cohort) {
     try {
       await assertResearchExportModeAllowsCohortExport(pool);
     } catch (e) {
@@ -74,6 +79,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
 
     const patients = await pool.query(`
       SELECT p.id, p.nem, p.szuletesi_datum, p.iranyitoszam, p.domain_revision,
+             (p.created_at AT TIME ZONE 'Europe/Budapest')::date::text AS source_day,
              p.legacy_compliance_status, a.kezelesre_erkezes_indoka,
              COALESCE(na.reason_map, '{}'::json) AS field_na_reasons
       FROM patients p
@@ -101,14 +107,11 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
     }
     const eligibleSet = new Set(eligible);
     const filtered = patients.rows.filter((r) => eligibleSet.has(String(r.id)));
-    rows = filtered.map((row) => ({
-      ...deidentifyPatientRow(row as Record<string, unknown>),
-    }));
-    patientIds = eligible;
+    ({rows,patientIds} = await researchObservations(pool,filtered,unit));
   }
 
   const keyColumns =
-    body.keyColumns ?? ['anonymizedSubjectKey', 'ageBandStart', 'regionPrefix', 'nem'];
+    cohort ? ['anonymizedSubjectKey','observationKey'] : body.keyColumns ?? ['anonymizedSubjectKey', 'ageBandStart', 'regionPrefix', 'nem'];
 
   const exportLabel =
     body.exportLabel?.trim() ||
@@ -117,8 +120,10 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
   const result = await createAnalysisExport(
     {
       exportLabel,
-      schemaVersion: CURRENT_EXPORT_SCHEMA_VERSION,
-      queryDefinition: body.queryDefinition ?? { source: body.source ?? 'patients' },
+      schemaVersion: cohort ? '1.2' : CURRENT_EXPORT_SCHEMA_VERSION,
+      queryDefinition: cohort
+        ? {...body.queryDefinition,source:'patients',observationUnit:unit,sourceDateField:sourceDateFields[unit]}
+        : body.queryDefinition ?? {source:'custom'},
       filterPolicy: body.filterPolicy ?? {},
       rows,
       keyColumns,
@@ -140,6 +145,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
       exportId: result.id,
       contentHash: result.contentHash,
       rowCount: rows.length,
+      ...(cohort ? {observationUnit:unit,sourceDateField:sourceDateFields[unit]} : {}),
     },
     { status: 201 }
   );

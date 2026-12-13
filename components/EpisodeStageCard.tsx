@@ -7,7 +7,7 @@ import { Calendar, ArrowRight, ChevronRight, Clock, AlertTriangle, ChevronDown, 
 import { format } from 'date-fns';
 import { hu } from 'date-fns/locale';
 import { StageSuggestionModal } from './StageSuggestionModal';
-import { episodeOverviewHref } from '@/lib/episode-overview';
+import { episodeOverviewHref, resolveTreatment } from '@/lib/episode-overview';
 
 interface EpisodeStageCardProps {
   episodeId?:string|null;
@@ -33,7 +33,11 @@ function getStageColor(code: string): string {
   return STAGE_COLORS[code] || 'bg-gray-100 text-gray-800 border-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700';
 }
 
-export function EpisodeStageCard({
+export function EpisodeStageCard(props:EpisodeStageCardProps) {
+  return <TreatmentStage key={props.patientId+'-'+(props.episodeId??'')} {...props}/>;
+}
+
+function TreatmentStage({
   episodeId,
   patientId,
   patientName,
@@ -46,63 +50,68 @@ export function EpisodeStageCard({
   const [catalog, setCatalog] = useState<StageCatalogEntry[]>([]);
   const [enteredByStage, setEnteredByStage] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const [loadError,setLoadError] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [showSuggestionModal, setShowSuggestionModal] = useState(false);
 
   const fetchData = useCallback(async () => {
     try {
       setLoading(true);
+      setLoadError(false);
+      setActiveEpisode(null);
 
       const epRes = await fetch(`/api/patients/${patientId}/episodes`, {
         credentials: 'include',
       });
-      if (!epRes.ok) return;
+      if (!epRes.ok) throw new Error('Kezelések betöltése sikertelen.');
       const epData = await epRes.json();
       setEpisodes(epData.episodes ?? []);
 
-      const openEp = (epData.episodes ?? []).find((e: PatientEpisode) => episodeId?e.id===episodeId:e.status === 'open');
+      const available:PatientEpisode[]=epData.episodes??[];
+      const {episode:openEp}=resolveTreatment(episodeId?available:available.filter(e=>e.status==='open'),episodeId);
       if (openEp) {
         const detailRes = await fetch(`/api/episodes/${openEp.id}`, {
           credentials: 'include',
         });
-        if (detailRes.ok) {
-          const detailData = await detailRes.json();
-          setActiveEpisode(detailData.episode ?? null);
+        if (!detailRes.ok) throw new Error('Kezelés betöltése sikertelen.');
+        const detailData = await detailRes.json();
+        if (detailData.episode?.id !== openEp.id) throw new Error('A kiválasztott kezelés nem található.');
+        setActiveEpisode(detailData.episode);
 
-          const reason = detailData.episode?.reason;
-          if (reason) {
-            const catUrl = `/api/stage-catalog?reason=${encodeURIComponent(reason)}`;
-            const catRes = await fetch(catUrl, { credentials: 'include' });
-            if (catRes.ok) {
-              const catData = await catRes.json();
-              setCatalog(catData.catalog ?? []);
-            }
+        const reason = detailData.episode?.reason;
+        if (reason) {
+          const catUrl = `/api/stage-catalog?reason=${encodeURIComponent(reason)}`;
+          const catRes = await fetch(catUrl, { credentials: 'include' });
+          if (catRes.ok) {
+            const catData = await catRes.json();
+            setCatalog(catData.catalog ?? []);
           }
+        }
 
-          // Stádium-belépési dátumok a horizontális idővonalhoz (mikor lépett be).
-          try {
-            const stagesRes = await fetch(`/api/patients/${patientId}/stages`, { credentials: 'include' });
-            if (stagesRes.ok) {
-              const sd = await stagesRes.json();
-              const epEntry = (sd.timeline?.episodes ?? []).find(
-                (e: { episodeId: string }) => e.episodeId === openEp.id
-              );
-              const map: Record<string, string> = {};
-              // `stages` desc sorrendben jön → az utolsó felülírás a legkorábbi belépés.
-              for (const ev of (epEntry?.stages ?? []) as Array<{ stageCode: string; at: string }>) {
-                map[ev.stageCode] = ev.at;
-              }
-              setEnteredByStage(map);
+        // Stádium-belépési dátumok a horizontális idővonalhoz (mikor lépett be).
+        try {
+          const stagesRes = await fetch(`/api/patients/${patientId}/stages`, { credentials: 'include' });
+          if (stagesRes.ok) {
+            const sd = await stagesRes.json();
+            const epEntry = (sd.timeline?.episodes ?? []).find(
+              (e: { episodeId: string }) => e.episodeId === openEp.id
+            );
+            const map: Record<string, string> = {};
+            // `stages` desc sorrendben jön → az utolsó felülírás a legkorábbi belépés.
+            for (const ev of (epEntry?.stages ?? []) as Array<{ stageCode: string; at: string }>) {
+              map[ev.stageCode] = ev.at;
             }
-          } catch {
-            /* non-critical */
+            setEnteredByStage(map);
           }
+        } catch {
+          /* non-critical */
         }
       } else {
         setActiveEpisode(null);
         setEnteredByStage({});
       }
     } catch (error) {
+      setLoadError(true);
       console.error('Error fetching episode data:', error);
     } finally {
       setLoading(false);
@@ -139,6 +148,17 @@ export function EpisodeStageCard({
     );
   }
 
+  if(loadError)return <div role="alert" className="rounded-xl border p-4 text-sm">
+    Nem sikerült betölteni a kezelést. <button type="button" className="min-h-11 underline" onClick={()=>void fetchData()}>Újrapróbálás</button>
+  </div>;
+  if (!activeEpisode && (episodeId||episodes.filter(e=>e.status==='open').length>1)) {
+    return <section className="rounded-xl border p-4">
+      <h3 className="font-semibold">{episodeId?'A kiválasztott kezelés nem található.':'Több kezelés van folyamatban.'}</h3>
+      <a href={episodeOverviewHref(patientId)} className="mt-1 inline-flex min-h-11 items-center gap-2 font-medium text-medical-primary underline">
+        Kezelés kiválasztása <ArrowRight className="h-4 w-4"/>
+      </a>
+    </section>;
+  }
   if (!activeEpisode) {
     if (isDeceased) {
       return (
@@ -148,7 +168,7 @@ export function EpisodeStageCard({
             <div>
               <h3 className="font-semibold text-gray-900 dark:text-gray-100">Az ellátás lezárult</h3>
               <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
-                A halálozási dátum rögzítve van. Új ellátási epizód és recall-ütemezés nem indítható.
+                A halálozási dátum rögzítve van. Új kezelés vagy kontroll nem indítható.
               </p>
             </div>
           </div>
@@ -161,16 +181,16 @@ export function EpisodeStageCard({
         <div className="flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
           <div className="flex-1">
-            <h3 className="font-semibold text-amber-900 dark:text-amber-200">Nincs aktív ellátási epizód</h3>
+            <h3 className="font-semibold text-amber-900 dark:text-amber-200">Nincs aktív kezelés</h3>
             <p className="text-sm text-amber-700 dark:text-amber-300/90 mt-1">
-              A betegnek nincs nyitott ellátási epizódja. Az ellátás strukturált követéséhez indítson egy újat.
+              A közös karton kezelés indítása nélkül is szerkeszthető.
             </p>
             <a
               href={`${episodeOverviewHref(patientId)}?new=1`}
-              className="inline-flex items-center gap-2 mt-3 px-4 py-2 bg-amber-600 text-white rounded-md text-sm font-medium hover:bg-amber-700 transition-colors"
+              className="btn-primary mt-3 min-h-[44px]"
             >
               <Plus className="w-4 h-4" />
-              Új epizód indítása
+              Új kezelés indítása
             </a>
           </div>
         </div>
@@ -191,11 +211,12 @@ export function EpisodeStageCard({
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <Activity className="w-5 h-5 text-medical-primary" />
-            <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Ellátási epizód</h3>
+            <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Kezelés</h3>
           </div>
           <button
+            type="button" aria-expanded={expanded} aria-label="Kezelés részletei"
             onClick={() => setExpanded(!expanded)}
-            className="text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 p-1"
+            className="grid h-11 w-11 shrink-0 place-items-center text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
           >
             {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           </button>
@@ -221,8 +242,8 @@ export function EpisodeStageCard({
           <div className="flex items-center gap-2 min-w-0">
             <Calendar className="w-4 h-4 text-gray-400 dark:text-gray-500 shrink-0" />
             <div className="min-w-0">
-              <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-none">Megnyitva</p>
-              <p className="text-sm text-gray-900 dark:text-gray-100 mt-0.5 truncate">
+              <p className="text-xs text-gray-500 dark:text-gray-400 leading-none">Megnyitva</p>
+              <p className="text-sm text-gray-900 dark:text-gray-100 mt-0.5 break-words">
                 {format(new Date(activeEpisode.openedAt), 'yyyy. MMM d.', { locale: hu })}
               </p>
             </div>
@@ -230,8 +251,8 @@ export function EpisodeStageCard({
           <div className="flex items-center gap-2 min-w-0">
             <UserRound className="w-4 h-4 text-gray-400 dark:text-gray-500 shrink-0" />
             <div className="min-w-0">
-              <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-none">Kezelőorvos</p>
-              <p className="text-sm text-gray-900 dark:text-gray-100 mt-0.5 truncate">
+              <p className="text-xs text-gray-500 dark:text-gray-400 leading-none">Kezelőorvos</p>
+              <p className="text-sm text-gray-900 dark:text-gray-100 mt-0.5 break-words">
                 {activeEpisode.assignedProviderName ?? '—'}
               </p>
             </div>
@@ -288,13 +309,13 @@ export function EpisodeStageCard({
                         )}
                       </div>
                       <p
-                        className={`mt-1.5 text-center text-[11px] leading-tight px-0.5 ${
+                        className={`mt-1.5 text-center text-xs leading-tight px-0.5 ${
                           isCurrent ? 'font-semibold text-gray-900 dark:text-gray-100' : isPast ? 'text-gray-600 dark:text-gray-400' : 'text-gray-400 dark:text-gray-500'
                         }`}
                       >
                         {cat.labelHu}
                       </p>
-                      <p className="mt-0.5 text-center text-[10px] text-gray-400 dark:text-gray-500 h-3">
+                      <p className="mt-0.5 text-center text-xs text-gray-400 dark:text-gray-500 h-3">
                         {entered ? format(new Date(entered), 'MMM d.', { locale: hu }) : ''}
                       </p>
                     </div>
@@ -303,7 +324,7 @@ export function EpisodeStageCard({
               </div>
             </div>
           ) : (
-            <div className="flex justify-between text-[10px] text-gray-400 dark:text-gray-500 mt-1 px-0.5">
+            <div className="flex justify-between text-xs text-gray-400 dark:text-gray-500 mt-1 px-0.5">
               <span>Kezdet</span>
               <span>Gondozás</span>
             </div>
@@ -336,7 +357,7 @@ export function EpisodeStageCard({
           href={episodeOverviewHref(patientId,activeEpisode?.id)}
           className="inline-flex items-center gap-1.5 mt-1 text-sm font-medium text-medical-primary hover:text-medical-primary-dark"
         >
-          Epizód és terv áttekintése
+          Kezelési terv és időpontok
           <ArrowRight className="w-3.5 h-3.5" />
         </a>
 

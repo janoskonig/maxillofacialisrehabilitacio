@@ -81,10 +81,10 @@ export function EpisodeClinicalFields({ content, dental, onChange, readOnly = fa
     setValue('meglevoFogak', typeof update === 'function' ? update(current) : update, { shouldDirty: true });
   };
 
-  return <div className="space-y-5" aria-label="Epizód klinikai kartonja">
+  return <div className="space-y-5" aria-label="Vizsgálati adatok">
     {!dentalOnly && <>
       <AnamnezisSection register={register} watch={watch} setValue={setValue} errors={form.formState.errors}
-        isViewOnly={disabled} alwaysEditing selectedIndok={watch('kezelesreErkezesIndoka')}
+        isViewOnly={disabled} alwaysEditing reviewMode selectedIndok={watch('kezelesreErkezesIndoka')}
         radioterapia={watch('radioterapia')} chemoterapia={watch('chemoterapia')} sectionErrors={{}} />
       <div className="card grid gap-3 sm:grid-cols-2">
         {([

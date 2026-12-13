@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { clinicDay } from '@/lib/appointment-navigation';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { format, startOfMonth, endOfMonth, addMonths, subMonths, addWeeks, subWeeks, addDays, subDays, startOfWeek, endOfWeek, eachDayOfInterval, isSameMonth, isToday, isSameDay } from 'date-fns';
 import { hu } from 'date-fns/locale';
@@ -33,6 +34,12 @@ interface CalendarViewProps {
 }
 
 export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
+  const [ready, setReady] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [missing, setMissing] = useState(false);
+  const requested = useRef<string | null>(null);
+  const onSelect = useRef(onAppointmentClick);
+  onSelect.current = onAppointmentClick;
   const [currentDate, setCurrentDate] = useState(new Date());
   const [viewType, setViewType] = useState<ViewType>('week');
   const [appointments, setAppointments] = useState<Appointment[]>([]);
@@ -46,13 +53,28 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
   const [selectedStatus, setSelectedStatus] = useState<string | null>(null);
   const [includeVirtual, setIncludeVirtual] = useState(false);
 
-  // Mobilon a vízszintesen görgő heti rács helyett a napi agenda-nézet az alapértelmezett
-  // (egymás alatti kártyák, prev/köv nap léptetés). Csak felcsatoláskor egyszer.
   useEffect(() => {
-    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches) {
-      setViewType('day');
-    }
+    const params = new URLSearchParams(window.location.search);
+    const view = params.get('view');
+    const date = params.get('date') || '';
+    const candidate = new Date(date + 'T12:00:00');
+    setCurrentDate(/^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(candidate.getTime()) ? candidate : new Date(clinicDay(new Date()) + 'T12:00:00'));
+    setViewType(view === 'month' || view === 'week' || view === 'day' ? view : window.matchMedia('(max-width: 767px)').matches ? 'day' : 'week');
+    setSelectedDentist(params.get('doctor') || null);
+    setSelectedStatus(params.get('status') || null);
+    setIncludeVirtual(params.get('virtual') === '1');
+    requested.current = params.get('appointmentId');
+    setReady(true);
   }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    const url = new URL(window.location.href);
+    const state = { date: format(currentDate, 'yyyy-MM-dd'), view: viewType, doctor: selectedDentist, status: selectedStatus, virtual: includeVirtual ? '1' : null };
+    Object.entries(state).forEach(([key, value]) => value ? url.searchParams.set(key, value) : url.searchParams.delete(key));
+    if (!requested.current) url.searchParams.delete('appointmentId');
+    window.history.replaceState(window.history.state, '', url);
+  }, [ready, currentDate, viewType, selectedDentist, selectedStatus, includeVirtual]);
 
   // Calculate date range based on view type
   const dateRange = useMemo(() => {
@@ -84,14 +106,17 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
 
   // Fetch appointments
   useEffect(() => {
+    if (!ready) return;
+    const controller = new AbortController();
     const fetchAppointments = async () => {
+      setMissing(false);
       setLoading(true);
       setError(null);
 
       try {
         const params = new URLSearchParams({
-          startDate: dateRange.start.toISOString(),
-          endDate: dateRange.end.toISOString(),
+          startDate: format(dateRange.start, "yyyy-MM-dd"),
+          endDate: format(addDays(dateRange.end, 1), "yyyy-MM-dd"),
           includeAvailableSlots: 'false',
         });
 
@@ -108,7 +133,7 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
         }
 
         const response = await fetch(`/api/appointments/calendar?${params.toString()}`, {
-          credentials: 'include',
+          credentials: 'include', signal: controller.signal,
         });
 
         if (!response.ok) {
@@ -116,20 +141,33 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
         }
 
         const data = await response.json();
+        if (controller.signal.aborted) return;
+        if (requested.current) {
+          const selected = (data.appointments || []).find((a: Appointment) => a.id === requested.current);
+          if (selected) onSelect.current?.(selected);
+          else setMissing(true);
+          requested.current = null;
+        }
         setAppointments(data.appointments || []);
         setAppointmentsByDate(data.appointmentsByDate || {});
         setVirtualAppointments(data.virtualAppointments || []);
         setVirtualAppointmentsByDate(data.virtualAppointmentsByDate || {});
       } catch (err) {
+        if (controller.signal.aborted) return;
+        setAppointments([]);
+        setAppointmentsByDate({});
+        setVirtualAppointments([]);
+        setVirtualAppointmentsByDate({});
         console.error('Error fetching appointments:', err);
         setError(err instanceof Error ? err.message : 'Hiba történt');
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
 
     fetchAppointments();
-  }, [dateRange.start, dateRange.end, selectedDentist, selectedStatus, includeVirtual]);
+    return () => controller.abort();
+  }, [ready, retry, dateRange.start, dateRange.end, selectedDentist, selectedStatus, includeVirtual]);
 
   // Orvosok listája (fogpótlástanász + sebész is), hogy mindenki láthassa a naptárt és szűrhessen orvosra
   useEffect(() => {
@@ -168,7 +206,7 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
   };
 
   const goToToday = () => {
-    setCurrentDate(new Date());
+    setCurrentDate(new Date(clinicDay(new Date()) + 'T12:00:00'));
   };
 
   // Tapping a day (esp. on mobile, where month cells only show a count) opens that
@@ -203,7 +241,7 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
   return (
     <div className="space-y-4">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between flex-wrap gap-3">
         <div className="flex items-center gap-2 sm:gap-4 flex-1 min-w-0">
           <button
             onClick={() => navigateDate('prev')}
@@ -219,7 +257,7 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
           >
             <ChevronRight className="w-5 h-5" />
           </button>
-          <h2 className="text-base sm:text-xl font-bold text-gray-900 dark:text-gray-100 min-w-0 flex-1 truncate">
+          <h2 className="text-base sm:text-xl font-bold text-gray-900 dark:text-gray-100 min-w-0 flex-1">
             {getDateLabel()}
           </h2>
           <button
@@ -230,34 +268,34 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
           </button>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap min-w-0">
           {/* View type switcher */}
           <div className="flex rounded-lg border border-gray-300 dark:border-gray-700 divide-x divide-gray-300 dark:divide-gray-700 overflow-hidden flex-1 sm:flex-initial">
             <button
-              onClick={() => setViewType('month')}
-              className={`px-3 py-1.5 text-sm font-medium transition-colors ${
+              aria-pressed={viewType === 'month'} onClick={() => setViewType('month')}
+              className={`min-h-11 flex-1 px-3 py-1.5 text-sm font-medium transition-colors ${
                 viewType === 'month'
-                  ? 'bg-blue-600 text-white'
+                  ? 'bg-medical-primary text-white'
                   : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700'
               }`}
             >
               Hónap
             </button>
             <button
-              onClick={() => setViewType('week')}
-              className={`px-3 py-1.5 text-sm font-medium transition-colors ${
+              aria-pressed={viewType === 'week'} onClick={() => setViewType('week')}
+              className={`min-h-11 flex-1 px-3 py-1.5 text-sm font-medium transition-colors ${
                 viewType === 'week'
-                  ? 'bg-blue-600 text-white'
+                  ? 'bg-medical-primary text-white'
                   : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700'
               }`}
             >
               Hét
             </button>
             <button
-              onClick={() => setViewType('day')}
-              className={`px-3 py-1.5 text-sm font-medium transition-colors ${
+              aria-pressed={viewType === 'day'} onClick={() => setViewType('day')}
+              className={`min-h-11 flex-1 px-3 py-1.5 text-sm font-medium transition-colors ${
                 viewType === 'day'
-                  ? 'bg-blue-600 text-white'
+                  ? 'bg-medical-primary text-white'
                   : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700'
               }`}
             >
@@ -291,16 +329,17 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
         </div>
       </div>
 
+      {missing && <p role="status">A hivatkozott időpont ebben a nézetben nem található.</p>}
       {/* Error message */}
       {error && (
         <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 px-4 py-3 rounded">
-          {error}
+          {error} <button type="button" className="btn-secondary" onClick={() => setRetry(v => v + 1)}>Újrapróbálás</button>
         </div>
       )}
 
       {/* Bal sáv (asztali) + naptár-nézet */}
-      <div className="lg:grid lg:grid-cols-[248px_minmax(0,1fr)] lg:gap-4 lg:items-start">
-        <aside className="hidden lg:flex lg:flex-col lg:gap-4 lg:sticky lg:top-4">
+      {!loading && !error && <div className="xl:grid xl:grid-cols-[224px_minmax(0,1fr)] xl:gap-4 xl:items-start">
+        <aside className="hidden xl:flex xl:flex-col lg:gap-4 lg:sticky lg:top-4">
           <MiniMonth
             currentDate={currentDate}
             appointmentsByDate={appointmentsByDate}
@@ -357,7 +396,7 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
             />
           )}
         </div>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -444,4 +483,3 @@ function CalendarLegend() {
     </div>
   );
 }
-

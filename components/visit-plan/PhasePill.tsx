@@ -58,7 +58,7 @@ export function PhasePill({
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, isDragging } = useDraggable({
     id: `phase:${step.id}`,
     data: { type: 'phase', stepId: step.id, visitId: step.visitId },
-    disabled: dragDisabled || pending,
+    disabled: dragDisabled || pending || displayStatus==='completed',
   });
   // Csak a pointer-húzás él a kockán; a billentyűs alternatíva a menü
   // „Áthelyezés" pontja (Enter/Space így a menüt nyitja, nem húzást indít).
@@ -108,7 +108,7 @@ export function PhasePill({
   const muted = displayStatus === 'completed' || displayStatus === 'skipped';
   const targets = visits
     .map((v, idx) => ({ v, idx }))
-    .filter(({ v }) => v.id !== step.visitId);
+    .filter(({ v }) => v.id !== step.visitId && !v.appointmentStatus);
 
   const pillClass = `group inline-flex items-center gap-1.5 max-w-full pl-2 pr-2.5 py-1 rounded-full border text-sm transition-colors select-none ${
     isNext
@@ -132,13 +132,13 @@ export function PhasePill({
         triggerRef={setActivatorNodeRef}
         triggerProps={{ ...attributes, ...pointerListeners, role: undefined }}
         trigger={
-          <span className="inline-flex items-center gap-1.5 min-w-0">
+          <span className="inline-flex flex-wrap items-center gap-1.5 min-w-0">
             <StatusIcon className={`w-3.5 h-3.5 shrink-0 ${config.color}`} aria-hidden />
-            <span className={`truncate ${displayStatus === 'skipped' ? 'line-through' : ''}`}>{label}</span>
+            <span className={`break-words text-left ${displayStatus === 'skipped' ? 'line-through' : ''}`}>{label}</span>
             {scope && (
-              <span className="text-[11px] text-teal-700 dark:text-teal-300 shrink-0">{scope}</span>
+              <span className="text-sm text-teal-700 dark:text-teal-300 shrink-0">{scope}</span>
             )}
-            <span className="text-[11px] text-gray-400 dark:text-gray-500 shrink-0 tabular-nums">
+            <span className="text-sm text-gray-600 dark:text-gray-300 shrink-0 tabular-nums">
               {step.durationMinutes}′
             </span>
             {step.status === 'pending' && step.lostAppointment && (
@@ -211,7 +211,7 @@ export function PhasePill({
                   <span className="text-xs text-gray-500 dark:text-gray-400">perc</span>
                 </div>
                 {duration > LONG_DURATION_MINUTES && (
-                  <p className="text-[11px] text-amber-600 dark:text-amber-400 px-1">
+                  <p className="text-sm text-amber-600 dark:text-amber-400 px-1">
                     Szokatlanul hosszú időtartam — ellenőrizze, hogy valóban egy alkalomra szánja.
                   </p>
                 )}
@@ -292,15 +292,15 @@ export function PhasePill({
             <div>
               <div className="px-2 pt-1.5 pb-1">
                 <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">{label}</p>
-                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                <p className="text-sm text-gray-500 dark:text-gray-400">
                   {config.label}
                   {isChild && primaryLabel ? ` · az alkalom blokkjában (${primaryLabel})` : ''}
                 </p>
               </div>
-              <MenuItem onClick={() => setView('scope')}>
+              <MenuItem disabled={displayStatus==='completed'} onClick={() => setView('scope')}>
                 <Ruler className="w-3.5 h-3.5" /> Hatókör és időtartam
               </MenuItem>
-              <MenuItem onClick={() => setView('move')}>
+              <MenuItem disabled={displayStatus==='completed'} onClick={() => setView('move')}>
                 <ArrowRightLeft className="w-3.5 h-3.5" /> Áthelyezés másik alkalomba
               </MenuItem>
               {canDelegate && (
@@ -323,7 +323,7 @@ export function PhasePill({
                   <Undo2 className="w-3.5 h-3.5" /> Mégsem kész
                 </MenuItem>
               )}
-              <MenuItem tone="danger" onClick={() => { actions.onDelete(); done(); }}>
+              <MenuItem tone="danger" disabled={displayStatus==='completed'} onClick={() => { actions.onDelete(); done(); }}>
                 <Trash2 className="w-3.5 h-3.5" /> Elhagyom a tervből
               </MenuItem>
             </div>

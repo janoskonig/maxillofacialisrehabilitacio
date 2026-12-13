@@ -17,11 +17,12 @@ export function buildDentalExportContent(patient: Partial<Patient>) {
   const rows = [...UPPER_ROW, ...LOWER_ROW].map((number) => {
     const key = String(number);
     const normalized = normalizeToothData(fogak[key]);
+    const hasRecordedBase = !!normalized?.base || ['D', 'F', 'M'].includes(normalized?.status ?? '');
     const explicit = normalized != null && Object.keys(normalized).length > 0;
     const condition = readConditions(fogak[key]);
     const parts: string[] = [];
     if (explicit) {
-      if (normalized?.base || normalized?.status) {
+      if (hasRecordedBase) {
         parts.push(condition.base === 'sound' && hasCaries(condition) ? 'Természetes fog' : BASE_LABELS[condition.base] ?? 'Ismeretlen alapállapot');
       }
       if (hasCaries(condition)) parts.push('Szuvasodás');
@@ -35,8 +36,8 @@ export function buildDentalExportContent(patient: Partial<Patient>) {
     }
     return {
       number, explicit, detail: parts.join('; '),
-      code: !hasStatus ? '?' : !explicit ? 'É*' : condition.base === 'sound' && hasCaries(condition) ? 'D' :
-        !normalized?.base && !normalized?.status ? '?' : `${DENTAL_CODES[condition.base] ?? '?'}${hasCaries(condition) ? '+D' : ''}`,
+      code: !explicit ? '?' : condition.base === 'sound' && hasCaries(condition) ? 'D' :
+        !hasRecordedBase || (condition.base === 'sound' && normalized?.base !== 'sound') ? '?' : `${DENTAL_CODES[condition.base] ?? '?'}${hasCaries(condition) ? '+D' : ''}`,
       base: condition.base,
     };
   });
@@ -44,7 +45,7 @@ export function buildDentalExportContent(patient: Partial<Patient>) {
   const index = computeDMFT(filtered);
   const notes = [
     'A dokumentum a jelenleg mentett odontogramot mutatja; az export kelte nem a vizsgálat dátuma.',
-    hasStatus ? 'É*: az adatlap alapértelmezett ép jelölése; nincs külön fogszintű bejegyzés.' : 'Nincs rögzített fogazati státusz.',
+    hasStatus ? 'A kérdőjel a külön nem dokumentált alapállapotot jelöli.' : 'Nincs rögzített fogazati státusz.',
     'A D/F/M összesítés az adatlap jelöléseiből számított érték; a foghiány okát nem állapítja meg.',
   ];
   return { hasStatus, rows, index, notes };

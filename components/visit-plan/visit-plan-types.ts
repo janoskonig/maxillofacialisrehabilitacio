@@ -147,7 +147,7 @@ export const JAW_SCOPE_LABELS: Record<string, string> = {
 };
 
 export function formatShortDate(iso: string): string {
-  return new Date(iso).toLocaleDateString('hu-HU', { month: 'short', day: 'numeric' });
+  return new Date(iso).toLocaleDateString('hu-HU', { timeZone:'Europe/Budapest', month: 'short', day: 'numeric' });
 }
 
 export function formatWaitDays(days: number): string {
@@ -246,7 +246,7 @@ export function mapUnattachedAppointments(rows: unknown[] | undefined): Unattach
 }
 
 export function formatShortDateTime(iso: string): string {
-  return new Date(iso).toLocaleString('hu-HU', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return new Date(iso).toLocaleString('hu-HU', { timeZone:'Europe/Budapest', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 export function mapCatalogResponse(rows: unknown[] | undefined): PaletteItem[] {
@@ -421,17 +421,18 @@ export function summarizeVisitStatus(phases: EpisodeStep[]): VisitStatusSummary 
 
 /**
  * Az alkalom összideje percben: a vizit planned_duration_minutes felülírása,
- * különben a nem kihagyott tag-fázisok duration_minutes összege. Az összevont
- * (merged) gyerekek percét nem adjuk hozzá — a primary sor perce a foglalható
- * blokk egésze.
+ * különben az összes nyitott tag perce, az összevont tagokat is beleértve.
+ * Ugyanazt az időt foglalja a next-step-engine és a slot-intent-projector.
+ * Már lezárt alkalomnál a ténylegesen teljesített tagok hossza látszik.
  */
 export function visitTotalMinutes(
   visit: Pick<EpisodeVisit, 'plannedDurationMinutes'> | null,
   phases: EpisodeStep[]
 ): number | null {
   if (visit?.plannedDurationMinutes != null) return visit.plannedDurationMinutes;
-  const sum = phases
-    .filter((p) => p.status !== 'skipped' && !p.mergedIntoStepId)
+  const open = phases.filter((p) => p.status === 'scheduled' || p.status === 'pending');
+  const relevant = open.length ? open : phases.filter((p) => p.status === 'completed');
+  const sum = relevant
     .reduce((acc, p) => acc + (Number.isFinite(p.durationMinutes) ? p.durationMinutes : 0), 0);
   return sum > 0 ? sum : null;
 }
@@ -559,4 +560,14 @@ export function parseTeethInput(text: string): string[] {
         .filter((t) => /^\d{1,2}$/.test(t))
     )
   );
+}
+
+/** Keep the requested work and the reserved time distinct even after a merge. */
+export function visitTimeConflict(visit: EpisodeVisit, phases: EpisodeStep[]): string | null {
+  if (!visitHasOpenAppointment(visit) || !visit.appointmentStart || !visit.appointmentEnd) return null;
+  const reserved = (Date.parse(visit.appointmentEnd)-Date.parse(visit.appointmentStart))/60000;
+  const requested = Math.max(visitTotalMinutes(null, phases) ?? 0, visit.plannedDurationMinutes ?? 0);
+  return reserved > 0 && requested > reserved
+    ? 'A tervezett '+requested+' perc nem fér a lefoglalt '+reserved+' percbe. Ellenőrizd az időpontot.'
+    : null;
 }

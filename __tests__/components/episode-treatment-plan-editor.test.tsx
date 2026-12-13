@@ -30,10 +30,10 @@ describe('Episode treatment plan editor', () => {
     await screen.findByText(/A fogpótlások köre megváltozott/);
     expect(screen.getByLabelText('Felső állcsont kezelési terve')).toBeTruthy();expect(screen.getByLabelText('Alsó állcsont kezelési terve')).toBeTruthy();
     expect(state).toHaveBeenLastCalledWith({dirty:false,saving:false});
-    expect((screen.getByRole('button',{name:'Kezelési terv mentése'}) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button',{name:'Piszkozat mentése'}) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByLabelText('Ezt a tervváltozatot jóváhagyom') as HTMLInputElement).disabled).toBe(false);
     fireEvent.click(screen.getByLabelText('Ezt a tervváltozatot jóváhagyom'));
-    fireEvent.click(screen.getByRole('button',{name:'Kezelési terv mentése'}));await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button',{name:'Klinikai terv jóváhagyása'}));await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(2));
     expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({treatmentPlanUpper:'Eredeti terv',treatmentPlanLower:'Alsó terv',clinical:{approved:true}});
   });
   it('preserves a failed draft for retry', async () => {
@@ -57,6 +57,38 @@ describe('Episode treatment plan editor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Áttekintett terv mentése' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
     expect(JSON.parse(fetch.mock.calls[2][1].body).expectedVersion).toBe(4);
+  });
+  it('keeps new clinical details and an untouched jaw on retry after a competing text edit',async()=>{
+    const initial={...saved,clinicalPlan:{baselineStateId:'old',treatments:[],approved:false}};
+    const updated={...initial,version:4,treatmentPlanLower:'Friss alsó',states:[{id:'fresh',occurred_on:'2026-01-01',source:'Új státusz'}],
+      clinicalPlan:{baselineStateId:'fresh',treatments:[{toothNumber:14,treatmentCode:'korona'}],approved:false}};
+    const fetch=vi.fn().mockResolvedValueOnce(response(initial)).mockResolvedValueOnce(response(updated,409,'TREATMENT_PLAN_CONFLICT')).mockResolvedValueOnce(response({...updated,version:5}));
+    vi.stubGlobal('fetch',fetch);
+    await mount();
+    fireEvent.change(screen.getByLabelText('Felső állcsont kezelési terve'),{target:{value:'Saját felső'}});
+    fireEvent.click(screen.getByRole('button',{name:'Kezelési terv mentése'}));
+    await screen.findByText(/Fogankénti beavatkozások · 14 – Korona/);
+    expect((screen.getByLabelText('Alsó állcsont kezelési terve') as HTMLTextAreaElement).value).toBe('Friss alsó');
+    fireEvent.click(screen.getByRole('button',{name:'Áttekintett terv mentése'}));
+    await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(3));
+    expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({
+      expectedVersion:4,treatmentPlanUpper:'Saját felső',treatmentPlanLower:'Friss alsó',clinical:updated.clinicalPlan,
+    });
+  });
+  it('blocks silent overwrite if both clinicians changed the clinical plan',async()=>{
+    const initial={...saved,clinicalPlan:{baselineStateId:null,treatments:[],approved:false}};
+    const updated={...initial,version:4,clinicalPlan:{baselineStateId:'fresh',treatments:[{toothNumber:14,treatmentCode:'korona'}],approved:false}};
+    const fetch=vi.fn().mockResolvedValueOnce(response(initial)).mockResolvedValueOnce(response(updated,409,'TREATMENT_PLAN_CONFLICT'));
+    vi.stubGlobal('fetch',fetch);
+    await mount();
+    fireEvent.click(screen.getByRole('button',{name:'Beavatkozás hozzáadása'}));
+    fireEvent.click(screen.getByRole('button',{name:'Kezelési terv mentése'}));
+    await screen.findByText(/Mindketten módosítottátok/);
+    expect((screen.getByLabelText('1. beavatkozás fogszáma') as HTMLInputElement).value).toBe('11');
+    expect((screen.getByRole('button',{name:'Kezelési terv mentése'}) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button',{name:'Saját piszkozat elvetése és újratöltés'}));
+    expect((screen.getByLabelText('1. beavatkozás fogszáma') as HTMLInputElement).value).toBe('14');
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
   it('shows a read-only saved plan without edit controls', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response()));
@@ -145,4 +177,26 @@ describe('Episode treatment plan editor', () => {
     expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({planVersionId:newId,mode:'self_pay',reason:'Az új terv finanszírozása'});
   });
 
+});
+
+it('offers one common draft before the first device without touching visits',async()=>{
+  const plan={...saved,treatmentPlanUpper:null,treatmentPlanLower:null,version:0};
+  const fetch=vi.fn().mockResolvedValueOnce(response(plan)).mockResolvedValueOnce(response({...plan,treatmentPlan:'Közös leírás',version:1}));
+  vi.stubGlobal('fetch',fetch);
+  render(<EpisodeTreatmentPlanEditor episodeId="ep1" canEdit unified/>);
+  const input=await screen.findByLabelText('Tervezett ellátás');
+  expect(screen.queryByLabelText('Felső állcsont kezelési terve')).toBeNull();
+  fireEvent.change(input,{target:{value:'Közös leírás'}});
+  fireEvent.click(screen.getByRole('button',{name:'Piszkozat mentése'}));
+  await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(2));
+  expect(fetch.mock.calls.map(c=>c[0])).toEqual(['/api/episodes/ep1/treatment-plan','/api/episodes/ep1/treatment-plan']);
+  expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({treatmentPlan:'Közös leírás',expectedVersion:0,clinical:{approved:false}});
+});
+
+it('continues a prior repair only in an empty draft for the matching appliance',async()=>{
+  const plan={...saved,treatmentPlanUpper:null,treatmentPlanLower:null,version:0,jaw:'also',prosthesisId:'p'};
+  const fetch=vi.fn().mockResolvedValueOnce(response(plan));vi.stubGlobal('fetch',fetch);
+  render(<EpisodeTreatmentPlanEditor episodeId="ep1" canEdit unified repair={{prosthesis_id:'p',plan:'Javítási terv'}}/>);
+  await waitFor(()=>expect((screen.getByLabelText('Alsó állcsont kezelési terve') as HTMLTextAreaElement).value).toBe('Javítási terv'));
+  expect(fetch).toHaveBeenCalledTimes(1);
 });

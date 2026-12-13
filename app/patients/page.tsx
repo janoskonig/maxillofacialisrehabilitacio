@@ -7,7 +7,7 @@ import { Patient } from "@/lib/types";
 import { searchPatients } from "@/lib/storage";
 import { PatientList } from "@/components/PatientList";
 import { useToast } from "@/contexts/ToastContext";
-import { Plus, Search, Filter, RotateCcw } from "lucide-react";
+import { Plus, Search, Filter, RotateCcw, X } from "lucide-react";
 import { IntakeRecommendationBadge } from "@/components/widgets/IntakeRecommendationBadge";
 import { getCurrentUser } from "@/lib/auth";
 import { AppShell } from "@/components/layout/AppShell";
@@ -181,7 +181,7 @@ const ADDITIONAL_FILTERS: Array<{
   { value: "missing_docs", label: "Hiányzó dokumentum" },
   { value: "stale_stage", label: "60+ napja nem lépett tovább" },
   { value: "no_doctor", label: "Nincs kezelőorvos", adminOnly: true },
-  { value: "no_active_episode", label: "Nincs aktív epizód" },
+  { value: "no_active_episode", label: "Nincs aktív kezelés" },
 ];
 
 export default function PatientsPage() {
@@ -206,6 +206,7 @@ export default function PatientsPage() {
   const [userRole, setUserRole] = useState<UserRoleType>("admin");
   const [isAuthorized, setIsAuthorized] = useState(false);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [filtersInitialized, setFiltersInitialized] = useState(false);
   const [filterCounts, setFilterCounts] = useState<PatientFilterCounts | null>(
     null,
@@ -265,6 +266,8 @@ export default function PatientsPage() {
               : defaultScope
           : "all";
 
+        // A saved link describes the complete filter state, including cleared filters.
+        if (urlParams.has("scope")) stored = {};
         const urlQuickView = urlParams.get("phase");
         const storedQuickView =
           typeof stored.quickView === "string" ? stored.quickView : null;
@@ -397,7 +400,7 @@ export default function PatientsPage() {
         if (additionalFilters.length > 0)
           url.searchParams.set("filters", additionalFilters.join(","));
         else url.searchParams.delete("filters");
-        window.history.replaceState({}, "", url.toString());
+        window.history.replaceState(window.history.state, "", url.toString());
         try {
           window.localStorage.setItem(
             FILTER_PREFERENCES_KEY,
@@ -566,6 +569,18 @@ export default function PatientsPage() {
     quickView !== "all" ||
     additionalFilters.length > 0;
 
+  const activeFilters: { label: string; remove: ListAction }[] = [];
+  if (scope === "mine") activeFilters.push({label: "Saját betegeim", remove: {type: "SET_SCOPE", scope: "all"}});
+  if (quickView !== "all") activeFilters.push({
+    label: QUICK_VIEWS.find(item => item.value === quickView)!.label,
+    remove: {type: "SET_QUICK_VIEW", quickView: "all"},
+  });
+  for (const filter of ADDITIONAL_FILTERS) {
+    if (additionalFilters.includes(filter.value)) activeFilters.push({
+      label: filter.label, remove: {type: "TOGGLE_ADDITIONAL_FILTER", filter: filter.value},
+    });
+  }
+
   return (
     <AppShell
       title="Betegek"
@@ -601,14 +616,29 @@ export default function PatientsPage() {
               <input
                 type="search"
                 aria-label="Keresés a betegek között"
-                placeholder="Keresés név, TAJ szám vagy telefon alapján..."
+                placeholder="Név, TAJ vagy telefonszám"
                 value={searchInput}
+                autoComplete="off"
                 onChange={handleSearchChange}
                 className="form-input pl-12 py-3 text-base"
               />
             </div>
+            <div className="flex items-center flex-wrap gap-2">
+              <button type="button" className="btn-secondary inline-flex items-center gap-2 px-3" aria-expanded={filterOpen} aria-controls="patient-filters" onClick={() => setFilterOpen(v => !v)}>
+                <Filter size={16}/> Szűrők {activeFilters.length > 0 && '(' + activeFilters.length + ')'}
+              </button>
+              {activeFilters.map(filter => (
+                <button key={filter.label} className="flex gap-2 items-center min-h-11 rounded-lg bg-[#ddf3ee] dark:bg-teal-950 px-3 text-medical-primary text-sm font-medium" type="button" aria-label={filter.label + ' szűrő törlése'} onClick={() => dispatch(filter.remove)}>
+                  {filter.label} <X size={16} />
+                </button>
+              ))}
+              {activeFilters.length > 0 && <button type="button" className="min-h-11 text-sm font-medium text-medical-primary underline" onClick={() => dispatch({type:"RESET_FILTERS",defaultScope:"all"})}>
+                {listStatus === "success" && totalPatients === 0 ? "Keresés az összes elérhető beteg között" : "Keresés szűrők nélkül"}
+              </button>}
+            </div>
             <section
-              className="card p-3 sm:p-4 space-y-3"
+              id="patient-filters" hidden={!filterOpen}
+              className="card !p-3 sm:!p-4 space-y-3 [&_button]:min-h-11 [&_summary]:min-h-11"
               aria-label="Beteglista szűrők"
             >
               {canUseOwnScope && (

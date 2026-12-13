@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { UseFormRegister, UseFormWatch, UseFormSetValue, FieldErrors } from 'react-hook-form';
 import { Patient } from '@/lib/types';
-import { formatDateForInput, calculateAge } from '@/lib/dateUtils';
+import { calculateAge } from '@/lib/dateUtils';
 import { requiresGuardian } from '@/lib/legal/legal-capacity';
 import { MapPin } from 'lucide-react';
 import { format } from 'date-fns';
@@ -97,8 +97,8 @@ export function SzemelyesAdatokSection({
             <DatePicker
               selected={szuletesiDatum ? new Date(szuletesiDatum || '') : null}
               onChange={(date: Date | null) => {
-                const formatted = date ? formatDateForInput(date.toISOString().split('T')[0]) : '';
-                setValue('szuletesiDatum', formatted, { shouldValidate: true });
+                const formatted = date ? format(date, 'yyyy-MM-dd') : '';
+                setValue('szuletesiDatum', formatted, { shouldValidate: true, shouldDirty: true });
               }}
               placeholder="Válasszon dátumot"
               disabled={isViewOnly}
@@ -128,7 +128,7 @@ export function SzemelyesAdatokSection({
                 <DatePicker
                   selected={halalDatum ? new Date(halalDatum || '') : null}
                   onChange={(date: Date | null) => {
-                    const formatted = date ? formatDateForInput(date.toISOString().split('T')[0]) : '';
+                    const formatted = date ? format(date, 'yyyy-MM-dd') : '';
                     setValue('halalDatum', formatted, { shouldValidate: true });
                   }}
                   placeholder="Válasszon dátumot"

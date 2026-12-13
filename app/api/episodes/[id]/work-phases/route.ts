@@ -1,3 +1,4 @@
+import { PLAN_TREATMENT_LABELS } from '@/lib/episode-treatment-plan';
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
 import { authedHandler, roleHandler } from '@/lib/api/route-handler';
@@ -57,14 +58,17 @@ export const GET = authedHandler(async (_req, { auth, params }) => {
     return NextResponse.json({ error: 'Epizód nem található' }, { status: 404 });
   }
 
-  const autoRepair = await autoRepairSchedulingIntegrity(pool, episodeId, {
+  // The combined clinical chart is a viewer until an explicit scheduling action.
+  // Legacy scheduling clients retain their original reconciliation behaviour.
+  const readOnly = _req.headers?.get('X-Plan-Read-Only') === '1';
+  const autoRepair = readOnly ? null : await autoRepairSchedulingIntegrity(pool, episodeId, {
     changedBy: `auto-repair (${auth.email ?? auth.userId ?? 'ismeretlen'})`,
     trigger: 'work-phases GET',
   });
 
   let planSlide: PlanSlideResult | null = null;
   try {
-    planSlide = await slidePlanOntoAppointmentsTx(pool, episodeId, auth.email ?? auth.userId ?? 'unknown');
+    if (!readOnly) planSlide = await slidePlanOntoAppointmentsTx(pool, episodeId, auth.email ?? auth.userId ?? 'unknown');
   } catch (err) {
     // Nem blokkoló: a terv olvasható marad, a rácsúszás a következő olvasáskor újra próbálkozik.
     logger.error('[work-phases GET] a terv rácsúsztatása sikertelen:', err);
@@ -143,9 +147,17 @@ export const POST = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász']
     durationMinutes: rawDuration,
     defaultDaysOffset: rawOffset,
     label,
+    planTreatment,
     visitId: rawVisitId,
     daysOffset: rawVisitGap,
   } = body;
+
+  if (planTreatment != null && (!Number.isInteger(planTreatment.toothNumber) ||
+      !/^[1-4][1-8]$/.test(String(planTreatment.toothNumber)) ||
+      typeof planTreatment.treatmentCode!=='string' || !Object.prototype.hasOwnProperty.call(PLAN_TREATMENT_LABELS,planTreatment.treatmentCode) ||
+      rawWp || legacyCode)) {
+    return NextResponse.json({error:'Érvénytelen tervezett beavatkozás.'},{status:400});
+  }
 
   const rawWorkPhaseCode = typeof rawWp === 'string' ? rawWp : typeof legacyCode === 'string' ? legacyCode : '';
 
@@ -252,6 +264,29 @@ export const POST = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász']
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    // Only copy an explicitly selected item from this treatment's latest saved
+    // version. Never add anything to the patient's observed dental state.
+    if (planTreatment) {
+      const {toothNumber,treatmentCode}=planTreatment;
+      await client.query('SELECT id FROM patient_episodes WHERE id=$1 FOR UPDATE',[episodeId]);
+      const current=await client.query(
+        'SELECT version,content FROM prosthesis_plan_versions WHERE episode_id=$1 ORDER BY version DESC LIMIT 1',[episodeId]);
+      const source=current.rows[0];
+      if (!source?.content?.treatments?.some((item:{toothNumber:number;treatmentCode:string})=>
+        item.toothNumber===toothNumber && item.treatmentCode===treatmentCode)) {
+        await client.query('ROLLBACK');
+        return NextResponse.json({error:'A mentett terv időközben megváltozott. Ellenőrizd a kiválasztott beavatkozást.'},{status:409});
+      }
+      customLabel=PLAN_TREATMENT_LABELS[treatmentCode]+' – '+toothNumber;
+      const existing=await client.query(
+        "SELECT id FROM episode_work_phases WHERE episode_id=$1 AND custom_label=$2 AND status<>'skipped' LIMIT 1",
+        [episodeId,customLabel]);
+      if (existing.rowCount) {
+        await client.query('ROLLBACK');
+        return NextResponse.json({error:'Ez a beavatkozás már szerepel az alkalmak között.'},{status:409});
+      }
+      createdVia='a klinikai terv '+source.version+'. változatából';
+    }
     let visitIdToUse: string;
     if (targetVisitId) {
       const target = await client.query(
@@ -289,6 +324,10 @@ export const POST = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász']
       [episodeId, workPhaseCode, nextIdx, phasePool, durationMinutes, defaultDaysOffset, nextSeq, customLabel, visitIdToUse]
     );
     insertedId = String(inserted.rows[0].id);
+    if (planTreatment) {
+      await client.query('INSERT INTO episode_work_phase_teeth (episode_work_phase_id, tooth_number) VALUES ($1, $2)',
+        [insertedId, String(planTreatment.toothNumber)]);
+    }
     if (targetVisitId) {
       // A sorrend igazsága az EWP COALESCE(seq, pathway_order_index) — meglévő
       // alkalomba szúrva a fázis-seq az alkalom-sorrendet kövesse (a friss sor

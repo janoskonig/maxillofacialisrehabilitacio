@@ -12,11 +12,11 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { Patient } from "@/lib/types";
-import { EmptyState } from "./ui/EmptyState";
 import { useStaffTaskSummary } from "@/hooks/useStaffTaskSummary";
 import { useStaffInboxSummary } from "@/hooks/useStaffInboxSummary";
 
 interface DashboardData {
+  tasks?: Array<{ id: string; title: string; patientId?: string; patientName?: string }>;
   nextAppointments: any[];
   pendingAppointments: any[];
   newRegistrations: any[];
@@ -57,7 +57,7 @@ export function Dashboard({ showAppointments = true }: DashboardProps) {
     setLoading(true);
     setError(null);
     try {
-      const response = await fetch("/api/dashboard", {
+      const response = await fetch(showAppointments ? "/api/dashboard" : "/api/dashboard?compact=1", {
         credentials: "include",
       });
       if (!response.ok) throw new Error("Teendők nem tölthetők be.");
@@ -67,7 +67,7 @@ export function Dashboard({ showAppointments = true }: DashboardProps) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [showAppointments]);
 
   useEffect(() => {
     void refreshData();
@@ -85,7 +85,7 @@ export function Dashboard({ showAppointments = true }: DashboardProps) {
     );
   }
 
-  const openTasks = taskSummary?.totalOpen ?? 0;
+  const openTasks = taskSummary?.totalOpen ?? data.tasks?.length ?? 0;
   const unreadMessages =
     (inboxSummary?.patientUnread ?? 0) + (inboxSummary?.doctorUnread ?? 0);
 
@@ -104,8 +104,16 @@ export function Dashboard({ showAppointments = true }: DashboardProps) {
   return (
     <section className="space-y-3 md:space-y-4" aria-label="Teendőim">
       <h2 className="text-heading-3">Teendőim</h2>
+      {Boolean(data.tasks?.length) && <ul className="divide-y divide-slate-200 dark:divide-gray-700">
+        {data.tasks?.map(task => <li key={task.id}>
+          <Link className="min-h-11 flex items-center justify-between gap-2 py-3 text-sm [overflow-wrap:anywhere] hover:underline" href={task.patientId ? `/patients/${task.patientId}/view` : "/tasks"}>
+            <span className="min-w-0"><span className="font-semibold block">{task.title}</span>{task.patientName}</span>
+            <ChevronRight className="shrink-0 w-4 h-4" />
+          </Link>
+        </li>)}
+      </ul>}
 
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 empty:hidden">
         <RemoteDataState
           status={tasksLoading ? "loading" : taskSummary ? "success" : "error"}
           label="A feladatösszesítő"
@@ -122,11 +130,7 @@ export function Dashboard({ showAppointments = true }: DashboardProps) {
         </RemoteDataState>
       </div>
       {nothingToDo ? (
-        <EmptyState
-          icon={CheckCircle2}
-          title="Nincs nyitott teendő."
-          description="Nincs jóváhagyásra váró kérés, nyitott feladat vagy olvasatlan üzenet."
-        />
+        <p className="text-sm flex items-center gap-2 text-slate-600 dark:text-slate-300"><CheckCircle2 size={18} />Nincs nyitott teendő.</p>
       ) : (
         <>
           {hasChips && (

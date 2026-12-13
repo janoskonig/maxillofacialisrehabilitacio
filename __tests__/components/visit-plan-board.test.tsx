@@ -19,10 +19,12 @@ import '@testing-library/jest-dom/vitest';
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
+import { ToastContainer } from '@/components/ToastContainer';
 import { ToastProvider } from '@/contexts/ToastContext';
 import { EpisodeStepsManager } from '@/components/EpisodeStepsManager';
 import { _resetPlanBoardCachesForTests } from '@/components/visit-plan/usePlanBoard';
 
+vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams(window.location.search) }));
 vi.mock('@/components/PlanValidationPanel', () => ({
   PlanValidationPanel: () => <div data-testid="plan-validation" />,
 }));
@@ -282,9 +284,10 @@ function installFetchMock(opts: {
   return { fetchMock, calls };
 }
 
-function renderManager(extra: { canEditPalette?: boolean; presentation?: 'editor' | 'workspace' } = {}) {
+function renderManager(extra: { clinicalTreatments?:Array<{toothNumber:number;treatmentCode:string}>; canEditPalette?: boolean; presentation?: 'editor' | 'workspace' } = {}) {
   return render(
     <ToastProvider>
+      <ToastContainer/>
       <EpisodeStepsManager episodeId={EPISODE_ID} carePathwayId={null} episodePathways={[]} {...extra} />
     </ToastProvider>
   );
@@ -307,6 +310,7 @@ async function openPillMenu(label: string) {
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState({}, '', '/');
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   _resetPlanBoardCachesForTests();
@@ -531,7 +535,7 @@ describe('Puzzle v2 — kéthasábos vizit-tábla', () => {
     expect(within(screen.getByTestId('visit-row-v1')).getByTestId('visit-total-minutes').textContent).toBe('30′');
   });
 
-  it('a blokk alá vont tagja is kocka a primary mellett, nem számít az összidőbe', async () => {
+  it('az összevont tag ugyanabban az alkalomban a foglalási időbe is beleszámít', async () => {
     installFetchMock({
       visits: [makeVisit({ id: 'v1', seq: 0 })],
       workPhases: [
@@ -542,7 +546,7 @@ describe('Puzzle v2 — kéthasábos vizit-tábla', () => {
     renderManager();
     const row = await screen.findByTestId('visit-row-v1');
     expect(within(row).getByTestId('phase-pill-w2')).toBeTruthy();
-    expect(within(row).getByTestId('visit-total-minutes').textContent).toBe('45′');
+    expect(within(row).getByTestId('visit-total-minutes').textContent).toBe('85′');
   });
 
   it('vizit nélküli (backfill előtti) sor a besorolatlan szakaszban jelenik meg', async () => {
@@ -594,7 +598,7 @@ describe('Puzzle v2 — a váz: az alkalom időpontja', () => {
     renderManager();
     const row = await screen.findByTestId('visit-row-v1');
     expect(within(row).getByTestId('visit-appointment-chip')).toBeTruthy();
-    expect(within(row).getByText(/Foglalt időpont tartalom nélkül/)).toBeTruthy();
+    expect(within(row).getByText(/Foglalt időpont. Adj hozzá munkafázist./)).toBeTruthy();
     expect(within(row).getByText('Foglalva')).toBeTruthy();
   });
 
@@ -610,6 +614,8 @@ describe('Puzzle v2 — a váz: az alkalom időpontja', () => {
     fireEvent.click(within(strip).getByRole('button', { name: /hozzárendelése alkalomhoz/ }));
     const menu = await screen.findByRole('menu');
     fireEvent.click(within(menu).getByRole('menuitem', { name: /1\. alkalom/ }));
+    expect(calls.some(c=>c.method==='POST')).toBe(false);
+    fireEvent.click(await screen.findByRole('button',{name:'Hozzárendelés'}));
     await waitFor(() => {
       const post = calls.find(
         (c) => c.url === `/api/episodes/${EPISODE_ID}/visits/v1/attach-appointment` && c.method === 'POST'
@@ -730,5 +736,44 @@ describe('Everyday treatment workspace', () => {
     expect(screen.getByText('Időpont lefoglalva')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Kezelések megadása' }));
     await screen.findByTestId('phase-palette');
+  });
+});
+
+it('places a saved tooth intervention into the chosen visit without a clinical write',async()=>{
+  const {calls}=installFetchMock(TWO_VISITS);
+  renderManager({clinicalTreatments:[{toothNumber:12,treatmentCode:'korona'}]});
+  await screen.findByTestId('visit-row-v1');
+  fireEvent.click(screen.getByRole('button',{name:'1. alkalom kiválasztása'}));
+  fireEvent.click(screen.getByRole('button',{name:'Korona – 12'}));
+  await waitFor(()=>expect(calls.find(c=>c.method==='POST')?.body).toMatchObject({
+    visitId:'v1',planTreatment:{toothNumber:12,treatmentCode:'korona'}
+  }));
+  expect(calls.some(c=>c.url.includes('/treatment-plan'))).toBe(false);
+});
+
+
+describe('Újrafoglalás a mai rendelésből', () => {
+  it('a megadott munkafázishoz tartozó alkalmat nyitja ki művelet nélkül', async () => {
+    window.history.replaceState({}, '', '/patients/p/episodes?episodeId=ep1&rebookPhase=w5#kezelesi-alkalmak');
+    const { calls } = installFetchMock({
+      visits: Array.from({length: 6}, (_, i) => makeVisit({id: 'v'+i, seq: i, label: 'Alkalom '+i})),
+      workPhases: Array.from({length: 6}, (_, i) => makePhase({id: 'w'+i, seq: i, visitId: 'v'+i})),
+    });
+    renderManager({presentation: 'workspace'});
+    const selected = await screen.findByText('Újrafoglalás erre az alkalomra');
+    expect(selected.closest('li')).toHaveTextContent('Alkalom 5');
+    expect(selected.closest('details')).toHaveAttribute('open');
+    expect(calls.every(call => call.method === 'GET')).toBe(true);
+  });
+
+  it.each(['rebookStep=lenyomat', 'rebookPhase=missing&rebookStep=lenyomat'])('nem találgat ismétlődő vagy elavult azonosítónál (%s)', async query => {
+    window.history.replaceState({}, '', '/patients/p/episodes?episodeId=ep1&'+query);
+    installFetchMock({
+      visits: [makeVisit({}), makeVisit({id: 'v2', seq: 1})],
+      workPhases: [makePhase({}), makePhase({id: 'w2', seq: 1, visitId: 'v2'})],
+    });
+    renderManager({presentation: 'workspace'});
+    expect(await screen.findByText(/A munkafázis nem azonosítható/)).toBeInTheDocument();
+    expect(screen.queryByText('Újrafoglalás erre az alkalomra')).toBeNull();
   });
 });

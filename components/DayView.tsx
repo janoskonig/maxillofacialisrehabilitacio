@@ -2,6 +2,7 @@
 
 import { format, isToday, startOfWeek, endOfWeek, eachDayOfInterval } from 'date-fns';
 import { hu } from 'date-fns/locale';
+import { budapestHour } from '@/lib/datetime';
 import { CalendarEvent } from './CalendarEvent';
 import { VirtualLane } from './VirtualLane';
 
@@ -46,7 +47,7 @@ export function DayView({
   const appointmentsByHour: Record<number, Appointment[]> = {};
   dayAppointments.forEach((appointment) => {
     if(appointment.timePrecision==='day')return;
-    const hour = new Date(appointment.startTime).getHours();
+    const hour = budapestHour(new Date(appointment.startTime));
     if (!appointmentsByHour[hour]) {
       appointmentsByHour[hour] = [];
     }
@@ -82,11 +83,11 @@ export function DayView({
       {/* Time slots */}
       {dayAppointments.some(a=>a.timePrecision==='day')&&<div className="p-3 space-y-2 border-b"><p className="text-sm font-medium">Megtörtént, pontos idő nélkül</p>{dayAppointments.filter(a=>a.timePrecision==='day').map(a=><CalendarEvent key={a.id} appointment={a} onClick={()=>onAppointmentClick?.(a)}/>)}</div>}
       <div className="divide-y divide-gray-200 dark:divide-gray-800">
-        {hours.map((hour) => {
+        {hours.filter(hour => appointmentsByHour[hour]?.length).map((hour) => {
           const hourAppointments = appointmentsByHour[hour] || [];
           return (
-            <div key={hour} className="grid grid-cols-12 gap-2 sm:gap-4 p-2 sm:p-3 hover:bg-gray-50 dark:hover:bg-gray-800/50">
-              <div className="col-span-3 sm:col-span-2 text-sm font-medium text-gray-600 dark:text-gray-400 text-right pr-2 sm:pr-4">
+            <div key={hour} className="sm:grid sm:grid-cols-12 gap-2 sm:gap-4 p-2 sm:p-3 hover:bg-gray-50 dark:hover:bg-gray-800/50">
+              <div className="hidden sm:block sm:col-span-2 text-sm font-medium text-gray-600 dark:text-gray-400 text-right pr-2 sm:pr-4">
                 {hour.toString().padStart(2, '0')}:00
               </div>
               <div className="col-span-9 sm:col-span-10">
@@ -117,4 +118,3 @@ export function DayView({
     </div>
   );
 }
-

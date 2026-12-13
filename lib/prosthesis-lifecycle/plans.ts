@@ -100,7 +100,8 @@ export async function persistEpisodeTreatmentPlan(db:Db,patientId:string,actor:s
   const description=ownKey?narratives[ownKey]??'':[
     narratives.treatmentPlanUpper&&`Felső állcsont: ${narratives.treatmentPlanUpper}`,
     narratives.treatmentPlanLower&&`Alsó állcsont: ${narratives.treatmentPlanLower}`,
-    getUnassignedLegacyPlan(narratives),
+    // Never implicitly mix an old common narrative into newly assigned jaws.
+    !narratives.treatmentPlanUpper && !narratives.treatmentPlanLower && getUnassignedLegacyPlan(narratives),
   ].filter(Boolean).join('\n\n');
   if(c.approved&&(!baseline||!devices.length||devices.length>64||!description.trim()))throw new HttpError(409,'Jóváhagyáshoz saját fogpótlás, dokumentált kiindulási státusz és tervleírás szükséges');
   if(c.approved&&devices.some(p=>!(p.jaw==='felso'?narratives.treatmentPlanUpper:narratives.treatmentPlanLower)?.trim()))throw new HttpError(409,'Minden érintett állcsonthoz külön tervleírás szükséges a jóváhagyáshoz');

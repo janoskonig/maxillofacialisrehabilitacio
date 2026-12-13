@@ -116,7 +116,7 @@ html.portal-scale-extra {
   
   /* Cards */
   .card {
-    @apply bg-white rounded-xl shadow-soft border border-gray-200/60 p-4 md:p-6;
+    @apply bg-white rounded-xl border border-[#d5e0e5] p-4 md:p-6;
     @apply dark:bg-gray-900 dark:border-gray-800;
     @apply transition-all duration-200 ease-smooth;
   }
@@ -443,3 +443,35 @@ html.portal-scale-extra {
   }
 }
 
+
+/* Staff workspace. Keep inputs readable and focused fields clear of the mobile bar. */
+.staff-shell :is(.btn-primary,.btn-secondary,.btn-danger,.btn-success) {
+  min-height: 44px;
+  box-shadow: none;
+  align-content: center;
+}
+.staff-shell :is(a,button,input,textarea,select,summary):focus-visible {
+  outline: 3px solid #0b8177;
+  outline-offset: 3px;
+}
+.staff-shell aside :is(a,button,summary):focus-visible,
+.dark .staff-shell :focus-visible { outline-color: #5eead4; }
+.dark .staff-shell .text-medical-primary:not(.bg-medical-primary) { color: #5eead4; }
+.staff-shell :is(input,textarea,select,button,[id^="section-"]) {
+  scroll-margin-block: 8rem 6rem;
+}
+@media (max-width: 767px) {
+  .staff-shell :is(input:not([type="checkbox"],[type="radio"]), select, textarea) { font-size: 16px; }
+  .staff-shell :is(input:not([type="checkbox"],[type="radio"]), select) { min-height: 44px; }
+  .staff-shell .card { min-width: 0; }
+}
+@media (max-width: 767px) and (max-height: 500px) {
+  .staff-shell:has(:is(input,textarea):focus) > nav.fixed { display: none; }
+}
+@media print {
+  .staff-shell > aside, .staff-shell > nav, .staff-toolbar { display: none !important; }
+}
+
+@media (max-width: 767px) {
+  body:has(.staff-shell) { --toast-clearance: calc(3.5rem + env(safe-area-inset-bottom, 0px)); }
+}

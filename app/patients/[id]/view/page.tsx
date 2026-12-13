@@ -1,11 +1,16 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter, useParams, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import { CalendarDays } from 'lucide-react';
+import { useRemoteData } from '@/hooks/useRemoteData';
+import type { OutcomeAppointment } from '@/hooks/useAppointmentOutcomes';
+import { calendarVisitHref, visitTime } from '@/lib/appointment-navigation';
 import { getCurrentUser } from '@/lib/auth';
 import { PatientForm } from '@/components/PatientForm';
 import { Patient, PatientStageEntry } from '@/lib/types';
-import { User } from 'lucide-react';
+import { canNavigateAway } from '@/hooks/useUnsavedNavigation';
 import { AppShell } from '@/components/layout/AppShell';
 import { PatientHeaderBar } from '@/components/PatientHeaderBar';
 import { PatientOverviewTab } from '@/components/PatientOverviewTab';
@@ -41,7 +46,7 @@ const LEGACY_TAB_MAP: Record<string, TabType> = {
  * A régi „Kezelési terv & időpont" fül tartalma a /patients/[id]/stages hub-ra
  * költözött — az ide mutató deep-linkeket oda irányítjuk át.
  */
-const STAGES_REDIRECT_TABS = new Set(['idopont', 'terv_idopont']);
+const STAGES_REDIRECT_TABS = new Set(['idopont', 'terv_idopont', 'stadiumok', 'aftercare']);
 const STAGES_REDIRECT_SECTIONS = new Set(['section-idopont', 'section-stadium']);
 
 /** `#section-X` horgony → melyik fülön él az adott szekció. */
@@ -57,16 +62,39 @@ const SECTION_TAB_MAP: Record<string, TabType> = {
 
 
 export default function PatientViewPage() {
+  const params = useParams();
+  // Switching between two charts must never retain a previous patient's draft or header.
+  return <PatientView key={String(params.id)} />;
+}
+
+function PatientView() {
   const router = useRouter();
   const params = useParams();
   const searchParams = useSearchParams();
   const patientId = params.id as string;
-  const episodeContextId=searchParams.get('episodeId');
-  const highlightDocumentId = searchParams.get('documentId');
   const [authorized, setAuthorized] = useState(false);
+  const requestedEpisode = searchParams.get('episodeId');
+  const appointmentId = searchParams.get('appointmentId');
+  type VisitSummary = Pick<OutcomeAppointment, 'id' | 'patientId' | 'startTime' | 'durationMinutes' | 'timePrecision' |
+    'phaseLabels' | 'typeLabel' | 'appointmentType' | 'stepLabel' | 'episodeId'>;
+  const visit = useRemoteData<{ appointments: VisitSummary[] }>(
+    authorized && appointmentId ? '/api/appointments?' + new URLSearchParams({ patientId, appointmentId }) : null,
+  );
+  const selectedAppointment = visit.data?.appointments?.find(appointment =>
+    appointment.id === appointmentId && appointment.patientId === patientId &&
+    (!requestedEpisode || appointment.episodeId === requestedEpisode));
+  const episodeContextId = appointmentId ? selectedAppointment?.episodeId ?? null : requestedEpisode;
+  const treatmentQuery = new URLSearchParams();
+  if (episodeContextId) treatmentQuery.set('episodeId', episodeContextId);
+  if (appointmentId) treatmentQuery.set('appointmentId', appointmentId);
+  const treatmentHref = `/patients/${patientId}/episodes${treatmentQuery.size ? '?' + treatmentQuery : ''}`;
+  const unsaved = useRef<(() => boolean) | null>(null);
+  const canLeave = useCallback(async () => !unsaved.current?.() || await canNavigateAway(), []);
+  const highlightDocumentId = searchParams.get('documentId');
   const [patient, setPatient] = useState<Patient | null>(null);
   const [loading, setLoading] = useState(true);
   const [userRole, setUserRole] = useState<string | null>(null);
+  const [canSeeTasks, setCanSeeTasks] = useState(false);
   const [patientEmail, setPatientEmail] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabType>('attekintes');
   const [loadedTabs, setLoadedTabs] = useState<Set<TabType>>(new Set<TabType>(['attekintes']));
@@ -82,6 +110,7 @@ export default function PatientViewPage() {
         }
 
         setUserRole(user.role);
+        setCanSeeTasks(user.role !== 'technikus' && !!user.intezmeny?.trim());
 
         try {
           const response = await fetch(`/api/patients/${patientId}`, {
@@ -132,10 +161,19 @@ export default function PatientViewPage() {
 
   // Deep-link: ?tab=… (régi nevekkel is) + #section-… horgonyból fül kikövetkeztetése.
   useEffect(() => {
-    if (!authorized) return;
+    if (!authorized || (appointmentId && !selectedAppointment)) return;
     const tabParam = searchParams.get('tab');
     const hash = typeof window !== 'undefined' ? window.location.hash.replace(/^#/, '') : '';
 
+    if (userRole !== 'technikus' && (tabParam === 'epizod' || tabParam === 'kezelesek' || searchParams.get('rebookEpisode'))) {
+      if (searchParams.get('rebookEpisode')) {
+        const rebook = new URLSearchParams({episodeId: searchParams.get('rebookEpisode')!});
+        const step = searchParams.get('rebookStep');
+        if (step) rebook.set('rebookStep', step);
+        router.replace(`/patients/${patientId}/episodes?${rebook}#kezelesi-alkalmak`);
+      } else router.replace(treatmentHref);
+      return;
+    }
     // A régi terv/időpont fülre mutató linkek a terv-hub oldalra visznek —
     // de csak foglalási jogosultságú szerepnek (a hub oldala technikust
     // visszadobná a főoldalra); nekik a profil alap füle marad.
@@ -143,7 +181,8 @@ export default function PatientViewPage() {
       const canOpenHub =
         userRole === 'admin' || userRole === 'beutalo_orvos' || userRole === 'fogpótlástanász';
       if (canOpenHub) {
-        router.replace(treatmentWorkspaceHref(patientId,episodeContextId));
+        const target = treatmentWorkspaceHref(patientId, episodeContextId);
+        router.replace(tabParam === 'aftercare' ? target + '#gondozas' : target);
       }
       return;
     }
@@ -153,14 +192,15 @@ export default function PatientViewPage() {
       resolved = SECTION_TAB_MAP[hash];
     }
 
-    if (!resolved || !VALID_TABS.includes(resolved)) return;
+    if (!resolved) resolved = 'attekintes';
+    if (!VALID_TABS.includes(resolved)) return;
     if(resolved==='anamnezis'&&userRole!=='technikus'){
       router.replace(episodeAnamnesisHref(patientId,episodeContextId));
       return;
     }
     setActiveTab(resolved);
     setLoadedTabs((prev) => new Set<TabType>([...Array.from(prev), resolved!]));
-  }, [authorized, searchParams, router, patientId, userRole,episodeContextId]);
+  }, [authorized, searchParams, router, patientId, userRole, episodeContextId, treatmentHref, appointmentId, selectedAppointment]);
 
   // #section-… → görgetés a szekcióhoz a fül betöltése után.
   useEffect(() => {
@@ -168,7 +208,7 @@ export default function PatientViewPage() {
     const hash = window.location.hash;
     if (!hash || hash.length < 2) return;
     const timer = setTimeout(() => {
-      const el = document.querySelector(hash);
+      const el = document.getElementById(hash.slice(1));
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 350);
     return () => clearTimeout(timer);
@@ -177,7 +217,7 @@ export default function PatientViewPage() {
   const handleBack = () => router.back();
 
   const handleImpersonate = async () => {
-    if (!patientId) return;
+    if (!patientId || !await canNavigateAway()) return;
     try {
       const response = await fetch('/api/patient-portal/auth/impersonate', {
         method: 'POST',
@@ -202,16 +242,24 @@ export default function PatientViewPage() {
     setPatient(savedPatient);
   };
 
-  const handleTabChange = useCallback((tab: TabType) => {
-    if(tab==='anamnezis'){router.push(episodeAnamnesisHref(patientId,episodeContextId));return;}
-    setActiveTab(tab);
-    setLoadedTabs((prev) => (prev.has(tab) ? prev : new Set<TabType>([...Array.from(prev), tab])));
-  }, [router,patientId,episodeContextId]);
+  const navigate = useCallback(async (href: string) => {
+    if (await canLeave()) router.push(href);
+  }, [router, canLeave]);
+  const handleTabChange = useCallback(async (tab: TabType) => {
+    if (tab === 'anamnezis') { navigate(episodeAnamnesisHref(patientId,episodeContextId)); return; }
+    if (tab === activeTab || !await canLeave()) return;
+    const params = new URLSearchParams(searchParams.toString());
+    params.set('tab',tab);
+    params.delete('documentId');
+    params.delete('neak');
+    router.push(`/patients/${patientId}/view?${params}`, { scroll: false });
+    window.scrollTo({ top: 0 });
+  }, [activeTab, canLeave, navigate, searchParams, router, patientId, episodeContextId]);
 
   const isSchedulingRole =
     userRole === 'admin' || userRole === 'beutalo_orvos' || userRole === 'fogpótlástanász';
 
-  if (loading) {
+  if (loading || (authorized && appointmentId && visit.status === 'loading')) {
     return (
       <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex items-center justify-center">
         <div className="animate-pulse text-gray-500 dark:text-gray-400">Betöltés...</div>
@@ -223,41 +271,59 @@ export default function PatientViewPage() {
     return null;
   }
 
+  if (appointmentId && !selectedAppointment) {
+    return <AppShell title="Betegkarton" backTo="/patients">
+      <section role="alert" className="card space-y-3">
+        <h2 className="text-xl font-semibold">{patient.nev}</h2>
+        <p>{visit.status === 'error'
+          ? 'Az időpontot nem sikerült ellenőrizni.'
+          : 'A kiválasztott időpont már nem tartozik ehhez a beteghez vagy kezeléshez.'}</p>
+        <div className="flex flex-wrap gap-3">
+          <button type="button" className="btn-secondary" onClick={visit.retry}>Újrapróbálás</button>
+          <Link className="btn-primary" href={`/patients/${patientId}/view`}>Karton megnyitása időpont nélkül</Link>
+        </div>
+      </section>
+    </AppShell>;
+  }
+  const time = selectedAppointment && visitTime(selectedAppointment);
+
   return (
     <AppShell
-      title="Beteg profil"
+      title="Betegkarton"
       backTo="/patients"
       maxWidth="xl"
-      actions={
-        userRole === 'admin' && patientId ? (
-          <button
-            onClick={handleImpersonate}
-            className="btn-secondary flex items-center gap-1 sm:gap-2 px-2 sm:px-3 py-1.5 sm:py-2 text-sm text-purple-600 dark:text-purple-300 hover:text-purple-700"
-            title="Belépés betegként"
-          >
-            <User className="w-4 h-4" />
-            <span className="hidden sm:inline">Belépés betegként</span>
-          </button>
-        ) : undefined
-      }
     >
       {/* Állandó beteg-fejléc — minden fülön */}
       <PatientHeaderBar
         patient={patient}
         currentStage={currentStage}
         canSeeRegistration={userRole !== 'technikus'}
-        canSeeNextStep
+        canSeeNextStep={isSchedulingRole && !selectedAppointment}
+        episodeId={episodeContextId}
+        onImpersonate={userRole === 'admin' ? handleImpersonate : undefined}
+        onEditDetails={() => handleTabChange('torzsadatok')}
+        onOpenPlan={isSchedulingRole ? () => navigate(treatmentHref + '#kezelesi-terv') : undefined}
         canAssignDoctor={userRole === 'admin' || userRole === 'fogpótlástanász'}
         onGoToScheduling={
-          isSchedulingRole ? () => router.push(treatmentWorkspaceHref(patientId,episodeContextId)) : undefined
+          isSchedulingRole ? () => navigate(treatmentHref) : undefined
         }
       />
+
+      {selectedAppointment && time && (
+        <Link href={calendarVisitHref(selectedAppointment)} prefetch={false}
+          className="inline-flex min-h-11 items-center gap-2 text-sm text-medical-primary font-semibold hover:underline">
+          <CalendarDays size={16} className="shrink-0" />
+          <span>Időpont · {new Date(time.start).toLocaleDateString('hu-HU', { timeZone:'Europe/Budapest', month:'short', day:'numeric' })} {time.from}{time.until && ' – ' + time.until}</span>
+        </Link>
+      )}
 
       {/* Fülek — közös fülsor a terv-hub oldallal (a „Kezelési terv & időpont" fül oda navigál) */}
       <PatientTabsNav
         patientId={patientId}
         activeTab={activeTab}
         episodeId={episodeContextId}
+        appointmentId={appointmentId}
+        onNavigate={navigate}
         onTabChange={handleTabChange}
         showStadiumok={isSchedulingRole}
       />
@@ -266,20 +332,25 @@ export default function PatientViewPage() {
       <div className="space-y-4 sm:space-y-6">
         {activeTab === 'attekintes' && loadedTabs.has('attekintes') && (
           <PatientOverviewTab
+            selectedAppointment={selectedAppointment}
+            canSeeTasks={canSeeTasks}
             patient={patient}
             episodeId={episodeContextId}
             onGoToTab={(tab) => handleTabChange(tab as TabType)}
             onGoToScheduling={
-              isSchedulingRole ? () => router.push(treatmentWorkspaceHref(patientId,episodeContextId)) : undefined
+              isSchedulingRole ? () => navigate(treatmentHref) : undefined
             }
-            canSeeClinical
+            canSeeClinical={isSchedulingRole}
+            onPatientRefreshed={handleSavePatient}
           />
         )}
 
+        {activeTab === 'torzsadatok' && <h2 className="text-xl font-semibold">Törzsadatok</h2>}
         {activeTab === 'torzsadatok' && loadedTabs.has('torzsadatok') && (
           <PatientForm
+            unsavedChangesRef={unsaved}
             patient={patient}
-            isViewOnly={false}
+            isViewOnly={userRole === 'technikus'}
             onSave={handleSavePatient}
             onPatientRefreshed={handleSavePatient}
             onCancel={handleBack}
@@ -288,7 +359,7 @@ export default function PatientViewPage() {
         )}
 
         {activeTab === 'anamnezis' && loadedTabs.has('anamnezis') && (
-          <a className="text-sm underline" href={episodeAnamnesisHref(patientId,episodeContextId)}>Az epizód anamnézisének és műtéti előzményeinek megnyitása</a>
+          <a className="text-sm underline" href={episodeAnamnesisHref(patientId,episodeContextId)}>A vizsgálat és a műtéti előzmények megnyitása</a>
         )}
 
         {activeTab === 'kommunikacio' && loadedTabs.has('kommunikacio') && patient?.id && (
@@ -302,8 +373,9 @@ export default function PatientViewPage() {
 
         {activeTab === 'adminisztracio' && loadedTabs.has('adminisztracio') && (
           <PatientForm
+            unsavedChangesRef={unsaved}
             patient={patient}
-            isViewOnly={false}
+            isViewOnly={userRole === 'technikus'}
             onSave={handleSavePatient}
             onPatientRefreshed={handleSavePatient}
             onCancel={handleBack}

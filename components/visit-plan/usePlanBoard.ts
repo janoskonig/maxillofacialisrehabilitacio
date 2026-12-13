@@ -81,6 +81,7 @@ async function apiJson<T = Record<string, unknown>>(
   init: { method?: string; json?: unknown } = {}
 ): Promise<ApiResult<T>> {
   const headers: Record<string, string> = {};
+  if ((!init.method || init.method==='GET') && url.endsWith('/work-phases')) headers['X-Plan-Read-Only']='1';
   let body: string | undefined;
   if (init.json !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -119,6 +120,7 @@ export interface PlanBoardApi {
   projectionSummary: StepProjectionSummary | null;
   projectionBlockedReason: string | null;
   loading: boolean;
+  loadError: string | null;
   generating: boolean;
   pendingIds: Set<string>;
   activeVisitId: string | null;
@@ -128,7 +130,7 @@ export interface PlanBoardApi {
   loadProjections: () => Promise<void>;
 
   addFromCatalog: (item: PaletteItem, target?: VisitTarget) => Promise<void>;
-  addFreeText: (label: string, target?: VisitTarget, opts?: { saveToPalette?: boolean }) => Promise<void>;
+  addFreeText: (label: string, target?: VisitTarget, opts?: { saveToPalette?: boolean; planTreatment?: {toothNumber:number;treatmentCode:string} }) => Promise<void>;
   /** Paletta-karbantartás a felületről („sablonok"): felvétel / levétel / alap-időtartam. */
   updateCatalogItem: (
     stepCode: string,
@@ -188,6 +190,7 @@ export function usePlanBoard({
   const [projections, setProjections] = useState<StepProjectionInfo[]>([]);
   const [projectionSummary, setProjectionSummary] = useState<StepProjectionSummary | null>(null);
   const [projectionBlockedReason, setProjectionBlockedReason] = useState<string | null>(null);
+  const [loadError,setLoadError]=useState<string|null>(null);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [pendingIds, setPendingIds] = useState<Set<string>>(new Set());
@@ -215,24 +218,36 @@ export function usePlanBoard({
 
   // ─── Betöltés ───────────────────────────────────────────────────────────
 
+  const latestLoad = useRef(0);
   const reload = useCallback(async (): Promise<boolean> => {
-    const result = await apiJson<{
-      workPhases?: unknown[];
-      steps?: unknown[];
-      visits?: unknown[];
-      unattachedAppointments?: unknown[];
-      lostAppointmentWorkPhaseIds?: unknown[];
-    }>(`/api/episodes/${episodeId}/work-phases`);
-    if (!result.ok) return false;
-    setBoard(() => ({
-      steps: mapWorkPhasesResponse(
-        result.data.workPhases ?? result.data.steps,
-        result.data.lostAppointmentWorkPhaseIds
-      ),
-      visits: mapVisitsResponse(result.data.visits),
-      unattachedAppointments: mapUnattachedAppointments(result.data.unattachedAppointments),
-    }));
-    return true;
+    const requestId=++latestLoad.current;
+    try {
+      const result = await apiJson<{
+        workPhases?: unknown[];
+        steps?: unknown[];
+        visits?: unknown[];
+        unattachedAppointments?: unknown[];
+        lostAppointmentWorkPhaseIds?: unknown[];
+      }>(`/api/episodes/${episodeId}/work-phases`);
+      if(requestId!==latestLoad.current)return false;
+      if (!result.ok || !Array.isArray(result.data.workPhases??result.data.steps)) {
+        setLoadError(errorMessage(result,'Az alkalmak nem tölthetők be.'));
+        return false;
+      }
+      setLoadError(null);
+      setBoard(() => ({
+        steps: mapWorkPhasesResponse(
+          result.data.workPhases ?? result.data.steps,
+          result.data.lostAppointmentWorkPhaseIds
+        ),
+        visits: mapVisitsResponse(result.data.visits),
+        unattachedAppointments: mapUnattachedAppointments(result.data.unattachedAppointments),
+      }));
+      return true;
+    } catch {
+      if(requestId===latestLoad.current)setLoadError('Az alkalmak nem tölthetők be.');
+      return false;
+    }
   }, [episodeId, setBoard]);
 
   const loadCatalog = useCallback(async () => {
@@ -356,15 +371,15 @@ export function usePlanBoard({
   // Aktív alkalom: ha megszűnt / nincs, az utolsó még nyitott alkalom.
   useEffect(() => {
     const current = activeVisitRef.current;
-    if (current && board.visits.some((v) => v.id === current)) return;
+    if (current && groups.some(g=>g.visit.id===current&&!g.visit.appointmentStatus&&
+      (!g.primaries.length||g.primaries.some(p=>p.status==='pending'||p.status==='scheduled')))) return;
     let fallback: string | null = null;
     for (const g of groups) {
       const closed =
         g.primaries.length > 0 &&
         g.primaries.every((p) => p.status === 'completed' || p.status === 'skipped');
-      if (!closed) fallback = g.visit.id;
+      if (!closed && !g.visit.appointmentStatus) fallback = g.visit.id;
     }
-    if (!fallback && board.visits.length > 0) fallback = board.visits[board.visits.length - 1].id;
     setActiveVisitId(fallback);
   }, [board.visits, groups, setActiveVisitId]);
 
@@ -421,6 +436,11 @@ export function usePlanBoard({
     fallbackError: string
   ): Promise<{ id: string } | null> => {
     const snapshot = boardRef.current;
+    const targetId=target??activeVisitRef.current;
+    if(snapshot.visits.some(v=>v.id===targetId&&!!v.appointmentStatus)){
+      showToast('Ez az alkalom már lezárult. Adj hozzá új alkalmat.', 'error');
+      return null;
+    }
     const tId = tmpStepId();
     const { visitId, created } = resolveTarget(target);
     const optimistic: EpisodeStep = { ...tempStep, id: tId, episodeId, visitId };
@@ -553,7 +573,7 @@ export function usePlanBoard({
   );
 
   const addFreeText = useCallback(
-    async (label: string, target?: VisitTarget, opts?: { saveToPalette?: boolean }) => {
+    async (label: string, target?: VisitTarget, opts?: { saveToPalette?: boolean; planTreatment?: {toothNumber:number;treatmentCode:string} }) => {
       const trimmed = label.trim();
       if (!trimmed) return;
       if (opts?.saveToPalette) {
@@ -582,7 +602,7 @@ export function usePlanBoard({
         (visitBody) =>
           apiJson(`/api/episodes/${episodeId}/work-phases`, {
             method: 'POST',
-            json: { label: trimmed, pool: 'work', durationMinutes: 30, ...visitBody },
+            json: { label: trimmed, planTreatment: opts?.planTreatment, pool: 'work', durationMinutes: 30, ...visitBody },
           }),
         'Nem sikerült az egyedi munkafázis hozzáadása'
       );
@@ -627,6 +647,10 @@ export function usePlanBoard({
       const step = b0.steps.find((s) => s.id === stepId);
       if (!step || isTempId(stepId)) return;
       if (target !== 'new' && target === step.visitId) return;
+      if(step.status==='completed'||b0.visits.some(v=>v.id===target&&!!v.appointmentStatus)){
+        showToast('Teljesített munkát vagy lezárt alkalmat nem lehet áthelyezni.', 'error');
+        return;
+      }
       const snapshot = b0;
       // „Az időpontfoglalás a váz, a tartalom a kezelési terv": CSAK ez a
       // kocka költözik; az alá vont tagjai a forrásban maradnak, a forrás
@@ -1010,6 +1034,12 @@ export function usePlanBoard({
     async (target: VisitTarget, appointmentId: string) => {
       const snapshot = boardRef.current;
       const appt = snapshot.unattachedAppointments.find((a) => a.id === appointmentId) ?? null;
+      if (!appt || !await confirm('Az időpontot a kiválasztott alkalom minden munkafázisához kapcsolod? A foglalás ideje változatlan marad.',
+        {title:'Időpont hozzárendelése',confirmText:'Hozzárendelés',cancelText:'Mégse'})) return;
+      if (!boardRef.current.unattachedAppointments.some(a=>a.id===appointmentId)) {
+        showToast('Az időpont időközben változott. Ellenőrizd újra a listát.', 'error');
+        return;
+      }
       const { visitId, created } = resolveTarget(target);
       // Optimista: az alkalom megkapja az időpontot, a szabad időpont eltűnik a listából.
       setBoard((prev) => ({
@@ -1173,6 +1203,7 @@ export function usePlanBoard({
     projectionSummary,
     projectionBlockedReason,
     loading,
+    loadError,
     generating,
     pendingIds,
     activeVisitId,

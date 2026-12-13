@@ -8,14 +8,15 @@ import { patientSchema } from '@/lib/types';
 // szükségesek az implantátum önálló módosításának mentési regressziójához.
 vi.mock('@/components/patient-form', async () => {
   const { ImplantatumokSection } = await import('@/components/patient-form/ImplantatumokSection');
+  const { StickySubmitBar } = await import('@/components/patient-form/StickySubmitBar');
   return {
     ImplantatumokSection,
     BetegvizsgalatSection: () => null,
-    AlapadatokSection: () => null, SzemelyesAdatokSection: () => null,
+    AlapadatokSection: ({register}:any) => <input aria-label="Név" {...register('nev')} />, SzemelyesAdatokSection: () => null,
     BeutaloSection: () => null, AnamnezisSection: () => null,
     MeltanyossagiSection: () => null, ArajanlatkeroSection: () => null,
     ResearchConsentSection: () => null, ConflictModal: () => null,
-    DuplicateWarningCard: () => null, StickySubmitBar: () => null,
+    DuplicateWarningCard: () => null, StickySubmitBar,
     getToothState: () => 'empty',
   };
 });
@@ -35,6 +36,26 @@ beforeEach(() => {
   vi.mocked(savePatient).mockImplementation(async patient => ({ ...patient, updatedAt: '2026-11-04T09:00:00.000Z' }));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+
+it('a személyes adatok mentősávja és a navigációvédelem csak tényleges módosításkor jelenik meg', async () => {
+  const patient = patientSchema.parse({id:crypto.randomUUID(),nev:'Teszt',updatedAt:'2026-11-04T08:00:00.000Z',
+    kezelesreErkezesIndoka:'traumás sérülés',meglevoImplantatumok:{'11':'Megmarad'}});
+  const pending = {current:null} as {current:(()=>boolean)|null};
+  const region = () => screen.queryByRole('region',{name:'Űrlap mentése'});
+  const props = {patient, onSave:vi.fn(), onCancel:vi.fn(), showOnlySections:['alapadatok','szemelyes'], unsavedChangesRef:pending};
+  const {rerender} = render(<PatientForm {...props}/>);
+  expect(region()).toBeNull();
+  expect(pending.current?.()).toBe(false);
+  fireEvent.change(screen.getByLabelText('Név'),{target:{value:'Új név'}});
+  expect(region()).toBeTruthy();
+  expect(pending.current?.()).toBe(true);
+  await waitFor(()=>expect(savePatient).toHaveBeenCalledWith(
+    expect.objectContaining({nev:'Új név'}),expect.objectContaining({scope:'profile'})
+  ),{timeout:3000});
+  rerender(<PatientForm {...props} patient={{...patient,nev:'Új név',updatedAt:'2026-11-04T09:00:00.000Z'}}/>);
+  await waitFor(()=>expect(region()).toBeNull());
+  expect(pending.current?.()).toBe(false);
+});
 
 it('egyedül az implantátumleírás kiürítése is automatikusan ment, a pozíció és a többi szöveg megmarad', async () => {
   const patient = patientSchema.parse({ id: 'implant-save-test', nev: 'Teszt', updatedAt: '2026-11-04T08:00:00.000Z',

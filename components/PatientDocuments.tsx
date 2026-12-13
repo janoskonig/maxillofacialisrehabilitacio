@@ -4,16 +4,14 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { PatientDocument } from '@/lib/types';
 import type { PatientDocumentAnnotation } from '@/lib/types/document-annotation';
 import { fetchAnnotationsBatchForPatient } from '@/lib/document-annotations-batch-client';
-import { Upload, File, Download, Trash2, X, Tag, Plus, Package, Loader2, FileQuestion } from 'lucide-react';
+import { Upload, File, Download, Trash2, X, Tag, Plus, Package, FileQuestion } from 'lucide-react';
 import { getCurrentUser } from '@/lib/auth';
 import { formatDateForDisplay } from '@/lib/dateUtils';
 import { useToast } from '@/contexts/ToastContext';
-import { logEvent } from '@/lib/event-logger';
 import { DocumentCard } from './DocumentCard';
 import { LightboxModal } from './LightboxModal';
 import { DocumentRequestSendWizard } from './DocumentRequestSendWizard';
-import { NeakExportPreview } from './NeakExportPreview';
-import type { NeakExportPlan } from '@/lib/neak-export';
+import { NeakRequest } from './NeakRequest';
 import { tagStringIsPortraitTag } from '@/lib/patient-portrait-tag';
 
 interface PatientDocumentsProps {
@@ -62,8 +60,8 @@ export function PatientDocuments({
   const dragCounterRef = useRef(0);
   const [isDragging, setIsDragging] = useState(false);
   const [fileAccept, setFileAccept] = useState<string | undefined>(undefined);
-  const [neakExportLoading, setNeakExportLoading] = useState(false);
-  const [neakExportStatus, setNeakExportStatus] = useState<NeakExportPlan | null>(null);
+  const [neakOpen, setNeakOpen] = useState(false);
+  const packageEnabled = process.env.NEXT_PUBLIC_ENABLE_NEAK_EXPORT === 'true';
   const [previewDocument, setPreviewDocument] = useState<PatientDocument | null>(null);
   const [showRequestWizard, setShowRequestWizard] = useState(false);
   const [annotationByDocId, setAnnotationByDocId] = useState<Record<
@@ -72,8 +70,8 @@ export function PatientDocuments({
   > | null>(null);
 
   useEffect(() => {
-    setNeakExportStatus(null);
-  }, [patientId, documents, isPatientDirty,episodeId,clinicalReviewId]);
+    setNeakOpen(new URLSearchParams(location.search).get('neak') === '1');
+  }, [patientId, episodeId, clinicalReviewId]);
 
   useEffect(() => {
     const checkRole = async () => {
@@ -85,13 +83,6 @@ export function PatientDocuments({
     checkRole();
   }, []);
 
-  useEffect(() => {
-    if (patientId) {
-      loadDocuments();
-    }
-    // Load tags regardless of patientId - tags are global
-    loadAvailableTags();
-  }, [patientId]);
 
   useEffect(() => {
     if (!highlightDocumentId || documents.length === 0) return;
@@ -168,7 +159,7 @@ export function PatientDocuments({
     setSelectedTagIndex(-1);
   }, [newTag, availableTags, tags]);
 
-  const loadDocuments = async () => {
+  const loadDocuments = useCallback(async () => {
     if (!patientId) return;
     
     try {
@@ -184,7 +175,20 @@ export function PatientDocuments({
     } finally {
       setLoading(false);
     }
-  };
+  }, [patientId]);
+
+  useEffect(() => {
+    void loadDocuments();
+    void loadAvailableTags();
+  }, [loadDocuments]);
+
+  function chooseUpload() {
+    setShowUploadForm(true);
+    requestAnimationFrame(() => {
+      fileInputRef.current?.parentElement?.scrollIntoView({ block: 'center' });
+      fileInputRef.current?.click();
+    });
+  }
 
   const loadAnnotationBatch = useCallback(async () => {
     if (!patientId) return;
@@ -617,115 +621,6 @@ export function PatientDocuments({
     return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
   };
 
-  // NEAK Export handler
-  const handleNeakExport = async (download = false) => {
-    if (!patientId) {
-      showToast('Beteg ID hiányzik', 'error');
-      return;
-    }
-
-    if (isPatientDirty) {
-      showToast('Az export előtt mentse a beteg adatlapján végzett módosításokat.', 'info');
-      return;
-    }
-
-    try {
-      setNeakExportLoading(true);
-      setNeakExportStatus(null);
-
-      // Check feature flag (client-side check, server also validates)
-      const enableNeakExport = process.env.NEXT_PUBLIC_ENABLE_NEAK_EXPORT === 'true';
-      if (!enableNeakExport) {
-        showToast('NEAK export funkció nincs engedélyezve', 'error');
-        return;
-      }
-
-      // Dry-run: Check if ready
-      const exportQuery=episodeId?`episodeId=${encodeURIComponent(episodeId)}${clinicalReviewId?`&clinicalReviewId=${encodeURIComponent(clinicalReviewId)}`:''}`:'';
-      const dryRunResponse = await fetch(`/api/patients/${patientId}/export-neak?dryRun=1${exportQuery?`&${exportQuery}`:''}`, {
-        credentials: 'include',
-      });
-
-      if (!dryRunResponse.ok) {
-        const errorData = await dryRunResponse.json().catch(() => ({}));
-        if (errorData.code === 'FEATURE_DISABLED') {
-          showToast('NEAK export funkció nincs engedélyezve', 'error');
-          return;
-        }
-        throw new Error(errorData.error || 'Az export ellenőrzése sikertelen.');
-      }
-
-      const dryRunData: NeakExportPlan & { correlationId: string } = await dryRunResponse.json();
-      setNeakExportStatus(dryRunData);
-
-      // Log attempt
-      logEvent('neak_export_attempt', {
-        patientIdHash: patientId ? patientId.substring(0, 8) : null,
-        isReady: dryRunData.isReady,
-        missingDocTags: dryRunData.missingDocTags || [],
-      }, dryRunData.correlationId);
-
-      if (!download || !dryRunData.isReady) return;
-
-      // Ready: Start export
-      const exportResponse = await fetch(`/api/patients/${patientId}/export-neak${exportQuery?`?${exportQuery}`:''}`, {
-        credentials: 'include',
-      });
-
-      if (!exportResponse.ok) {
-        const errorData = await exportResponse.json().catch(() => ({}));
-        if (errorData.code === 'EXPORT_NOT_READY' || ['FILE_TOO_LARGE', 'ZIP_TOO_LARGE', 'TOO_MANY_DOCS'].includes(errorData.code)) {
-          if (errorData.details?.missingFields) setNeakExportStatus(errorData.details);
-          showToast(errorData.error || 'Az export ellenőrzése sikertelen.', 'error');
-          logEvent('neak_export_fail', {
-            patientIdHash: patientId ? patientId.substring(0, 8) : null,
-            errorCode: errorData.code,
-            missingDocTags: errorData.details?.missingDocTags || [],
-          }, errorData.correlationId);
-          return;
-        }
-        throw new Error(errorData.error || 'Export hiba');
-      }
-
-      // Download ZIP
-      // IMPORTANT: Wait for blob to fully download before logging success
-      // This ensures the ZIP stream was fully written on the server
-      const blob = await exportResponse.blob();
-      
-      // Verify blob is not empty (basic sanity check)
-      if (blob.size === 0) {
-        throw new Error('A letöltött ZIP üres; az export sikertelen.');
-      }
-
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `NEAK_${patientId}_${new Date().toISOString().split('T')[0]}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
-
-      // Log success ONLY after ZIP is fully downloaded and verified
-      // This ensures the archive.on("end") event fired on the server
-      showToast('NEAK export sikeresen letöltve', 'success');
-      logEvent('neak_export_success', {
-        patientIdHash: patientId ? patientId.substring(0, 8) : null,
-        estimatedTotalBytes: dryRunData.estimatedTotalBytes,
-        actualDownloadSize: blob.size,
-      }, dryRunData.correlationId);
-    } catch (error) {
-      console.error('NEAK export error:', error);
-      showToast(error instanceof Error ? error.message : 'Hiba történt az export során', 'error');
-      logEvent('neak_export_fail', {
-        patientIdHash: patientId ? patientId.substring(0, 8) : null,
-        errorName: error instanceof Error ? error.constructor.name : 'Unknown',
-      });
-    } finally {
-      setNeakExportLoading(false);
-    }
-  };
-
   if (!patientId) {
     return (
       <div className="card">
@@ -736,29 +631,17 @@ export function PatientDocuments({
 
   return (
     <div className="card">
-      <div className="flex justify-between items-center mb-4">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-lg font-semibold text-gray-900 dark:text-gray-100 flex items-center">
           <File className="w-5 h-5 mr-2 text-medical-primary" />
-          DOKUMENTUMOK ({documents.length})
+          Dokumentumok ({documents.length})
         </h4>
-        <div className="flex gap-2">
-          {process.env.NEXT_PUBLIC_ENABLE_NEAK_EXPORT === 'true' && patientId && (
-            <button
-              onClick={() => handleNeakExport()}
-              disabled={neakExportLoading}
-              className="btn-secondary text-sm"
-            >
-              {neakExportLoading ? (
-                <>
-                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                  Export...
-                </>
-              ) : (
-                <>
-                  <Package className="w-4 h-4 mr-2" />
-                  NEAK Export
-                </>
-              )}
+        <div className="flex flex-wrap gap-2">
+          {canUpload && (
+            <button type="button" className="btn-secondary min-h-11 text-sm" id="neak-open"
+              onClick={() => setNeakOpen(open => !open)} aria-expanded={neakOpen}>
+              <Package className="mr-2 h-4 w-4"/>
+              {packageEnabled ? 'NEAK-kérelem' : '152-es kérelem'}
             </button>
           )}
           {canUpload && !isViewOnly && (
@@ -772,12 +655,8 @@ export function PatientDocuments({
                 Dokumentum bekérése
               </button>
               <button
-                onClick={() => {
-                  setShowUploadForm(!showUploadForm);
-                  if (!showUploadForm && fileInputRef.current) {
-                    fileInputRef.current.click();
-                  }
-                }}
+                type="button"
+                onClick={() => showUploadForm ? setShowUploadForm(false) : chooseUpload()}
                 className="btn-primary text-sm"
               >
                 <Upload className="w-4 h-4 mr-2" />
@@ -798,18 +677,19 @@ export function PatientDocuments({
         />
       )}
 
-      {neakExportStatus && (
-        <NeakExportPreview
-          plan={neakExportStatus}
-          loading={neakExportLoading}
-          onDownload={() => handleNeakExport(true)}
-          onClose={() => setNeakExportStatus(null)}
-          onUpload={canUpload && !isViewOnly ? () => {
-            setShowUploadForm(true);
-            fileInputRef.current?.click();
-          } : undefined}
+      {canUpload && neakOpen && (isPatientDirty ? (
+        <p role="alert" className="my-4 rounded-lg bg-amber-50 p-3 text-amber-950">
+          A kérelem előtt mentse a módosításokat. Ezután friss vizsgálati adatokkal ellenőrizheti az iratokat.
+        </p>
+      ) : (
+        <NeakRequest
+          key={[patientId, episodeId, clinicalReviewId, ...documents.map(doc => [doc.id, doc.updatedAt].join('/'))].join(':')}
+          patientId={patientId} episodeId={episodeId} clinicalReviewId={clinicalReviewId}
+          standalone={!packageEnabled}
+          onClose={() => setNeakOpen(false)}
+          onUpload={!isViewOnly ? chooseUpload : undefined}
         />
-      )}
+      ))}
 
       {/* Upload Form */}
       {showUploadForm && canUpload && !isViewOnly && (

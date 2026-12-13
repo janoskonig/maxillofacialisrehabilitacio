@@ -18,7 +18,7 @@ afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.clearAllMocks();localStorage.c
 describe('Integrated prosthesis workspace context',()=>{
   it('shows the selected episode appliances and explicitly reveals other episodes',async()=>{
     setup();await screen.findByText('Kiválasztott készülék');expect(screen.queryByText('Más epizód készüléke')).toBeNull();
-    fireEvent.click(screen.getByLabelText('Más epizódok fogpótlásainak megjelenítése is'));
+    fireEvent.click(screen.getByLabelText('Más kezelések fogpótlásai is'));
     expect(screen.getByText('Más epizód készüléke')).toBeTruthy();
   });
   it('keeps a linked appliance visible in its repair episode',async()=>{

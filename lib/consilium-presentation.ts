@@ -1,4 +1,5 @@
 import { getDbPool } from '@/lib/db';
+import { getPatientChart } from '@/lib/patient-chart/service';
 import { logger } from '@/lib/logger';
 import { getBnoKodToNevMap, resolveBnoFieldToHungarianLabels } from '@/lib/bno-codes-data';
 import { normalizeChecklist, normalizeSessionAttendees, type ChecklistEntry } from '@/lib/consilium';
@@ -92,6 +93,9 @@ export type PatientPresentationSummary = {
   beutaloIntezmeny: string | null;
   tnmStaging: string | null;
   primerMutetLeirasa: string | null;
+  chartReason?: string | null;
+  chartSurgeries?: string | null;
+  diagnosisDay?: string | null;
   radioterapia: boolean;
   radioterapiaDozis: string | null;
   radioterapiaDatumIntervallum: string | null;
@@ -824,6 +828,7 @@ async function buildConsiliumPresentationItemFromRow(
          pf.varos,
          pf.cim,
          pf.diagnozis,
+         pf.kezelesre_erkezes_indoka AS "chartReason",
          pf.bno,
          pf.tnm_staging as "tnmStaging",
          pf.primer_mutet_leirasa as "primerMutetLeirasa",
@@ -845,16 +850,21 @@ async function buildConsiliumPresentationItemFromRow(
     if (p.rows.length > 0) {
       const rowP = p.rows[0];
       const birth = rowP.szuletesiDatum ? new Date(rowP.szuletesiDatum) : null;
-      const [stage, careTimeline, ohip14Summary] = await Promise.all([
+      const [stage, careTimeline, ohip14Summary, chart] = await Promise.all([
         latestStageSummary(patientId),
         loadPatientCareTimeline(patientId),
         loadPatientOhip14Summary(patientId),
+        getPatientChart(patientId).catch(()=>null),
       ]);
       const episodeLabel =
         careTimeline[0] != null
           ? [careTimeline[0].reason, careTimeline[0].status].filter(Boolean).join(' · ') || null
           : null;
-      const bnoDescription = resolveBnoFieldToHungarianLabels(rowP.bno, bnoMap);
+      const exam = chart?.exams.find(e=>e.diagnosis||e.bno);
+      const bnoDescription = resolveBnoFieldToHungarianLabels(exam ? exam.bno : rowP.bno, bnoMap);
+      const chartSurgeries = chart?.surgeries.map(({surgery:s})=>
+        [s.occurredOn || s.approximateDate, s.procedure, s.source].filter(Boolean).join(' · ')
+      ).join('\n\n');
       const fogRaw = parseJsonObjectRecord(rowP.meglevoFogak);
       const implantRaw = parseJsonObjectRecord(rowP.meglevoImplantatumok);
       const meglevoImplantatumok: Record<string, string> = {};
@@ -870,7 +880,10 @@ async function buildConsiliumPresentationItemFromRow(
         birthYear: birth && !Number.isNaN(birth.getTime()) ? birth.getFullYear() : null,
         age: ageFromBirthDate(birth),
         addressDisplay: formatHungarianAddress(rowP.iranyitoszam, rowP.varos, rowP.cim),
-        diagnozis: rowP.diagnozis ?? null,
+        chartReason: chart ? chart.reason : rowP.chartReason ?? null,
+        chartSurgeries: chartSurgeries || null,
+        diagnosisDay: exam?.effectiveOn,
+        diagnozis: exam ? exam.diagnosis : rowP.diagnozis ?? null,
         bnoDescription,
         beutaloOrvos: rowP.beutaloOrvos ?? null,
         beutaloIntezmeny: rowP.beutaloIntezmeny ?? null,

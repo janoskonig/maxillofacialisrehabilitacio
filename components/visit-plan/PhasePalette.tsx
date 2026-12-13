@@ -83,11 +83,11 @@ function PaletteEntry({
         className="flex-1 min-w-0 text-left flex items-center gap-2 pr-2 py-1.5 text-sm disabled:opacity-50"
       >
         <Plus className="w-3.5 h-3.5 text-gray-400 dark:text-gray-500 group-hover:text-medical-primary shrink-0" />
-        <span className={`truncate ${isGeneric ? 'font-medium text-gray-800 dark:text-gray-200' : 'text-gray-600 dark:text-gray-400'} group-hover:text-medical-primary`}>
+        <span className={`break-words [overflow-wrap:anywhere] md:truncate ${isGeneric ? 'font-medium text-gray-800 dark:text-gray-200' : 'text-gray-600 dark:text-gray-400'} group-hover:text-medical-primary`}>
           {item.labelHu}
         </span>
         {item.defaultDurationMinutes != null && (
-          <span className="ml-auto text-[11px] text-gray-400 dark:text-gray-500 shrink-0 tabular-nums">
+          <span className="ml-auto text-sm text-gray-600 dark:text-gray-300 shrink-0 tabular-nums">
             {item.defaultDurationMinutes}′
           </span>
         )}
@@ -231,8 +231,8 @@ export function PhasePalette({
     >
       <div className="px-3 pt-3 pb-2">
         <div className="flex items-center justify-between gap-2">
-          <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Kezelések</h4>
-          <span className="text-[11px] text-gray-500 dark:text-gray-400 truncate" title="Kattintás ide teszi a fázist">
+          <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Munkafázisok</h4>
+          <span className="text-sm text-gray-500 dark:text-gray-400 truncate" title="Kattintás ide teszi a fázist">
             {targetHint}
           </span>
         </div>
@@ -243,14 +243,14 @@ export function PhasePalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onSearchKey}
-            placeholder="Keresés… (Enter = első találat)"
+            placeholder="Munkafázis keresése"
             aria-label="Kezelés keresése"
-            className="w-full pl-8 pr-2 py-1.5 text-sm border border-gray-300 dark:border-gray-700 rounded-md bg-white dark:bg-gray-900"
+            className="w-full pl-8 pr-2 py-1.5 text-base border border-gray-300 dark:border-gray-700 rounded-md bg-white dark:bg-gray-900"
           />
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2 space-y-0.5">
+      <div className="max-h-56 overflow-y-auto px-2 pb-2 space-y-0.5 md:flex-1 md:min-h-0 md:max-h-none">
         {entries.length === 0 ? (
           <p className="text-xs text-gray-500 dark:text-gray-400 py-3 text-center">
             Nincs találat — alább egyedi fázisként felvehető.
@@ -272,7 +272,7 @@ export function PhasePalette({
           ))
         )}
         {searching && entries.some((i) => i.paletteOrder == null) && (
-          <p className="text-[11px] text-gray-400 dark:text-gray-500 px-2 pt-1">
+          <p className="text-sm text-gray-400 dark:text-gray-500 px-2 pt-1">
             A halványabb tételek sablon-specifikus fázisok.
           </p>
         )}
@@ -297,7 +297,7 @@ export function PhasePalette({
               placeholder="Egyedi fázis… (Enter)"
               aria-label="Egyedi munkafázis megnevezése"
               disabled={disabled}
-              className="flex-1 min-w-0 text-sm border border-gray-300 dark:border-gray-700 rounded-md px-2 py-1.5 bg-white dark:bg-gray-900"
+              className="flex-1 min-w-0 text-base border border-gray-300 dark:border-gray-700 rounded-md px-2 py-1.5 bg-white dark:bg-gray-900"
             />
             <button
               type="submit"
@@ -309,7 +309,7 @@ export function PhasePalette({
             </button>
           </div>
           {onUpdateCatalogItem && (
-            <label className="flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-gray-400 cursor-pointer select-none">
+            <label className="flex items-center gap-1.5 text-sm text-gray-500 dark:text-gray-400 cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={saveToPalette}
@@ -323,7 +323,7 @@ export function PhasePalette({
 
         {toothTreatments.length > 0 && (
           <div>
-            <p className="text-[11px] uppercase tracking-wide text-gray-400 dark:text-gray-500 mb-1">
+            <p className="text-sm uppercase tracking-wide text-gray-400 dark:text-gray-500 mb-1">
               Fogkezelési igények
             </p>
             <div className="flex flex-wrap gap-1">

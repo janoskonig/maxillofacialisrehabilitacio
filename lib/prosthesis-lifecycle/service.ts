@@ -27,12 +27,12 @@ async function device(db:Db, patientId:string, id:string) {
 async function episode(db:Db, patientId:string, id:string) {
   return one(db,'SELECT * FROM patient_episodes WHERE patient_id=$1 AND id=$2',[patientId,id]);
 }
-async function newEpisode(db:Db,patientId:string,actor:string,parentId:string|null,label:string,day:string,chiefComplaint?:string) {
+async function newEpisode(db:Db,patientId:string,actor:string,parentId:string|null,label:string,day:string,chiefComplaint?:string,repair?:{plan:string;jaw:'felso'|'also'}) {
   const parent=parentId?await episode(db,patientId,parentId):null;
   const context=parent??(await db.query('SELECT * FROM patient_episodes WHERE patient_id=$1 ORDER BY opened_at DESC LIMIT 1',[patientId])).rows[0];
   if(!context)fail('Az ellátás indokához válasszon előzményepizódot');
   const r=await db.query(`INSERT INTO patient_episodes(patient_id,reason,chief_complaint,case_title,status,opened_at,parent_episode_id,trigger_type,created_by,treatment_plan,treatment_plan_upper,treatment_plan_lower)
-    VALUES($1,$2,$3,$4,'open',$5::date::timestamp AT TIME ZONE 'Europe/Budapest',$6,'egyeb',$7,$8,$9,$10) RETURNING id`,[patientId,context.reason,chiefComplaint?.trim()||context.chief_complaint||'',label,day,parentId,actor,context.treatment_plan??null,context.treatment_plan_upper??null,context.treatment_plan_lower??null]);
+    VALUES($1,$2,$3,$4,'open',$5::date::timestamp AT TIME ZONE 'Europe/Budapest',$6,'egyeb',$7,$8,$9,$10) RETURNING id`,[patientId,context.reason,chiefComplaint?.trim()||context.chief_complaint||'',label,day,parentId,actor,repair?null:context.treatment_plan??null,repair?(repair.jaw==='felso'?repair.plan||null:null):context.treatment_plan_upper??null,repair?(repair.jaw==='also'?repair.plan||null:null):context.treatment_plan_lower??null]);
   return r.rows[0].id as string;
 }
 async function clinicalWork(db:Db,patientId:string,id:string) {
@@ -290,7 +290,7 @@ async function perform(db:PoolClient, patientId:string, actor:string, c:Clinical
       if (!p.delivery_date || p.delivery_date>c.occurredOn) fail('Javítási ügyhöz dokumentált korábbi átadás szükséges');
       await baselineAt(db,patientId,c.baselineStateId,c.occurredOn);
       await assertDocuments(db,patientId,c.documentIds);
-      const repairEpisodeId=await newEpisode(db,patientId,actor,p.episode_id,`Javítás – ${p.label}: ${c.reason.slice(0,120)}`,c.occurredOn,c.reason);
+      const repairEpisodeId=await newEpisode(db,patientId,actor,p.episode_id,`Javítás – ${p.label}: ${c.reason.slice(0,120)}`,c.occurredOn,c.reason,{plan:c.plan,jaw:p.jaw});
       await db.query("INSERT INTO prosthesis_episode_links(episode_id,prosthesis_id,purpose) VALUES($1,$2,'repair')",[repairEpisodeId,p.id]);
       const id=randomUUID(), ev=await append(db,patientId,actor,c,'repair_opened',{prosthesisId:p.id,episodeId:repairEpisodeId,entityId:id});
       await db.query(`INSERT INTO prosthesis_repair_cases(id,patient_id,prosthesis_id,baseline_state_id,opened_event_id,reason,plan,documents,laboratory_tasks,episode_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[id,patientId,p.id,c.baselineStateId,ev.eventId,c.reason,c.plan,JSON.stringify(c.documentIds),JSON.stringify(c.laboratoryTasks),repairEpisodeId]);
@@ -433,7 +433,7 @@ export async function loadClinicalWorkspace(patientId:string, db:Db=getDbPool())
     db.query('SELECT id,effective_date::text,fogak,note,created_at FROM dental_status_snapshots WHERE patient_id=$1 ORDER BY effective_date',[patientId]),
     db.query('SELECT id,filename,tags FROM patient_documents WHERE patient_id=$1 ORDER BY uploaded_at DESC',[patientId]),
     db.query('SELECT p.id,p.episode_id,p.jaw,p.prosthesis_id,c.name FROM episode_pathways p JOIN care_pathways c ON c.id=p.care_pathway_id JOIN patient_episodes e ON e.id=p.episode_id WHERE e.patient_id=$1',[patientId]),
-    db.query(`SELECT a.id,a.appointment_status,(COALESCE(a.start_time,s.start_time) AT TIME ZONE 'Europe/Budapest')::date::text AS day
+    db.query(`SELECT a.id,a.episode_id AS "episodeId",COALESCE(a.start_time,s.start_time) AS "startTime",a.appointment_status,(COALESCE(a.start_time,s.start_time) AT TIME ZONE 'Europe/Budapest')::date::text AS day
       FROM appointments a LEFT JOIN available_time_slots s ON s.id=a.time_slot_id WHERE a.patient_id=$1 ORDER BY COALESCE(a.start_time,s.start_time) DESC`,[patientId]),
     db.query('SELECT c.* FROM clinical_episode_closures c JOIN patient_episodes e ON e.id=c.episode_id WHERE e.patient_id=$1',[patientId]),
     db.query('SELECT id,appointment_id,occurred_on::text,occurred_at,phase,clinical_minutes,note,links,created_at,recorded_by FROM prosthesis_care_encounters WHERE patient_id=$1 ORDER BY occurred_on',[patientId]),

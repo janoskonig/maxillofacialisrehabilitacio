@@ -1,41 +1,75 @@
-import type { ReactNode } from 'react';
+'use client';
+
+import { useEffect, useRef, type ReactNode } from 'react';
 import Link from 'next/link';
-import { ArrowLeft } from 'lucide-react';
-import { Logo } from '@/components/Logo';
+import { ArrowLeft, Search, Bell, ChevronDown, LogOut, MessageCircle, Settings } from 'lucide-react';
+import type { AuthUser } from '@/lib/auth';
 import { ThemeToggle } from '@/components/ThemeToggle';
 
 interface PageHeaderProps {
   title: string;
-  /** Ha meg van adva, „vissza" gomb jelenik meg erre az útvonalra. */
   backTo?: string;
-  /** Jobbra igazított műveleti slot (a korábbi inline linkek/gombok helye). */
   actions?: ReactNode;
+  user?: AuthUser | null;
+  tasks?: number;
+  onLogout?: () => void;
+  onFeedback?: () => void;
 }
 
-/**
- * Egységes oldal-fejléc, ami kiváltja a ~30 oldalon kézzel duplikált
- * header markupot (Logo + vissza + cím + inline link). A Logo csak mobilon
- * látszik — desktopon a Sidebar hordozza a brandet.
- */
-export function PageHeader({ title, backTo, actions }: PageHeaderProps) {
+const roleNames = { admin: 'Adminisztrátor', 'fogpótlástanász': 'Fogpótlástanász', technikus: 'Technikus', beutalo_orvos: 'Beküldő orvos' };
+
+export function PageHeader({ title, backTo, actions, user, tasks, onLogout, onFeedback }: PageHeaderProps) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const close = (e: PointerEvent) => {
+      if (menu.current && !menu.current.contains(e.target as Node)) menu.current.open = false;
+    };
+    document.addEventListener('pointerdown', close);
+    return () => document.removeEventListener('pointerdown', close);
+  }, []);
+  const name = user?.name || user?.email || '';
+  const initials = name.replace(/^dr\.\s*/i, '').split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase();
+  const item = 'min-h-11 flex items-center gap-3 px-3 rounded-lg w-full hover:bg-gray-100 dark:hover:bg-gray-800';
   return (
-    <header className="bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-800 sticky top-0 z-30 max-md:mobile-safe-top">
-      <div className="px-4 py-3 flex items-center gap-3">
-        {backTo && (
-          <Link href={backTo} className="btn-secondary p-2" aria-label="Vissza">
-            <ArrowLeft className="w-5 h-5" />
+    <header className="staff-toolbar bg-white dark:bg-gray-900 border-b border-[#d5e0e5] dark:border-gray-800 max-md:mobile-safe-top">
+      <div className="flex items-center gap-1 sm:gap-3 px-3 sm:px-5 lg:px-7 min-h-14 md:min-h-16">
+        {backTo && <Link href={backTo} aria-label="Vissza" className="mobile-touch-target grid place-items-center rounded-lg hover:bg-slate-100 dark:hover:bg-gray-800"><ArrowLeft size={20} /></Link>}
+        <h1 className="text-lg font-bold md:sr-only">{title}</h1>
+        {user && <>
+          <button type="button" className="mobile-touch-target ml-auto md:ml-0 md:mr-auto flex gap-3 items-center justify-center md:justify-start md:bg-[#f3f6f8] md:dark:bg-slate-800 md:border md:border-[#d5e0e5] md:dark:border-gray-700 rounded-lg text-sm text-[#4f6272] dark:text-gray-200 md:px-4 md:w-full md:max-w-lg" aria-label="Beteg keresése név, TAJ vagy telefon alapján" onClick={() => window.dispatchEvent(new Event('maxrehab:search'))}>
+            <Search size={18} />
+            <span className="hidden md:block text-left">Beteg keresése név, TAJ vagy telefon alapján</span>
+            <kbd className="hidden xl:block text-xs ml-auto py-1 px-2 bg-white dark:bg-slate-900 rounded border dark:border-gray-600">Ctrl K</kbd>
+          </button>
+          <Link className="relative mobile-touch-target grid place-items-center" href="/tasks" aria-label={`Feladataim${tasks != null ? ', ' + tasks + ' nyitott' : ''}`}>
+            <Bell size={19} />
+            {Boolean(tasks) && <span className="absolute right-2 top-2 w-2 h-2 rounded-full bg-teal-600 dark:bg-teal-300" />}
           </Link>
-        )}
-        <Logo width={32} height={37} className="md:hidden" />
-        <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100 truncate">{title}</h1>
-        <div className="ml-auto flex items-center gap-2">
-          {/* Mobilon nincs oldalsáv, így a téma-váltó a fejlécben érhető el. */}
-          <span className="md:hidden">
-            <ThemeToggle variant="icon" />
-          </span>
-          {actions}
-        </div>
+          <details className="relative shrink-0" ref={menu} onKeyDown={e => {
+            if (e.key === 'Escape') {
+              e.currentTarget.open = false;
+              e.currentTarget.querySelector('summary')?.focus();
+            }
+          }}>
+            <summary aria-label="Saját fiók" className="mobile-touch-target cursor-pointer flex items-center justify-center gap-2 text-sm text-left md:pl-4 md:border-l dark:border-gray-700">
+              <span className="rounded-full bg-indigo-50 text-indigo-900 w-9 h-9 grid place-items-center font-semibold">{initials}</span>
+              <span className="hidden lg:block"><strong className="block truncate max-w-[13rem]">{name}</strong><span className="text-xs text-slate-600 dark:text-gray-300">{roleNames[user.role]}</span></span>
+              <ChevronDown size={16} className="hidden lg:block" />
+            </summary>
+            <div className="absolute right-0 mt-2 z-[60] bg-white dark:bg-gray-900 border dark:border-gray-700 shadow-xl rounded-xl w-64 p-2 text-sm">
+              <p className="p-3 break-words font-medium lg:hidden">{name} · {roleNames[user.role]}</p>
+              <ThemeToggle />
+              <Link href="/settings" className={item}><Settings size={19} />Beállítások</Link>
+              <button type="button" className={item} onClick={() => { if (menu.current) menu.current.open = false; onFeedback?.(); }}><MessageCircle size={19} />Visszajelzés</button>
+              <button type="button" className={item} onClick={onLogout}><LogOut size={19} />Kijelentkezés</button>
+            </div>
+          </details>
+        </>}
       </div>
+      {(actions || title !== 'Mai nap') && <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 lg:px-7 pb-2 empty:hidden">
+        <p aria-hidden="true" className="hidden md:block font-bold text-xl">{title}</p>
+        {actions && <div className="flex flex-wrap gap-2 ml-auto items-center">{actions}</div>}
+      </div>}
     </header>
   );
 }

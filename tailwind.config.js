@@ -12,10 +12,10 @@ module.exports = {
       },
       colors: {
         medical: {
-          primary: '#2563eb',
-          'primary-dark': '#1e40af',
-          'primary-light': '#3b82f6',
-          'primary-lighter': '#60a5fa',
+          primary: '#006C63',
+          'primary-dark': '#04554E',
+          'primary-light': '#0F9284',
+          'primary-lighter': '#5EEAD4',
           secondary: '#64748b',
           'secondary-dark': '#475569',
           'secondary-light': '#94a3b8',
@@ -68,4 +68,3 @@ module.exports = {
   },
   plugins: [],
 }
-

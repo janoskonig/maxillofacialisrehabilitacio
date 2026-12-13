@@ -63,17 +63,17 @@ export function PatientEpisodeForm({
       const data = await res.json();
 
       if (!res.ok) {
-        throw new Error(data.message || data.error || 'Hiba az epizód létrehozásakor');
+        throw new Error(data.message || data.error || 'Hiba a kezelés elindításakor');
       }
 
-      showToast('Új ellátási epizód sikeresen indítva', 'success');
+      showToast('A kezelés elindult.', 'success');
       setChiefComplaint('');setCaseTitle('');
       setTriggerType('');
       setOpen(embedded);
       if (embedded) onClose?.();
       onEpisodeCreated?.(data.episode);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Hiba az epizód létrehozásakor', 'error');
+      showToast(err instanceof Error ? err.message : 'Hiba a kezelés elindításakor', 'error');
     } finally {
       setSaving(false);
     }
@@ -82,7 +82,7 @@ export function PatientEpisodeForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!chiefComplaint.trim()) {
-      showToast('Az epizód indításának oka kötelező', 'error');
+      showToast('Add meg az aktuális panaszt.', 'error');
       return;
     }
     await submit();
@@ -97,12 +97,12 @@ export function PatientEpisodeForm({
           className="flex items-center gap-2 text-medical-primary hover:text-medical-primary-dark font-medium"
         >
           <Plus className="w-5 h-5" />
-          Új ellátási epizód indítása
+          Új kezelés indítása
         </button>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
-          <h4 className="font-semibold text-gray-900 dark:text-gray-100">Új ellátási epizód</h4>
-          <p className="text-sm text-gray-500 dark:text-gray-400 -mt-2">Először az ellátás konkrét okát add meg. A tervezett fogpótlást és annak finanszírozását az epizódhoz kapcsolhatod.</p>
+          <h4 className="font-semibold text-gray-900 dark:text-gray-100">Új kezelés</h4>
+          <p className="text-sm text-gray-500 dark:text-gray-400 -mt-2">Az aktuális panaszt itt adhatod meg. Az eredeti érkezési indok megmarad a kartonon.</p>
 
           <div>
             <label htmlFor={`${fieldId}-reason`} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Az ellátás alapjául szolgáló állapot</label>
@@ -120,7 +120,7 @@ export function PatientEpisodeForm({
           </div>
 
           <div>
-            <label htmlFor={`${fieldId}-complaint`} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Miért indul ez az epizód?</label>
+            <label htmlFor={`${fieldId}-complaint`} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Aktuális panasz vagy ellátási igény</label>
             <textarea
               rows={3}
               maxLength={10000}
@@ -147,18 +147,20 @@ export function PatientEpisodeForm({
             </select>
           </div>
 
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <button
               type="submit"
               disabled={saving}
               className="inline-flex items-center gap-2 px-4 py-2 bg-medical-primary text-white rounded-md hover:bg-medical-primary-dark disabled:opacity-50 text-sm"
             >
               {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-              Epizód indítása
+              Kezelés indítása
             </button>
             <button
               type="button"
+              disabled={saving}
               onClick={() => {
+                setReason(patientReason || '');
                 setChiefComplaint('');setCaseTitle('');
                 setTriggerType('');
                 if (embedded) onClose?.();

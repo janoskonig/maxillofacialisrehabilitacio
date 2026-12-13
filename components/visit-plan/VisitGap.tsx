@@ -17,17 +17,18 @@ export interface VisitGapProps {
 }
 
 export function VisitGap({ days, onChange, disabled }: VisitGapProps) {
+  const [unit,setUnit]=useState<1|7>(1);
   const [custom, setCustom] = useState<string>('');
   return (
     <div className="flex items-center gap-2 pl-3 py-0.5" data-testid="visit-gap">
       <span className="w-px h-3 bg-gray-300 dark:bg-gray-700 ml-3" aria-hidden />
       <Popover
         align="left"
-        widthClass="w-56"
+        widthClass="w-64"
         disabled={disabled}
         triggerTitle="Az előző alkalom után ennyi idő teljen el"
         triggerAriaLabel={`Vizitköz: ${formatVisitGap(days)}`}
-        triggerClassName="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-800 hover:bg-medical-primary/10 hover:text-medical-primary transition-colors disabled:opacity-50"
+        triggerClassName="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-sm font-medium text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-800 hover:bg-medical-primary/10 hover:text-medical-primary transition-colors disabled:opacity-50"
         trigger={
           <>
             <ArrowDown className="w-3 h-3" />
@@ -48,7 +49,7 @@ export function VisitGap({ days, onChange, disabled }: VisitGapProps) {
                     onChange(d);
                     close();
                   }}
-                  className={`px-1.5 py-1 rounded text-xs font-medium transition-colors ${
+                  className={`px-1.5 py-1 rounded text-sm font-medium transition-colors ${
                     d === days
                       ? 'bg-medical-primary text-white'
                       : 'bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-medical-primary/10 hover:text-medical-primary'
@@ -62,9 +63,9 @@ export function VisitGap({ days, onChange, disabled }: VisitGapProps) {
               className="flex items-center gap-1 px-1 pb-1"
               onSubmit={(e) => {
                 e.preventDefault();
-                const n = parseInt(custom, 10);
+                const n = custom.trim()?Number(custom):NaN;
                 if (Number.isInteger(n) && n >= 0) {
-                  onChange(n);
+                  onChange(n*unit);
                   setCustom('');
                   close();
                 }
@@ -75,14 +76,17 @@ export function VisitGap({ days, onChange, disabled }: VisitGapProps) {
                 min={0}
                 value={custom}
                 onChange={(e) => setCustom(e.target.value)}
-                placeholder={String(days)}
-                aria-label="Vizitköz napokban"
-                className="w-16 text-xs border border-gray-300 dark:border-gray-700 rounded px-1.5 py-1 text-center bg-white dark:bg-gray-900"
+                placeholder={String(days/unit)}
+                aria-label={unit===7?'Vizitköz hetekben':'Vizitköz napokban'}
+                className="w-16 text-sm border border-gray-300 dark:border-gray-700 rounded px-1.5 py-1 text-center bg-white dark:bg-gray-900"
               />
-              <span className="text-xs text-gray-500 dark:text-gray-400">nap</span>
+              <select aria-label="Várakozás egysége" value={unit} onChange={e=>setUnit(e.target.value==='7'?7:1)}
+                className="min-h-11 rounded border px-1 text-sm dark:bg-slate-900">
+                <option value="1">nap</option><option value="7">hét</option>
+              </select>
               <button
                 type="submit"
-                className="ml-auto inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-medical-primary hover:bg-medical-primary/10 rounded"
+                className="ml-auto inline-flex items-center gap-1 px-2 py-1 text-sm font-medium text-medical-primary hover:bg-medical-primary/10 rounded"
               >
                 <Check className="w-3 h-3" /> OK
               </button>

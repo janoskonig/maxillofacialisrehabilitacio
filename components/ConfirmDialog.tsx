@@ -1,6 +1,7 @@
 'use client';
 
-import { AlertTriangle, X } from 'lucide-react';
+import { useModalA11y } from '@/hooks/useModalA11y';
+import { AlertTriangle } from 'lucide-react';
 
 interface ConfirmDialogProps {
   message: string;
@@ -23,27 +24,34 @@ export function ConfirmDialog({
   cancelText = 'Mégse',
   type = 'info'
 }: ConfirmDialogProps) {
+  const modal = useModalA11y({ active: isOpen, onClose: onCancel });
   if (!isOpen) return null;
 
   const colors = {
-    danger: 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800',
-    warning: 'bg-yellow-50 dark:bg-yellow-950/40 border-yellow-200 dark:border-yellow-800',
-    info: 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800',
+    danger: 'bg-red-50 dark:bg-red-950 border-red-200 dark:border-red-800',
+    warning: 'bg-yellow-50 dark:bg-yellow-950 border-yellow-200 dark:border-yellow-800',
+    info: 'bg-blue-50 dark:bg-blue-950 border-blue-200 dark:border-blue-800',
   };
 
   const buttonColors = {
     danger: 'bg-red-600 hover:bg-red-700',
-    warning: 'bg-yellow-600 hover:bg-yellow-700',
+    warning: 'bg-amber-800 hover:bg-amber-900',
     info: 'bg-blue-600 hover:bg-blue-700',
   };
 
   return (
     <div 
-      className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-0 md:p-4"
+      className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[110] p-3 md:p-4"
       onClick={onCancel}
     >
       <div 
-        className={`${colors[type]} border rounded-none md:rounded-lg shadow-lg p-4 md:p-6 max-w-md w-full h-full md:h-auto max-h-[100vh] md:max-h-[90vh] overflow-y-auto mx-0 md:mx-4`}
+        ref={modal}
+        tabIndex={-1}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="confirm-title"
+        aria-describedby="confirm-message"
+        className={`${colors[type]} border rounded-xl shadow-xl p-4 md:p-6 max-w-md w-full max-h-[90dvh] overflow-y-auto [overflow-wrap:anywhere]`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start gap-4">
@@ -53,8 +61,8 @@ export function ConfirmDialog({
             'text-blue-600 dark:text-blue-300'
           }`} />
           <div className="flex-1">
-            <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-2">{title}</h3>
-            <div className="text-sm text-gray-700 dark:text-gray-300 mb-4 whitespace-pre-line">{message}</div>
+            <h3 id="confirm-title" className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-2">{title}</h3>
+            <div id="confirm-message" className="text-sm text-gray-700 dark:text-gray-300 mb-4 whitespace-pre-line">{message}</div>
             <div className="flex flex-col sm:flex-row justify-end gap-2 sm:gap-3">
               <button
                 onClick={onCancel}
@@ -75,4 +83,3 @@ export function ConfirmDialog({
     </div>
   );
 }
-

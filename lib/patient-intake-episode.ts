@@ -1,22 +1,6 @@
 /**
- * Beteg-felvételkor automatikusan nyíló ellátási epizód.
- *
- * Döntés (2026-08-13): ha valaki új beteget vesz fel, ne kelljen külön
- * kattintással epizódot indítani — az epizód a felvétellel egyszerre nyíljon
- * meg a beutaló adataiból, STAGE_0 („Első konzultációra vár") stádiummal.
- * Így a beteg azonnal megjelenik a pipeline/várólista nézetekben, és nem
- * marad „epizód nélküli" kartonként láthatatlanul.
- *
- * Két belépési pont:
- *   - `openIntakeEpisode`  – POST /api/patients (a beteg létrejöttekor)
- *   - `syncAutoCreatedIntakeEpisode` – PUT /api/patients/:id (utólagos pótlás)
- *
- * A pótlás azért kell, mert a gyors felvétel űrlap (/patients/new) csak alap-
- * és személyes adatokat kér: a beutaló orvos / indokolás / etiológia szinte
- * mindig később kerül a kartonra. Amíg az epizód automatikusan nyílt
- * (`auto_created`), nyitott, és a stádiuma még STAGE_0, addig a beutaló-adatok
- * visszaíródnak rá. Az első stádiumlépés után — és kézzel indított epizódnál
- * soha — nem nyúlunk hozzá.
+ * Gyorsfelvételkor az indok hiánya megengedett. Ilyenkor a karton
+ * kezelés nélkül marad, az első kezelés később külön indítható.
  */
 
 import type { Pool, PoolClient } from 'pg';
@@ -31,14 +15,6 @@ import {
 type EpisodeReason = (typeof EPISODE_REASON_VALUES)[number];
 
 const REASON_SET = new Set<string>(EPISODE_REASON_VALUES);
-
-/**
- * Etiológia hiányában ezt vesszük fel. A profil túlnyomó része onkológiai
- * rehabilitáció, és a `patient_episodes.reason` NOT NULL + CHECK — üresen nem
- * hagyható. Ugyanez a fallback szerepel a kézi epizódindításnál
- * (`app/api/patients/[id]/stages/new-episode/route.ts`).
- */
-const DEFAULT_REASON: EpisodeReason = 'onkológiai kezelés utáni állapot';
 
 /** Ha semmilyen beutaló-szöveg nincs, ez kerül a kötelező „Cím / ok" mezőbe. */
 export const DEFAULT_INTAKE_CHIEF_COMPLAINT = 'Beutalás alapján automatikusan nyitott epizód';
@@ -75,16 +51,8 @@ function truncate(value: string): string {
   return value.length > MAX_TEXT_LEN ? `${value.slice(0, MAX_TEXT_LEN - 1)}…` : value;
 }
 
-/**
- * Etiológia (epizód `reason`) kitalálása a felvételi adatokból.
- *
- * Sorrend: az explicit „kezelésre érkezés indoka" nyer; utána a beírt anamnézis
- * jellegzetes nyomai (veleszületett → baleseti → onkológiai); végül a fallback.
- * A stádium-katalógus etiológiánként más címkéket ad, ezért érdemes a
- * legvalószínűbbet felvenni — a stádium ettől függetlenül STAGE_0 marad, és a
- * későbbi pótlás felülírja, amíg az epizód nem lépett tovább.
- */
-export function inferIntakeEpisodeReason(source: IntakeEpisodeSource): EpisodeReason {
+/** Ismeretlen előzményből nem származtatunk onkológiai diagnózist. */
+export function inferIntakeEpisodeReason(source: IntakeEpisodeSource): EpisodeReason | null {
   const explicit = text(source.kezelesreErkezesIndoka);
   if (REASON_SET.has(explicit)) return explicit as EpisodeReason;
 
@@ -100,7 +68,7 @@ export function inferIntakeEpisodeReason(source: IntakeEpisodeSource): EpisodeRe
     text(source.balesetEgyeb) !== '';
   if (trauma) return 'traumás sérülés';
 
-  return DEFAULT_REASON;
+  return null;
 }
 
 /**
@@ -145,7 +113,8 @@ export async function openIntakeEpisode(
   pool: Pool,
   input: { patientId: string; createdBy: string; source: IntakeEpisodeSource }
 ): Promise<PatientEpisode | null> {
-  if (!(await episodesTableReady(pool))) return null;
+  const reason = inferIntakeEpisodeReason(input.source);
+  if (!reason || !(await episodesTableReady(pool))) return null;
 
   const existing = await pool.query(
     `SELECT 1 FROM patient_episodes WHERE patient_id = $1 LIMIT 1`,
@@ -155,7 +124,7 @@ export async function openIntakeEpisode(
 
   return createOpenEpisodeWithInitialStageZero(pool, {
     patientId: input.patientId,
-    reason: inferIntakeEpisodeReason(input.source),
+    reason,
     chiefComplaint: buildIntakeChiefComplaint(input.source),
     caseTitle: buildIntakeCaseTitle(input.source),
     parentEpisodeId: null,
@@ -181,6 +150,8 @@ export async function syncAutoCreatedIntakeEpisode(
   patientId: string,
   source: IntakeEpisodeSource
 ): Promise<number> {
+  const reason = inferIntakeEpisodeReason(source);
+  if (!reason) return 0;
   const hasAutoCreatedCol = await probeColumnExists(pool, 'patient_episodes', 'auto_created');
   if (!hasAutoCreatedCol) return 0;
 
@@ -201,7 +172,7 @@ export async function syncAutoCreatedIntakeEpisode(
             IS DISTINCT FROM ($2, $3, $4)`,
     [
       patientId,
-      inferIntakeEpisodeReason(source),
+      reason,
       buildIntakeChiefComplaint(source),
       buildIntakeCaseTitle(source),
     ]

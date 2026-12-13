@@ -169,7 +169,7 @@ function PatientCardComponent({
   };
 
   return (
-    <article className="card space-y-3" aria-label={patient.nev || "Beteg"}>
+    <article className="card space-y-2 [overflow-wrap:anywhere]" aria-label={patient.nev || "Beteg"}>
       <div className="flex items-start gap-3">
         {patient.id && (
           <PatientListAvatar
@@ -183,13 +183,13 @@ function PatientCardComponent({
             <button
               type="button"
               onClick={() => onView(patient)}
-              className="min-h-9 text-left text-blue-700 hover:underline dark:text-blue-300"
+              className="min-h-11 text-left text-medical-primary hover:underline [overflow-wrap:anywhere]"
             >
               {patient.nev || "Név nélküli beteg"}
             </button>
           </h3>
           {userRole !== "technikus" && (
-            <PatientDemographics patient={patient} className="text-xs text-gray-600 dark:text-gray-400" />
+            <PatientDemographics patient={patient} className="flex flex-wrap gap-x-3 text-sm text-gray-600 dark:text-gray-400" />
           )}
         </div>
       </div>
@@ -203,8 +203,8 @@ function PatientCardComponent({
       )}
 
       {nextAction && (
-        <div className="rounded-lg bg-blue-50 p-3 dark:bg-blue-950/40">
-          <p className="mb-1 text-xs font-medium text-blue-800 dark:text-blue-200">
+        <div className="rounded-lg bg-teal-50 p-3 dark:bg-teal-950/40">
+          <p className="mb-1 text-sm font-medium text-teal-800 dark:text-teal-200">
             Következő teendő
           </p>
           {nextAction}

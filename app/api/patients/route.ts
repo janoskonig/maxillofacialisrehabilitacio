@@ -73,14 +73,23 @@ const MISSING_CLINICAL_DATA_SQL = `(
     SELECT 1 FROM patient_anamnesis pa
     WHERE pa.patient_id = p.id
       AND NULLIF(BTRIM(pa.kezelesre_erkezes_indoka), '') IS NOT NULL
-      AND NULLIF(BTRIM(pa.diagnozis), '') IS NOT NULL
+      AND COALESCE((
+        SELECT NULLIF(r.content#>>'{anamnesis,diagnozis}','') IS NOT NULL
+        FROM episode_clinical_reviews r WHERE r.patient_id=p.id
+          AND COALESCE(NULLIF(r.content#>>'{anamnesis,diagnozis}',''),NULLIF(r.content#>>'{anamnesis,bno}','')) IS NOT NULL
+        ORDER BY r.effective_on DESC,r.recorded_at DESC,r.version DESC,r.id DESC LIMIT 1
+      ),NULLIF(BTRIM(pa.diagnozis), '') IS NOT NULL)
   )
-  OR NOT EXISTS (
+  OR (NOT EXISTS (
+    SELECT 1 FROM episode_clinical_reviews r WHERE r.patient_id=p.id
+      AND jsonb_typeof(r.content#>'{dental,meglevoFogak}')='object'
+      AND r.content#>'{dental,meglevoFogak}'<>'{}'::jsonb
+  ) AND NOT EXISTS (
     SELECT 1 FROM patient_dental_status pds
     WHERE pds.patient_id = p.id
       AND pds.meglevo_fogak IS NOT NULL
       AND pds.meglevo_fogak <> '{}'::jsonb
-  )
+  ))
   OR ${MISSING_REQUIRED_DOCUMENT_SQL}
 )`;
 
@@ -226,8 +235,15 @@ export const GET = authedHandler(async (req, { auth }) => {
   if (sqlQuery) {
     baseParams.push(`%${sqlQuery}%`);
     const searchParam = `$${baseParams.length}`;
+    let numberMatch = '';
+    if (/^[+()\d.\s/-]+$/.test(sqlQuery) && sqlQuery.replace(/\D/g, '').length >= 2) {
+      baseParams.push('%' + sqlQuery.replace(/\D/g, '') + '%');
+      const digits = '$' + baseParams.length;
+      numberMatch = ` OR regexp_replace(p.taj, '[^0-9]', '', 'g') LIKE ${digits}
+        OR regexp_replace(p.telefonszam, '[^0-9]', '', 'g') LIKE ${digits}`;
+    }
     baseConditions.push(
-      `(p.nev ILIKE ${searchParam} OR p.taj ILIKE ${searchParam} OR p.telefonszam ILIKE ${searchParam} OR p.email ILIKE ${searchParam} OR r.beutalo_orvos ILIKE ${searchParam} OR r.beutalo_intezmeny ILIKE ${searchParam} OR p.kezeleoorvos ILIKE ${searchParam})`,
+      `(p.nev ILIKE ${searchParam} OR p.taj ILIKE ${searchParam} OR p.telefonszam ILIKE ${searchParam} OR p.email ILIKE ${searchParam} OR r.beutalo_orvos ILIKE ${searchParam} OR r.beutalo_intezmeny ILIKE ${searchParam} OR p.kezeleoorvos ILIKE ${searchParam}${numberMatch})`,
     );
   }
 

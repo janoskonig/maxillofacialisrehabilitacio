@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
+import { rebookAppointmentHref } from '@/lib/appointment-navigation';
 import { useRouter } from 'next/navigation';
 import { extractApiError, formatApiError } from '@/lib/extract-api-error';
 
@@ -11,8 +12,12 @@ import { extractApiError, formatApiError } from '@/lib/extract-api-error';
 
 export interface OutcomeAppointment {
   id: string;
+  rowVersion?: string;
   patientId: string;
   startTime: string;
+  durationMinutes?: number | null;
+  phaseLabels?: string[];
+  timePrecision?: 'day' | 'exact' | null;
   patientName: string | null;
   patientTaj: string | null;
   cim: string | null;
@@ -66,6 +71,10 @@ const EMPTY_FORM: StatusForm = {
 export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?: () => void) {
   const router = useRouter();
   const [appointments, setAppointments] = useState<OutcomeAppointment[]>(initial);
+  const saving = useRef(false);
+  // A background refresh must never upgrade the version of an open draft.
+  const original = useRef<OutcomeAppointment | null>(null);
+  const [statusSaving, setStatusSaving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [retryReason, setRetryReason] = useState('');
@@ -77,25 +86,16 @@ export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?:
     setAppointments(initial);
   }, [initial]);
 
-  const openPatient = useCallback((patientId: string | null | undefined, e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (patientId) router.push(`/patients/${patientId}/view`);
-  }, [router]);
-
   // Deep-link into the patient booking flow for a reopened step.
   const rebook = useCallback((appointment: OutcomeAppointment, e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     if (!appointment.patientId) return;
-    const params = new URLSearchParams();
-    if (appointment.episodeId) params.set('rebookEpisode', appointment.episodeId);
-    if (appointment.stepCode) params.set('rebookStep', appointment.stepCode);
-    const qs = params.toString();
-    router.push(`/patients/${appointment.patientId}/view${qs ? `?${qs}` : ''}`);
+    router.push(rebookAppointmentHref(appointment));
   }, [router]);
 
   const startEdit = useCallback((appointment: OutcomeAppointment) => {
+    original.current = appointment;
     setEditingId(appointment.id);
     setRetryingId(null);
     const valid = ['cancelled_by_doctor', 'cancelled_by_patient', 'completed', 'no_show'] as const;
@@ -124,17 +124,18 @@ export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?:
   }, []);
 
   const saveStatus = useCallback(async (appointmentId: string) => {
+    if (saving.current) return;
     if (statusForm.appointmentStatus === 'completed' && !statusForm.completionNotes.trim()) {
       alert('A "mi történt?" mező kitöltése kötelező sikeresen teljesült időpont esetén.');
       return;
     }
-    const editedAppointment = appointments.find((appointment) => appointment.id === appointmentId);
+    const editedAppointment = original.current;
     if (
       statusForm.appointmentStatus === 'completed' &&
       (statusForm.clinicalEvent || statusForm.stageCode) &&
       !editedAppointment?.episodeId
     ) {
-      alert('Ehhez az időponthoz nincs aktív ellátási epizód, ezért innen nem váltható stádium.');
+      alert('Ehhez az időponthoz nincs kezelés rendelve, ezért innen nem váltható stádium.');
       return;
     }
 
@@ -154,14 +155,20 @@ export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?:
         return;
       }
     }
+    if (!editedAppointment || editedAppointment.id !== editingId || appointmentId !== editingId) return;
+    if (editedAppointment.completionNotes?.trim() && !statusForm.completionNotes.trim() &&
+        !window.confirm('Törli a korábban mentett megjegyzést?')) return;
+    saving.current = true;
+    setStatusSaving(true);
     try {
       const response = await fetch(`/api/appointments/${appointmentId}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
+          expectedVersion: editedAppointment.rowVersion,
           appointmentStatus: statusForm.appointmentStatus,
-          completionNotes: statusForm.appointmentStatus === 'completed' ? statusForm.completionNotes : null,
+          completionNotes: statusForm.completionNotes.trim() || null,
           isLate: statusForm.isLate,
           appointmentType: statusForm.appointmentType || null,
           typeLabel: statusForm.typeLabel,
@@ -187,6 +194,7 @@ export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?:
                 ...apt,
                 ...(apt.id === appointmentId
                   ? {
+                      rowVersion: data.appointment.rowVersion ?? apt.rowVersion,
                       appointmentStatus: data.appointment.appointmentStatus,
                       completionNotes: data.appointment.completionNotes,
                       isLate: data.appointment.isLate || false,
@@ -224,50 +232,22 @@ export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?:
     } catch (error) {
       console.error('Error updating appointment status:', error);
       alert('Hiba történt az időpont státuszának frissítésekor');
+    } finally {
+      saving.current = false;
+      setStatusSaving(false);
     }
-  }, [appointments, statusForm, onUpdate]);
+  }, [editingId, statusForm, onUpdate]);
 
-  const quickStatus = useCallback(async (appointmentId: string, status: 'completed' | 'no_show') => {
-    // 'completed' requires notes → open the edit form with status pre-selected.
-    if (status === 'completed') {
-      const appointment = appointments.find((a) => a.id === appointmentId);
-      if (appointment) {
-        startEdit(appointment);
-        setStatusForm((prev) => ({ ...prev, appointmentStatus: 'completed', completionNotes: '' }));
-      }
-      return;
-    }
-    try {
-      const response = await fetch(`/api/appointments/${appointmentId}/status`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ appointmentStatus: status, completionNotes: null, isLate: false }),
-      });
-      if (response.ok) {
-        const data = await response.json();
-        setAppointments((prev) => prev.map((apt) =>
-          apt.id === appointmentId
-            ? {
-                ...apt,
-                appointmentStatus: data.appointment.appointmentStatus,
-                completionNotes: data.appointment.completionNotes,
-                isLate: data.appointment.isLate || false,
-                rebookNeeded: !!(apt.episodeId && apt.stepCode) || apt.rebookNeeded,
-              }
-            : apt,
-        ));
-        onUpdate?.();
-      } else {
-        alert(formatApiError(await extractApiError(response, 'Hiba történt az időpont státuszának frissítésekor')));
-      }
-    } catch (error) {
-      console.error('Error updating appointment status:', error);
-      alert('Hiba történt az időpont státuszának frissítésekor');
-    }
-  }, [appointments, onUpdate, startEdit]);
+  // Both shortcuts prepare an editable draft. A stray tap must never release a visit.
+  const quickStatus = useCallback((appointmentId: string, status: 'completed' | 'no_show') => {
+    const appointment = appointments.find(a => a.id === appointmentId);
+    if (!appointment) return;
+    startEdit(appointment);
+    setStatusForm(prev => ({ ...prev, appointmentStatus: status }));
+  }, [appointments, startEdit]);
 
   const startRetry = useCallback((appointment: OutcomeAppointment) => {
+    original.current = appointment;
     setRetryingId(appointment.id);
     setEditingId(null);
     setRetryReason('');
@@ -279,18 +259,20 @@ export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?:
   }, []);
 
   const saveRetry = useCallback(async (appointmentId: string) => {
+    if (saving.current || retryingId !== appointmentId || original.current?.id !== appointmentId) return;
     const reason = retryReason.trim();
     if (reason.length < 5) {
       alert('Az indok megadása kötelező (legalább 5 karakter).');
       return;
     }
+    saving.current = true;
     setRetrySaving(true);
     try {
       const response = await fetch(`/api/appointments/${appointmentId}/attempt-outcome`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ action: 'mark_unsuccessful', reason }),
+        body: JSON.stringify({ action: 'mark_unsuccessful', reason, expectedVersion: original.current.rowVersion }),
       });
       if (response.ok) {
         setAppointments((prev) => prev.map((apt) =>
@@ -306,9 +288,10 @@ export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?:
       console.error('Error marking appointment unsuccessful:', error);
       alert('Hiba történt a sikertelen-jelöléskor');
     } finally {
+      saving.current = false;
       setRetrySaving(false);
     }
-  }, [retryReason, onUpdate]);
+  }, [retryReason, retryingId, onUpdate]);
 
   return {
     appointments,
@@ -320,7 +303,7 @@ export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?:
     statusForm,
     setStatusForm,
     stageNotices,
-    openPatient,
+    statusSaving,
     rebook,
     startEdit,
     cancelEdit,

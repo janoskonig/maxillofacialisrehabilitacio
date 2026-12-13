@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
+import { canNavigateAway } from '@/hooks/useUnsavedNavigation';
 import { useRouter } from 'next/navigation';
 import { getCurrentUser, logout, type AuthUser } from '@/lib/auth';
 import { useFeedback } from '@/components/FeedbackContext';
@@ -57,32 +58,31 @@ export function AppShell({ title, backTo, actions, maxWidth = 'lg', children }: 
   const { summary: taskSummary } = useStaffTaskSummary(Boolean(user));
   const { summary: inboxSummary } = useStaffInboxSummary(Boolean(user));
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    if (!await canNavigateAway()) return;
+    await logout();
     router.push('/login');
   };
 
   const content = (
     <main id="main-content" tabIndex={-1} className="flex-1 pb-mobile-nav-staff md:pb-6 outline-none">
-      <div className={`${MAX_WIDTH_CLASS[maxWidth]} mx-auto w-full px-4 py-6`}>{children}</div>
+      <div className={`${MAX_WIDTH_CLASS[maxWidth]} mx-auto w-full px-3 sm:px-5 lg:px-7 py-4 lg:py-6`}>{children}</div>
     </main>
   );
 
   // Keep the content in the same React tree while auth resolves. Reparenting
   // it here remounts forms and can discard an edit or an in-flight save.
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-950 md:flex">
+    <div className="staff-shell min-h-screen bg-[#f3f6f8] text-[#142d3b] dark:text-gray-100 dark:bg-gray-950 md:flex">
       <SkipLink />
       {user && <CommandPalette role={user.role as Role} />}
       {user && <Sidebar
         user={user}
         taskSummary={taskSummary}
         inboxSummary={inboxSummary}
-        onLogout={handleLogout}
-        onFeedback={openFeedback}
       />}
       <div className="flex-1 min-w-0 flex flex-col">
-        <PageHeader title={title} backTo={backTo} actions={actions} />
+        <PageHeader title={title} backTo={backTo} actions={actions} user={user} onLogout={handleLogout} onFeedback={openFeedback} tasks={taskSummary?.totalOpen} />
         {content}
       </div>
       <MobileBottomNav

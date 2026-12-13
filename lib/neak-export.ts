@@ -18,6 +18,7 @@ export interface NeakDocument {
   filePath?: string;
   uploadedAt?: Date | string;
   createdAt?: Date | string;
+  quote?: boolean;
 }
 
 export interface NeakIncludedDocument {
@@ -25,17 +26,37 @@ export interface NeakIncludedDocument {
   filename?: string;
   tags: string[];
   sizeBytes: number;
-  category: 'required' | 'quote' | 'allergy' | 'technikus_meltanyossagi';
+  category: 'required' | 'quote' | 'allergy' | 'technikus_meltanyossagi' | 'other';
 }
 
 export const NEAK_GENERATED_FILES = [
-  'patient_summary.pdf', 'medical_history.pdf', 'dental_status.pdf',
-  'equity_request_dental.pdf', 'equity_request_patient_data.pdf',
-  'treatment_plan.pdf', 'treatment_plan.txt', 'quote_requests.txt', 'README.txt',
+  '01_Kiserolevel.pdf', '02_Kortortenet_es_szakorvosi_velemeny.pdf', '03_Fogazati_statusz.pdf',
+  '04_Kezelesi_terv.pdf', '05_FNMT.150.K.pdf', '06_FNMT.152.K.pdf',
 ];
 
+export interface NeakSelection {
+  episodeId?: string;
+  clinicalReviewId?: string;
+  planVersionId?: string;
+  documentIds?: string[];
+  preprinted?: boolean;
+  doctor?: { name: string; stamp: string };
+}
+
+export interface NeakCase {
+  episodes: { id: string; title: string; day: string; status: string }[];
+  reviews: { id: string; version: number; effectiveOn: string; baseline: string | null }[];
+  versions: { id: string; version: number; day: string; baseline: string | null }[];
+  available: { id: string; filename: string; day: string; linked: boolean; quote: boolean; op: boolean }[];
+  selection: NeakSelection;
+  suggestedDoctor: string;
+  issues: { message: string; target: 'review' | 'plan' | 'episode' }[];
+  verified?: string;
+  previews?: { name: string; data: string }[];
+}
+
 /** One plan for the preview and export. No physical-file availability claim. */
-export function buildNeakExportPlan(patient: Patient, documents: NeakDocument[]) {
+export function buildNeakExportPlan(patient: Patient, documents: NeakDocument[], explicitlySelected = false) {
   const normalized = documents.map((doc) => ({
     ...doc,
     tags: Array.from(new Set(normalizeTags(doc.tags).map((tag) => tag.replace(/\./g, '')))),
@@ -44,21 +65,16 @@ export function buildNeakExportPlan(patient: Patient, documents: NeakDocument[])
   const missingFields = checklist.missingFields.filter((f) => requiredFieldSeverity(f) === 'error');
   const recommendedFields = checklist.missingFields.filter((f) => requiredFieldSeverity(f) === 'warning');
   const requiredTags = new Set(REQUIRED_DOC_RULES.flatMap((r) => normalizeTags(r.tag)));
-  const time = (doc: NeakDocument) => {
-    const value = doc.uploadedAt ?? doc.createdAt;
-    const parsed = value instanceof Date ? value.getTime() : Date.parse(value ?? '');
-    return Number.isFinite(parsed) ? parsed : 0;
-  };
-  const quotes = normalized.filter((doc) => doc.tags.includes('arajanlat'))
-    .sort((a, b) => time(b) - time(a) || b.id.localeCompare(a.id));
-  const latestQuoteId = quotes[0]?.id;
+  // No quote may be selected just because it was uploaded last.
+  // The case resolver supplies the clinician's exact selection.
   const includedDocuments: NeakIncludedDocument[] = [];
   for (const doc of normalized) {
     let category: NeakIncludedDocument['category'] | undefined;
     if (doc.tags.some((tag) => requiredTags.has(tag))) category = 'required';
     else if (doc.tags.includes('technikusmeltanyossagi')) category = 'technikus_meltanyossagi';
-    else if (doc.id === latestQuoteId) category = 'quote';
+    else if (explicitlySelected && (doc.quote || doc.tags.includes('arajanlat'))) category = 'quote';
     else if (doc.tags.includes('allergiavizsgalat')) category = 'allergy';
+    else if (explicitlySelected) category = 'other';
     if (category) {
       const size = Number(doc.fileSize ?? 0);
       includedDocuments.push({
@@ -82,7 +98,7 @@ export function buildNeakExportPlan(patient: Patient, documents: NeakDocument[])
   const warnings = [
     ...recommendedFields.map((f) => `Ajánlott adat hiányzik: ${f.label}.`),
     'A páciensnyomtatványon a születési helyet és az anyja nevét kézzel kell kitölteni.',
-    'Az ellenőrzés a rögzített adatokra vonatkozik; a mellékletek elérhetősége letöltéskor derül ki.',
+    'A 152-es lapon az igazolt társbetegségek és a nyilatkozat kézzel pótolandók.',
   ];
   return {
     isReady: missingFields.length === 0 && checklist.missingDocs.length === 0 && limitErrors.length === 0,
@@ -101,6 +117,7 @@ export function buildNeakExportPlan(patient: Patient, documents: NeakDocument[])
 
 export type NeakExportPlan = ReturnType<typeof buildNeakExportPlan> & {
   treatmentContent?: NeakTreatmentContent;
+  request?: NeakCase;
   dentalContent?: ReturnType<typeof buildDentalExportContent>;
 };
 

@@ -97,6 +97,7 @@ function isRetryableError(err: any): boolean {
 // ---------------------------------------------------------------------------
 
 export interface UsePatientAutoSaveOptions {
+  saveScope?: 'profile' | 'documents';
   patientId: string | null | undefined;
   currentPatientRef: React.MutableRefObject<Patient | null | undefined>;
   isViewOnly: boolean;
@@ -176,6 +177,7 @@ export function usePatientAutoSave(
     onAutoSaveConflict,
     onManualSaveConflict,
     saveValidator = patientSchema,
+    saveScope,
   } = options;
 
   // ----- State -----
@@ -295,6 +297,7 @@ export function usePatientAutoSave(
         const saved = await savePatient(payloadWithUpdatedAt, {
           signal: controller.signal,
           source,
+          scope: saveScope,
         });
 
         // Stale response guard
@@ -477,6 +480,7 @@ export function usePatientAutoSave(
       onSave,
       reset,
       saveValidator,
+      saveScope,
       setFogak,
       setImplantatumok,
       setVanBeutalo,
