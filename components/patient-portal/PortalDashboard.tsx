@@ -3,8 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Calendar, Clock, User, Plus, CheckCircle, XCircle, AlertCircle, MessageCircle, MapPin, Mail, FileText, CheckCircle2, ClipboardList } from 'lucide-react';
-import { format } from 'date-fns';
-import { hu } from 'date-fns/locale';
+import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
 import { useToast } from '@/contexts/ToastContext';
 
 interface Patient {
@@ -23,6 +22,7 @@ interface Patient {
 interface Appointment {
   id: string;
   startTime: string;
+  previousStartTime?: string | null;
   cim: string | null;
   teremszam: string | null;
   dentistName: string | null;
@@ -361,8 +361,8 @@ export function PortalDashboard() {
           <div className="min-w-0">
             <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 truncate">Következő időpont</p>
             {nextAppointment ? (
-              <p className="text-sm sm:text-base lg:text-lg font-bold text-gray-900 dark:text-gray-100 truncate">
-                {format(new Date(nextAppointment.startTime), 'MMM d.', { locale: hu })}
+              <p className="text-sm sm:text-base lg:text-lg font-bold text-gray-900 dark:text-gray-100">
+                <AppointmentDateTime appointment={nextAppointment} format="compact" />
               </p>
             ) : (
               <p className="text-sm sm:text-base text-gray-500 dark:text-gray-400 truncate">Nincs</p>
@@ -393,7 +393,7 @@ export function PortalDashboard() {
                 <div className="flex items-center gap-1.5 sm:gap-2 mb-2 flex-wrap">
                   <Clock className="w-4 h-4 sm:w-5 sm:h-5 text-gray-500 dark:text-gray-400 flex-shrink-0" />
                   <span className="font-semibold text-base sm:text-lg text-gray-900 dark:text-gray-100">
-                    {format(new Date(nextAppointment.startTime), 'yyyy. MMMM d. EEEE, HH:mm', { locale: hu })}
+                    <AppointmentDateTime appointment={nextAppointment} format="full" />
                   </span>
                   {getStatusBadge(nextAppointment)}
                 </div>

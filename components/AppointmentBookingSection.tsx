@@ -1,5 +1,6 @@
 'use client';
 
+import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
 import { useCallback, useEffect, useId, useState } from 'react';
 import Link from 'next/link';
 import {
@@ -41,7 +42,6 @@ import { CancelAppointmentDialog } from './CancelAppointmentDialog';
 import type { WorklistItemBackend } from '@/lib/worklist-types';
 import { APPOINTMENT_TYPE_OPTIONS, getAppointmentTypeLabel } from '@/lib/appointment-constants';
 import { HistoricalAppointmentForm } from './HistoricalAppointmentForm';
-import { appointmentDateLabel } from '@/lib/appointment-date-label';
 import { groupPatientAppointments } from '@/lib/patient-appointment-groups';
 
 interface AppointmentBookingSectionProps {
@@ -428,6 +428,7 @@ export function AppointmentBookingSection({
         noShowRisk: 0,
         bookedAppointmentId: appointment.id,
         bookedAppointmentStartTime: appointment.startTime,
+        bookedAppointmentPreviousStartTime: appointment.previousStartTime,
         workPhaseId: appointment.workPhaseId ?? null,
       } satisfies Partial<WorklistItemBackend> as WorklistItemBackend;
 
@@ -608,7 +609,7 @@ export function AppointmentBookingSection({
             <div className="space-y-4">
               <div>
                 <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">
-                  <strong>Jelenlegi időpont:</strong> {appointmentDateLabel(editingAppointment)}
+                  <AppointmentDateTime appointment={editingAppointment} label="Jelenlegi időpont:" />
                 </p>
               </div>
               <div>
@@ -797,7 +798,7 @@ export function AppointmentBookingSection({
             <div className="space-y-4">
               <div>
                 <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">
-                  <strong>Időpont:</strong> {appointmentDateLabel(editingStatus)}
+                  <AppointmentDateTime appointment={editingStatus} label="Időpont:" />
                 </p>
               </div>
               <div>
@@ -1249,7 +1250,7 @@ export function AppointmentBookingSection({
                   <LeadIcon className={`w-5 h-5 ${leadIconClass}`} />
                   <div className="min-w-0 break-words">
                     <div className="text-sm font-medium text-gray-900 dark:text-gray-100">
-                      {appointmentDateLabel(appointment)}
+                      <AppointmentDateTime appointment={appointment} />
                     </div>
                     <div className="text-xs text-gray-500 dark:text-gray-400">
                       {appointment.recordedAt&&<p>Utólag rögzítve: {formatDateTime(appointment.recordedAt)} · {appointment.recordedBy} · {appointment.clinicalSource}</p>}

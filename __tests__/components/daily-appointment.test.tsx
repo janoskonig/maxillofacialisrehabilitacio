@@ -2,10 +2,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AppointmentOutcomeList } from '@/components/appointments/AppointmentOutcomeList';
 import { PatientTabsNav } from '@/components/PatientTabsNav';
+import TodaysAppointmentsPage from '@/app/today/page';
+import type { ReactNode } from 'react';
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({push: vi.fn()}) }));
+const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
+vi.mock('next/navigation', () => ({ useRouter: () => router }));
+vi.mock('@/lib/auth', () => ({ getCurrentUser: async () => ({ id: 'test-user', role: 'admin' }) }));
+vi.mock('@/components/layout/AppShell', () => ({ AppShell: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
+vi.mock('@/components/Dashboard', () => ({ Dashboard: () => null }));
+vi.mock('@/components/staff/ReferredPatientsPanel', () => ({ ReferredPatientsPanel: () => null }));
 vi.mock('@/contexts/ToastContext', () => ({ useToast: () => ({confirm:vi.fn(),showToast:vi.fn()}) }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 const appointment = {
   id:'visit', rowVersion:'132', episodeId:'episode', patientId:'patient', patientName:'Minta Anna',
   startTime:'2026-12-13T09:00:00Z', durationMinutes:45, patientTaj:null, cim:null, teremszam:null,
@@ -13,6 +20,33 @@ const appointment = {
 };
 
 describe('Mai nap', () => {
+  it('uses the new time for the upcoming card and repeats the crossed-out slot in the daily list', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T08:30:00Z'));
+    const moved = { ...appointment, previousStartTime: '2026-12-13T07:00:00Z' };
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ appointments: [moved] })));
+    render(<TodaysAppointmentsPage />);
+    const card = (await screen.findByRole('heading', { name: 'Következő beteg' })).closest('section')!;
+    expect(card.querySelector('s')?.textContent).toContain('08:00');
+    expect(card.textContent).toMatch(/08:00.*10:00.*10:45.*45 perc/);
+    expect(screen.getByRole('listitem').querySelector('s')?.textContent).toBe('08:00');
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+  });
+
+
+  it('shows a crossed-out earlier slot above the current time without changing the calendar destination', () => {
+    const moved = { ...appointment, previousStartTime: '2026-12-12T07:30:00Z' };
+    const { rerender } = render(<AppointmentOutcomeList appointments={[moved]} />);
+    const link = screen.getByRole('link', { name: /megnyitása a naptárban/ });
+    expect(link.getAttribute('href')).toBe('/calendar?view=day&date=2026-12-13&appointmentId=visit');
+    expect(link.querySelector('s')?.textContent).toBe('12.12. 08:30');
+    expect(link.textContent).toMatch(/08:30.*10:00.*10:45/);
+    expect(screen.getByText('10:00').closest('s')).toBeNull();
+
+    rerender(<AppointmentOutcomeList appointments={[appointment]} />);
+    expect(screen.getByRole('link', { name: /megnyitása a naptárban/ }).querySelector('s')).toBeNull();
+  });
+
   it('opens the correct chart and never releases a slot on one tap', async () => {
     const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({appointment:{...appointment, appointmentStatus:'no_show'}}) });
     vi.stubGlobal('fetch', fetch);

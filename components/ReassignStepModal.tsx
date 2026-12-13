@@ -12,6 +12,7 @@
  * küldi a PATCH kérést.
  */
 
+import { WorklistAppointmentTime } from '@/components/appointments/AppointmentDateTime';
 import { useEffect, useMemo, useState } from 'react';
 import { Shuffle, X, AlertTriangle } from 'lucide-react';
 import type { WorklistItemBackend } from '@/lib/worklist-types';
@@ -64,16 +65,6 @@ function formatDateRange(start: string | null, end: string | null): string {
     return a === b ? a : `${a} – ${b}`;
   }
   return fmt(start ?? (end as string));
-}
-
-function formatDateTime(iso: string | null | undefined): string {
-  if (!iso) return '–';
-  return new Date(iso).toLocaleString('hu-HU', {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
 }
 
 export function ReassignStepModal({
@@ -201,7 +192,7 @@ export function ReassignStepModal({
             </div>
             <div className="font-medium text-gray-900 dark:text-gray-100">{currentLabel}</div>
             <div className="text-xs text-gray-600 dark:text-gray-400">
-              Időpont: <strong>{formatDateTime(bookedStart)}</strong>
+              {bookedStart ? <WorklistAppointmentTime item={sourceItem} label="Időpont:" /> : 'Időpont: –'}
             </div>
           </div>
 

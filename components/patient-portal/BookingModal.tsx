@@ -1,8 +1,7 @@
 'use client';
 
 import { X, Calendar, Clock, MapPin, User } from 'lucide-react';
-import { format } from 'date-fns';
-import { hu } from 'date-fns/locale';
+import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
 
 interface TimeSlot {
   id: string;
@@ -21,7 +20,6 @@ interface BookingModalProps {
 }
 
 export function BookingModal({ timeSlot, onConfirm, onCancel, loading = false }: BookingModalProps) {
-  const startTime = new Date(timeSlot.startTime);
   const DEFAULT_CIM = '1088 Budapest, Szentkirályi utca 47';
   const displayCim = timeSlot.cim || DEFAULT_CIM;
 
@@ -52,7 +50,7 @@ export function BookingModal({ timeSlot, onConfirm, onCancel, loading = false }:
               <div>
                 <div className="text-sm font-medium text-gray-500 dark:text-gray-400">Dátum és idő</div>
                 <div className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                  {format(startTime, 'yyyy. MMMM d. EEEE, HH:mm', { locale: hu })}
+                  <AppointmentDateTime appointment={{ startTime: timeSlot.startTime }} format="full" />
                 </div>
               </div>
             </div>

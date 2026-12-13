@@ -3,8 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Calendar, Clock, MapPin, CheckCircle, XCircle, AlertCircle, X, ChevronLeft, ChevronRight } from 'lucide-react';
-import { format } from 'date-fns';
-import { hu } from 'date-fns/locale';
+import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
 import { useToast } from '@/contexts/ToastContext';
 import { BookingModal } from './BookingModal';
 import { CancellationModal } from './CancellationModal';
@@ -12,6 +11,7 @@ import { CancellationModal } from './CancellationModal';
 interface Appointment {
   id: string;
   startTime: string;
+  previousStartTime?: string | null;
   cim: string | null;
   teremszam: string | null;
   dentistName: string | null;
@@ -309,7 +309,6 @@ export function PatientAppointmentsList() {
           </h2>
           <div className="space-y-2 sm:space-y-3">
             {upcomingAppointments.map((appointment) => {
-              const startTime = new Date(appointment.startTime);
               return (
                 <div
                   key={appointment.id}
@@ -320,7 +319,7 @@ export function PatientAppointmentsList() {
                       <div className="flex items-center gap-1.5 sm:gap-2 mb-1.5 sm:mb-2 flex-wrap">
                         <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-gray-500 dark:text-gray-400 flex-shrink-0" />
                         <span className="font-semibold text-sm sm:text-base text-gray-900 dark:text-gray-100">
-                          {format(startTime, 'yyyy. MMMM d. EEEE, HH:mm', { locale: hu })}
+                          <AppointmentDateTime appointment={appointment} format="full" />
                         </span>
                         {getStatusBadge(appointment)}
                       </div>
@@ -365,7 +364,6 @@ export function PatientAppointmentsList() {
           </h2>
           <div className="space-y-2 sm:space-y-3">
             {paginatedPastAppointments.map((appointment) => {
-              const startTime = new Date(appointment.startTime);
               return (
                 <div
                   key={appointment.id}
@@ -376,7 +374,7 @@ export function PatientAppointmentsList() {
                       <div className="flex items-center gap-1.5 sm:gap-2 mb-1.5 sm:mb-2 flex-wrap">
                         <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-gray-400 dark:text-gray-500 flex-shrink-0" />
                         <span className="font-semibold text-sm sm:text-base text-gray-700 dark:text-gray-300">
-                          {format(startTime, 'yyyy. MMMM d. EEEE, HH:mm', { locale: hu })}
+                          <AppointmentDateTime appointment={appointment} format="full" />
                         </span>
                         {getStatusBadge(appointment)}
                       </div>
@@ -490,7 +488,6 @@ export function PatientAppointmentsList() {
         ) : availableSlots.length > 0 ? (
           <div className="space-y-2 sm:space-y-3">
             {availableSlots.map((slot) => {
-              const startTime = new Date(slot.startTime);
               const DEFAULT_CIM = '1088 Budapest, Szentkirályi utca 47';
               const displayCim = slot.cim || DEFAULT_CIM;
               return (
@@ -503,7 +500,7 @@ export function PatientAppointmentsList() {
                       <div className="flex items-center gap-1.5 sm:gap-2 mb-1.5 sm:mb-2 flex-wrap">
                         <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-green-600 dark:text-green-300 flex-shrink-0" />
                         <span className="font-semibold text-sm sm:text-base text-gray-900 dark:text-gray-100">
-                          {format(startTime, 'yyyy. MMMM d. EEEE, HH:mm', { locale: hu })}
+                          <AppointmentDateTime appointment={{ startTime: slot.startTime }} format="full" />
                         </span>
                       </div>
                       {slot.dentistName && (

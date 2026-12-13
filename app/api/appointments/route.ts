@@ -29,7 +29,8 @@ export const GET = authedHandler(async (req, { auth }) => {
     }
     const selected = await pool.query(`
       SELECT a.id, a.patient_id AS "patientId", a.episode_id AS "episodeId",
-        ats.start_time AS "startTime", a.duration_minutes AS "durationMinutes",
+        ats.start_time AS "startTime", a.previous_start_time AS "previousStartTime",
+        a.duration_minutes AS "durationMinutes",
         hr.time_precision AS "timePrecision", a.appointment_type AS "appointmentType",
         a.type_label AS "typeLabel", sc.label_hu AS "stepLabel", ${VISIT_PHASES_SQL}
       FROM appointments a
@@ -91,6 +92,7 @@ export const GET = authedHandler(async (req, { auth }) => {
       a.pool,
       a.created_via as "createdVia",
       ats.start_time as "startTime",
+      a.previous_start_time AS "previousStartTime",
       ats.status,
       ats.cim,
       ats.teremszam,

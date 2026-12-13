@@ -515,8 +515,9 @@ export async function createAppointment(
     // work_phase_code-nál ("N alkalom ugyanabból a fázisból") a testvér-fázis
     // pending foglalását nem mondhatjuk le. A (step_code, step_seq) pár csak a
     // legacy, work_phase_id IS NULL sorok fallbackje (work-phase-delete minta).
+    let previousStartTime: Date | null = null;
     const rebookMatchConds: string[] = [];
-    const rebookParams: unknown[] = [episodeId, timeSlotId];
+    const rebookParams: unknown[] = [episodeId, timeSlotId, patientId];
     if (effectiveWorkPhaseId && hasWorkPhaseIdColumn) {
       rebookParams.push(effectiveWorkPhaseId);
       rebookMatchConds.push(`work_phase_id = $${rebookParams.length}`);
@@ -530,8 +531,9 @@ export async function createAppointment(
     }
     if (episodeId && rebookMatchConds.length > 0) {
       const existing = await client.query(
-        `SELECT id, time_slot_id FROM appointments
+        `SELECT id, time_slot_id, approval_status FROM appointments
           WHERE episode_id = $1
+            AND patient_id = $3
             AND (${rebookMatchConds.join(' OR ')})
             AND appointment_status IS NULL
             AND time_slot_id != $2
@@ -543,10 +545,18 @@ export async function createAppointment(
           `UPDATE appointments SET appointment_status = 'cancelled_by_doctor' WHERE id = $1`,
           [row.id],
         );
-        await client.query(
-          `UPDATE available_time_slots SET status = 'available', state = 'free' WHERE id = $1`,
+        const released = await client.query<{ start_time: Date }>(
+          `UPDATE available_time_slots SET status = 'available', state = 'free' WHERE id = $1
+           RETURNING start_time`,
           [row.time_slot_id],
         );
+        // Csak egyértelmű, már elfogadott foglalást kössünk az új időponthoz.
+        // A felszabadított sáv ideje helyben szerkesztett foglalásnál is pontos.
+        const oldStart = released.rows[0]?.start_time;
+        const wasBooked = row.approval_status === null || row.approval_status === 'approved';
+        if (existing.rows.length === 1 && wasBooked && oldStart && oldStart.getTime() !== startTime.getTime()) {
+          previousStartTime = oldStart;
+        }
         logger.info('[createAppointment] Cancelled existing pending appointment for step rebook', {
           cancelledId: row.id, freedSlot: row.time_slot_id,
           episodeId, stepCode: effectiveStepCode, stepSeq: effectiveStepSeq,
@@ -594,6 +604,9 @@ export async function createAppointment(
       baseColumns.push('attempt_number');
       baseValues.push(computedAttemptNumber);
     }
+    // Az UPSERT a korábban lemondott sor idejét új foglalásnál NULL-ra állítja.
+    baseColumns.push('previous_start_time');
+    baseValues.push(previousStartTime);
     const placeholders = baseValues.map((_, i) => `$${i + 1}`).join(', ');
     const updateAssignments = baseColumns
       .filter((col) => col !== 'time_slot_id') // conflict key — never re-assign

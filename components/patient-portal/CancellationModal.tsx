@@ -2,8 +2,7 @@
 
 import { useState } from 'react';
 import { X, Calendar, Clock, MapPin, User, AlertTriangle } from 'lucide-react';
-import { format } from 'date-fns';
-import { hu } from 'date-fns/locale';
+import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
 import { useModalA11y } from '@/hooks/useModalA11y';
 
 /**
@@ -23,6 +22,7 @@ const OTHER_REASON = 'Egyéb ok';
 interface Appointment {
   id: string;
   startTime: string;
+  previousStartTime?: string | null;
   cim: string | null;
   teremszam: string | null;
   dentistName: string | null;
@@ -42,7 +42,6 @@ export function CancellationModal({ appointment, onConfirm, onCancel, loading = 
   const [error, setError] = useState('');
   const modalRef = useModalA11y({ onClose: loading ? undefined : onCancel });
 
-  const startTime = new Date(appointment.startTime);
   const DEFAULT_CIM = '1088 Budapest, Szentkirályi utca 47';
   const displayCim = appointment.cim || DEFAULT_CIM;
 
@@ -99,7 +98,7 @@ export function CancellationModal({ appointment, onConfirm, onCancel, loading = 
                 <div>
                   <div className="text-sm font-medium text-gray-500 dark:text-gray-400">Dátum és idő</div>
                   <div className="text-base font-semibold text-gray-900 dark:text-gray-100">
-                    {format(startTime, 'yyyy. MMMM d. EEEE, HH:mm', { locale: hu })}
+                    <AppointmentDateTime appointment={appointment} format="full" />
                   </div>
                 </div>
               </div>

@@ -1,5 +1,6 @@
 'use client';
 
+import { PreviousAppointmentTime } from '@/components/appointments/PreviousAppointmentTime';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -22,8 +23,9 @@ function Upcoming({ visit, now }: { visit: OutcomeAppointment; now: number }) {
         <Clock size={16} /> {start <= now ? 'Aktuális időpont' : 'Következő beteg'}
       </h2>
       <Link prefetch={false} href={appointmentChartHref(visit)} className="flex items-center min-h-11 text-xl font-bold hover:underline">{visit.patientName || 'Név nélküli beteg'}</Link>
-      <Link prefetch={false} href={calendarVisitHref(visit)} className="inline-flex items-center gap-2 font-semibold text-medical-primary hover:underline tabular-nums min-h-11 -my-2">
-        {from}{until && ' – ' + until}{until && <span>· {visit.durationMinutes} perc</span>}
+      <Link prefetch={false} href={calendarVisitHref(visit)} className="group inline-flex flex-col justify-center font-semibold text-medical-primary tabular-nums min-h-11 -my-2">
+        <PreviousAppointmentTime previousStartTime={visit.previousStartTime} startTime={visit.startTime} />
+        <span className="group-hover:underline">{from}{until && ' – ' + until}{until && ' · ' + visit.durationMinutes + ' perc'}</span>
       </Link>
       <p className="text-sm mt-2">{visitLabel(visit)}</p>
       {(visit.teremszam || visit.dentistName) && <p className="text-sm text-slate-600 dark:text-slate-200">{[visit.dentistName, visit.teremszam && visit.teremszam + '. terem'].filter(Boolean).join(' · ')}</p>}

@@ -39,6 +39,24 @@ afterEach(() => {
   page.query = new URLSearchParams();
 });
 
+it('az áthelyezett vizitnél csak a régi időpontot húzza át, a naptárban az új napot nyitja', async () => {
+  page.query.set('appointmentId', 'test-visit');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/patients/test-patient') return Response.json({ patient: { id: 'test-patient' } });
+    if (url === '/api/patients/test-patient/stages') return Response.json({ timeline: {} });
+    if (url.startsWith('/api/appointments?')) return Response.json({ appointments: [{
+      id: 'test-visit', patientId: 'test-patient', startTime: '2026-11-03T08:30:00Z',
+      previousStartTime: '2026-11-02T07:00:00Z',
+    }] });
+    throw new Error('Váratlan kérés: ' + url);
+  }));
+  render(<PatientViewPage />);
+  const link = await screen.findByRole('link', { name: /Időpont ·/ });
+  expect(link.querySelector('s')?.textContent).toContain('08:00');
+  expect(link.textContent).toMatch(/08:00.*09:30/);
+  expect(link.getAttribute('href')).toBe('/calendar?view=day&date=2026-11-03&appointmentId=test-visit');
+});
+
 function renderWithPendingStage() {
   let resolveStage!: (response: Response) => void;
   const stage = new Promise<Response>(resolve => { resolveStage = resolve; });

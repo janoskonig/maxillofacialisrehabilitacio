@@ -1,5 +1,6 @@
 "use client";
 
+import { AppointmentDateTime } from "@/components/appointments/AppointmentDateTime";
 import { useState, useEffect, useMemo, memo } from "react";
 import Link from "next/link";
 import { Patient, patientStageOptions } from "@/lib/types";
@@ -48,6 +49,7 @@ interface PatientListProps {
 interface AppointmentInfo {
   id: string;
   startTime: string;
+  previousStartTime?: string | null;
   dentistEmail: string | null;
   dentistName?: string | null;
   appointmentStatus?:
@@ -239,14 +241,9 @@ function PatientListComponent({
     };
     return (
       <div className="space-y-1">
-        <time dateTime={appointment.startTime} className="block tabular-nums">
-          {new Date(appointment.startTime).toLocaleString("hu-HU", {
-            month: "short",
-            day: "numeric",
-            hour: "2-digit",
-            minute: "2-digit",
-          })}
-        </time>
+        <div className="tabular-nums">
+          <AppointmentDateTime appointment={appointment} format="compact" />
+        </div>
         {appointment.dentistName && (
           <span className={`block ${secondary}`}>
             {appointment.dentistName}

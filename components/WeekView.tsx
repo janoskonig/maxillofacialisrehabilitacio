@@ -9,6 +9,7 @@ import { VirtualLane } from './VirtualLane';
 interface Appointment {
   id: string;
   startTime: string;
+  previousStartTime?: string | null;
   timePrecision?: 'day'|'exact'|null;
   patientName: string | null;
   patientTaj: string | null;
@@ -116,51 +117,31 @@ export function WeekView({
 
         {/* Time slots */}
         {days.some(d=>getAppointmentsForDate(d).some(a=>a.timePrecision==='day'))&&<div className="grid grid-cols-8 border-b"><div className="p-2 text-xs">Pontos idő nélkül</div>{days.map(d=><div key={d.toISOString()} className="p-1 space-y-1 border-l">{getAppointmentsForDate(d).filter(a=>a.timePrecision==='day').map(a=><CalendarEvent key={a.id} appointment={a} compact onClick={()=>onAppointmentClick?.(a)}/>)}</div>)}</div>}
-        <div className="grid grid-cols-8">
-          {/* Hour labels */}
-          <div className="border-r border-gray-200 dark:border-gray-800">
-            {hours.map((hour) => (
+        {/* A shared row grows with stacked visits and rescheduled times in any column. */}
+        {hours.map((hour) => (
+          <div key={hour} className="grid grid-cols-8 min-h-16 border-b border-gray-200 dark:border-gray-800">
+            <div className="p-1 text-xs text-gray-500 dark:text-gray-400 text-right pr-2">
+              {hour.toString().padStart(2, '0')}:00
+            </div>
+            {days.map((day) => (
               <div
-                key={hour}
-                className="h-16 border-b border-gray-200 dark:border-gray-800 p-1 text-xs text-gray-500 dark:text-gray-400 text-right pr-2"
+                key={day.toISOString()}
+                className={`border-l border-gray-200 dark:border-gray-800 p-1 space-y-0.5 ${
+                  isToday(day) ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''
+                }`}
               >
-                {hour.toString().padStart(2, '0')}:00
+                {getAppointmentsForHour(day, hour).map((appointment) => (
+                  <CalendarEvent
+                    key={appointment.id}
+                    appointment={appointment}
+                    onClick={() => onAppointmentClick?.(appointment)}
+                    compact
+                  />
+                ))}
               </div>
             ))}
           </div>
-
-          {/* Day columns */}
-          {days.map((day) => {
-            const isCurrentDay = isToday(day);
-            return (
-              <div
-                key={day.toISOString()}
-                className={`border-r border-gray-200 dark:border-gray-800 ${
-                  isCurrentDay ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''
-                }`}
-              >
-                {hours.map((hour) => {
-                  const hourAppointments = getAppointmentsForHour(day, hour);
-                  return (
-                    <div
-                      key={`${day.toISOString()}-${hour}`}
-                      className="h-16 border-b border-gray-200 dark:border-gray-800 p-1 space-y-0.5"
-                    >
-                      {hourAppointments.map((appointment) => (
-                        <CalendarEvent
-                          key={appointment.id}
-                          appointment={appointment}
-                          onClick={() => onAppointmentClick?.(appointment)}
-                          compact
-                        />
-                      ))}
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          })}
-        </div>
+        ))}
       </div>
     </div>
   );

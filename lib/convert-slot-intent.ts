@@ -629,6 +629,7 @@ export async function convertIntentToAppointment(
          ON CONFLICT (time_slot_id)
          DO UPDATE SET
            ${updateAssignments},
+           previous_start_time = NULL,
            appointment_status = NULL,
            completion_notes = NULL,
            google_calendar_event_id = NULL,

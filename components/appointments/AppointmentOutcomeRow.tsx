@@ -1,5 +1,6 @@
 'use client';
 
+import { PreviousAppointmentTime } from '@/components/appointments/PreviousAppointmentTime';
 import { useState } from 'react';
 import Link from 'next/link';
 import { AlertCircle, RotateCcw, ArrowRight, CheckCircle2, ChevronDown, Clock } from 'lucide-react';
@@ -40,8 +41,13 @@ export function AppointmentOutcomeRow({ appointment, c, highlighted, canEdit, no
   return (
     <li className={`px-3 sm:px-5 py-3 [overflow-wrap:anywhere] ${highlighted ? 'bg-[#e7f6f1] dark:bg-teal-950/60 shadow-[inset_3px_0_#00796c]' : ''}`}>
       <div className="grid grid-cols-[3.1rem_minmax(0,1fr)] sm:grid-cols-[4rem_minmax(0,1fr)_auto] items-start gap-x-2">
-        <Link prefetch={false} aria-label={`${from} megnyitása a naptárban`} href={calendarVisitHref(appointment)} className="min-h-11 tabular-nums hover:underline font-semibold pt-0.5">
-          {from}<span className="block font-normal text-sm text-slate-600 dark:text-slate-300">{until}</span>
+        <Link prefetch={false} href={calendarVisitHref(appointment)} className="group min-h-11 tabular-nums font-semibold pt-0.5">
+          {appointment.timePrecision !== 'day' && (
+            <PreviousAppointmentTime compact previousStartTime={appointment.previousStartTime} startTime={appointment.startTime} />
+          )}
+          <span className="group-hover:underline">{from}</span>
+          {until && <span className="block font-normal text-sm text-slate-600 dark:text-slate-300"><span className="sr-only"> – </span>{until}</span>}
+          <span className="sr-only"> megnyitása a naptárban</span>
         </Link>
         <Link prefetch={false} href={appointmentChartHref(appointment)} className="min-h-11 flex min-w-0 items-start gap-3 group">
           <span aria-hidden className="hidden xl:flex shrink-0 items-center justify-center w-10 h-10 rounded-full bg-slate-100 dark:bg-slate-700 font-semibold text-sm">{name.split(/\s+/).slice(0, 2).map(part => part[0]).join('')}</span>

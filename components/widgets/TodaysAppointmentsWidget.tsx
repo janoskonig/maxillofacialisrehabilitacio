@@ -1,10 +1,9 @@
 'use client';
 
+import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
 import { appointmentChartHref } from '@/lib/appointment-navigation';
 import Link from 'next/link';
 import { Calendar, Clock, ArrowRight, CheckCircle2, AlertCircle } from 'lucide-react';
-import { format } from 'date-fns';
-import { hu } from 'date-fns/locale';
 import { DashboardWidget } from '../DashboardWidget';
 import { getAppointmentTypeChip } from '@/lib/appointment-constants';
 
@@ -12,6 +11,7 @@ interface Appointment {
   id: string;
   patientId: string;
   startTime: string;
+  previousStartTime?: string | null;
   patientName: string | null;
   teremszam?: string | null;
   appointmentStatus?: string | null;
@@ -84,7 +84,7 @@ export function TodaysAppointmentsWidget({ appointments }: TodaysAppointmentsWid
                 className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50/60 dark:bg-gray-800/50 hover:border-medical-primary/30 hover:bg-medical-primary/5 transition-colors"
               >
                 <span className="font-bold text-sm text-gray-900 dark:text-gray-100 tabular-nums">
-                  {format(new Date(a.startTime), 'HH:mm', { locale: hu })}
+                  <AppointmentDateTime appointment={a} format="time" />
                 </span>
                 <span className="text-sm text-gray-800 dark:text-gray-200 truncate flex-1 min-w-0">
                   {a.patientName || 'Névtelen beteg'}

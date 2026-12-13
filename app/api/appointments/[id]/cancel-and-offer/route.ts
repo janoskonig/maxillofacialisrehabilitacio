@@ -134,7 +134,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
        JOIN patients p ON a.patient_id = p.id
        JOIN users u ON ats.user_id = u.id
        WHERE a.id = $1
-       FOR UPDATE OF a`,
+       FOR UPDATE OF a, ats`,
       [id]
     );
     if (oldResult.rows.length === 0) {
@@ -286,13 +286,17 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
     });
 
     const approvalToken = randomBytes(32).toString('hex');
+    // Egy még el nem fogadott ajánlat időpontja nem korábbi foglalás.
+    const previousStartTime = old.approval_status === null || old.approval_status === 'approved'
+      ? old.start_time
+      : null;
     const insertResult = await client.query(
       `INSERT INTO appointments
          (patient_id, time_slot_id, created_by, dentist_email,
           approval_status, approval_token, alternative_time_slot_ids, current_alternative_index,
           appointment_type, episode_id, pool, duration_minutes, step_code, step_seq, work_phase_id,
-          attempt_number, created_via)
-       VALUES ($1, $2, $3, $4, 'pending', $5, $6::jsonb, NULL, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+          attempt_number, created_via, previous_start_time)
+       VALUES ($1, $2, $3, $4, 'pending', $5, $6::jsonb, NULL, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
        RETURNING id,
                  patient_id AS "patientId",
                  time_slot_id AS "timeSlotId",
@@ -317,6 +321,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
         old.work_phase_id ?? (linkedEwp ? linkedEwp.id : null),
         old.attempt_number ?? 1,
         old.created_via ?? 'migration',
+        previousStartTime,
       ]
     );
     const offer = insertResult.rows[0];

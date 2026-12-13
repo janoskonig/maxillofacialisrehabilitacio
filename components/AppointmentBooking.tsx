@@ -1,5 +1,6 @@
 'use client';
 
+import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Calendar,
@@ -38,6 +39,7 @@ interface Appointment {
   patientId: string;
   timeSlotId: string;
   startTime: string;
+  previousStartTime?: string | null;
   patientName: string | null;
   patientTaj: string | null;
   dentistEmail: string;
@@ -445,7 +447,7 @@ export function AppointmentBooking({
                   <strong>Beteg:</strong> {editingStatus.patientName || 'Név nélküli'}
                 </p>
                 <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-                  <strong>Időpont:</strong> {formatDateTime(editingStatus.startTime)}
+                  <AppointmentDateTime appointment={editingStatus} label="Időpont:" />
                 </p>
               </div>
               <div>
@@ -534,7 +536,7 @@ export function AppointmentBooking({
                   <strong>Beteg:</strong> {editingAppointment.patientName || 'Név nélküli'}
                 </p>
                 <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-                  <strong>Jelenlegi időpont:</strong> {formatDateTime(editingAppointment.startTime)}
+                  <AppointmentDateTime appointment={editingAppointment} label="Jelenlegi időpont:" />
                 </p>
               </div>
               <div>
@@ -674,7 +676,7 @@ export function AppointmentBooking({
                       <td className="px-6 py-4 whitespace-nowrap">
                         <div className="flex items-center">
                           <Clock className="w-4 h-4 text-gray-400 dark:text-gray-500 mr-2" />
-                          <span className="text-sm text-gray-900 dark:text-gray-100">{formatDateTime(appointment.startTime)}</span>
+                          <span className="text-sm text-gray-900 dark:text-gray-100"><AppointmentDateTime appointment={appointment} /></span>
                         </div>
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap">

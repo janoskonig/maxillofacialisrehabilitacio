@@ -129,6 +129,7 @@ describe("patient overview", () => {
                   next({
                     bookedAppointmentId: "appointment-1",
                     bookedAppointmentStartTime: "2026-09-09T08:00:00Z",
+                    bookedAppointmentPreviousStartTime: "2026-09-09T07:00:00Z",
                     overdueByDays: 8,
                   }),
                 ],
@@ -147,6 +148,8 @@ describe("patient overview", () => {
     expect(
       await screen.findByRole("button", { name: "Időpont megtekintése" }),
     ).toBeTruthy();
+    expect(document.querySelector("s time")?.textContent).toContain("09:00");
+    expect(screen.getByText(/2026\. szeptember 9\. 10:00/).closest("s")).toBeNull();
     expect(screen.queryByText(/napja lejárt/)).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Időpont egyeztetése" }),
@@ -246,7 +249,17 @@ describe("patient directory", () => {
       "fetch",
       vi.fn((url: string) =>
         response(
-          url.includes("worklists") ? { items: [next()] } : { ...emptyEnrichment, opDocuments: { [patient.id!]: 1 } },
+          url.includes("worklists") ? { items: [next()] } : {
+            ...emptyEnrichment,
+            appointments: {
+              [patient.id!]: {
+                id: "moved",
+                startTime: "2026-10-13T09:00:00Z",
+                previousStartTime: "2026-10-13T08:00:00Z",
+              },
+            },
+            opDocuments: { [patient.id!]: 1 },
+          },
         ),
       ),
     );
@@ -265,6 +278,10 @@ describe("patient directory", () => {
       await screen.findByRole("link", { name: "Időpont egyeztetése" }),
     ).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
+    expect((await screen.findByText("10:00")).closest("s")).not.toBeNull();
+    const currentTime = screen.getByText(/11:00/);
+    expect(currentTime.closest("s")).toBeNull();
+    expect(currentTime.closest("details")).toBeNull();
     const details = screen
       .getByText("Részletek és dokumentumok")
       .closest("details")!;

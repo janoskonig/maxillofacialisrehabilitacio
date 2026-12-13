@@ -10,6 +10,21 @@ beforeEach(()=>{vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-01T10:00:0
 afterEach(()=>{cleanup();vi.useRealTimers();state.appointments=[];});
 function appointment(id:string,startTime:string,status:string|null=null){return {id,patientId:'patient',startTime,appointmentStatus:status,completionNotes:id};}
 describe('patient appointment list layout',()=>{
+  it('groups a moved booking by its new date and marks only its previous time', () => {
+    state.appointments = [{
+      ...appointment('Moved', '2026-11-02T10:00:00Z'),
+      previousStartTime: '2026-10-25T10:00:00Z',
+    }];
+    render(<AppointmentBookingSection patientId="patient" standalone />);
+    const upcoming = screen.getByRole('region', {name:'Következő időpontok'});
+    const [old, current] = Array.from(upcoming.querySelectorAll('time'));
+    expect(old.closest('s')).not.toBeNull();
+    expect(old).toHaveAttribute('datetime', '2026-10-25T10:00:00.000Z');
+    expect(current.closest('s')).toBeNull();
+    expect(current).toHaveTextContent('2026. november 2. 11:00');
+    expect(within(upcoming).getAllByRole('button', { name:'Státusz' })).toHaveLength(1);
+  });
+
   it('keeps booking first and shows next bookings without expanding the history',()=>{
     state.appointments=[appointment('Old visit','2025-09-01T10:00:00Z','completed'),appointment('Later visit','2026-12-01T10:00:00Z'),appointment('Next visit','2026-11-02T10:00:00Z')];
     render(<AppointmentBookingSection patientId="patient" standalone/>);

@@ -1,5 +1,7 @@
 'use client';
 
+import { appointmentDateLabel } from '@/lib/appointment-date-label';
+import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
 import { useCallback,useEffect,useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -102,10 +104,11 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
   const actualReason=active?.chiefComplaint?.trim();
   const stageUrl='/patients/'+patientId+'/stages?episodeId='+active?.id;
   const title=(e:PatientEpisode)=>e.caseTitle||e.chiefComplaint||'Kezelés';
-  function nextAppointment(id:string){
+  function nextAppointment(id:string, textOnly = false){
     const next=(data?.appointments??[]).filter(a=>a.episodeId===id && a.appointment_status==null && new Date(a.startTime).getTime()>=Date.now())
       .sort((a,b)=>Date.parse(a.startTime)-Date.parse(b.startTime))[0];
-    return next?new Date(next.startTime).toLocaleString('hu-HU',{timeZone:'Europe/Budapest',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}):'Nincs foglalás';
+    if (!next) return 'Nincs foglalás';
+    return textOnly ? appointmentDateLabel(next, 'compact') : <AppointmentDateTime appointment={next} format="compact" />;
   }
   const allowEdit=canEdit&&!isDeceased;
 
@@ -121,7 +124,7 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
       {active&&episodes.length>1&&<label className="min-w-0 flex-auto text-sm font-medium sm:max-w-md">Kezelés kiválasztása
         <select className="mt-1 block min-h-11 w-full rounded-lg border border-slate-300 bg-white p-2 dark:border-slate-700 dark:bg-slate-900"
           value={active.id} disabled={saving} onChange={e=>{void choose(e.target.value);}}>
-          {episodes.map(e=><option key={e.id} value={e.id}>{title(e)} · {statusLabel[e.status]} · {e.status==='open'?nextAppointment(e.id):day(e.openedAt)}</option>)}
+          {episodes.map(e=><option key={e.id} value={e.id}>{title(e)} · {statusLabel[e.status]} · {e.status==='open'?nextAppointment(e.id, true):day(e.openedAt)}</option>)}
         </select>
       </label>}
       {!anamnesis&&!isDeceased&&!creating&&<div className="flex flex-wrap gap-2">

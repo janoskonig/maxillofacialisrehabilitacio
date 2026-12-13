@@ -1,5 +1,6 @@
 'use client';
 
+import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Calendar,
@@ -35,6 +36,7 @@ export interface ConditionalOffer {
   patientId: string;
   timeSlotId: string;
   startTime: string;
+  previousStartTime?: string | null;
   patientName: string | null;
   patientTaj: string | null;
   patientEmail: string | null;
@@ -659,7 +661,7 @@ export function ConditionalAppointmentOffers({
               <td className="px-6 py-4 whitespace-nowrap">
                 <div className="flex items-center">
                   <Clock className="w-4 h-4 text-gray-400 dark:text-gray-500 mr-2" />
-                  <span className="text-sm text-gray-900 dark:text-gray-100">{formatDateTime(offer.startTime)}</span>
+                  <span className="text-sm text-gray-900 dark:text-gray-100"><AppointmentDateTime appointment={offer} /></span>
                 </div>
               </td>
               <td className="px-6 py-4 whitespace-nowrap">
@@ -677,8 +679,8 @@ export function ConditionalAppointmentOffers({
               <div className="flex items-center justify-between mb-3 gap-2">
                 <div className="flex items-center gap-2 flex-1 min-w-0">
                   <Clock className="w-4 h-4 text-gray-400 dark:text-gray-500 flex-shrink-0" />
-                  <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100 truncate">
-                    {formatDateTime(offer.startTime)}
+                  <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
+                    <AppointmentDateTime appointment={offer} />
                   </h3>
                 </div>
                 <OfferStatusChip status={offer.approvalStatus} appointmentStatus={offer.appointmentStatus} />
@@ -799,7 +801,7 @@ export function ConditionalAppointmentOffers({
               <td className="px-6 py-4 whitespace-nowrap">
                 <div className="flex items-center">
                   <Clock className="w-4 h-4 text-gray-400 dark:text-gray-500 mr-2" />
-                  <span className="text-sm text-gray-900 dark:text-gray-100">{formatDateTime(appointment.startTime)}</span>
+                  <span className="text-sm text-gray-900 dark:text-gray-100"><AppointmentDateTime appointment={appointment} /></span>
                 </div>
               </td>
               <td className="px-6 py-4 whitespace-nowrap">
@@ -826,7 +828,7 @@ export function ConditionalAppointmentOffers({
               <MobileKeyValueGrid
                 items={[
                   { key: 'Email', value: appointment.patientEmail || 'Nincs email' },
-                  { key: 'Időpont', value: formatDateTime(appointment.startTime) },
+                  { key: 'Időpont', value: <AppointmentDateTime appointment={appointment} /> },
                   { key: 'Létrehozva', value: new Date(appointment.createdAt).toLocaleString('hu-HU') },
                   ...(appointment.patientTaj ? [{ key: 'TAJ', value: appointment.patientTaj }] : []),
                 ]}
@@ -885,7 +887,7 @@ export function ConditionalAppointmentOffers({
                 <td className="px-6 py-4 whitespace-nowrap">
                   <div className="flex items-center">
                     <Clock className="w-4 h-4 text-gray-400 dark:text-gray-500 mr-2" />
-                    <span className="text-sm text-gray-900 dark:text-gray-100">{formatDateTime(appointment.startTime)}</span>
+                    <span className="text-sm text-gray-900 dark:text-gray-100"><AppointmentDateTime appointment={appointment} /></span>
                   </div>
                 </td>
                 <td className="px-6 py-4 whitespace-nowrap">
@@ -912,7 +914,7 @@ export function ConditionalAppointmentOffers({
                 <MobileKeyValueGrid
                   items={[
                     { key: 'Email', value: appointment.patientEmail || 'Nincs email' },
-                    { key: 'Időpont', value: formatDateTime(appointment.startTime) },
+                    { key: 'Időpont', value: <AppointmentDateTime appointment={appointment} /> },
                     { key: 'Létrehozva', value: new Date(appointment.createdAt).toLocaleString('hu-HU') },
                     ...(appointment.patientTaj ? [{ key: 'TAJ', value: appointment.patientTaj }] : []),
                   ]}

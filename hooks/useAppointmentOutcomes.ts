@@ -15,6 +15,7 @@ export interface OutcomeAppointment {
   rowVersion?: string;
   patientId: string;
   startTime: string;
+  previousStartTime?: string | null;
   durationMinutes?: number | null;
   phaseLabels?: string[];
   timePrecision?: 'day' | 'exact' | null;

@@ -1,5 +1,6 @@
 "use client";
 
+import { AppointmentDateTime } from "@/components/appointments/AppointmentDateTime";
 import { memo, type ReactNode } from "react";
 import { Patient, patientStageOptions } from "@/lib/types";
 import {
@@ -23,6 +24,7 @@ import { PatientRegistrationDetails } from "./PatientRegistrationDetails";
 interface AppointmentInfo {
   id: string;
   startTime: string;
+  previousStartTime?: string | null;
   dentistEmail: string | null;
   dentistName?: string | null;
   appointmentStatus?:
@@ -218,14 +220,7 @@ function PatientCardComponent({
             aria-hidden="true"
           />
           <div>
-            <time dateTime={appointment.startTime}>
-              {new Date(appointment.startTime).toLocaleString("hu-HU", {
-                month: "short",
-                day: "numeric",
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
-            </time>
+            <AppointmentDateTime appointment={appointment} format="compact" />
             {statusInfo && (
               <span className={`ml-2 text-xs ${statusInfo.color}`}>
                 {statusInfo.label}

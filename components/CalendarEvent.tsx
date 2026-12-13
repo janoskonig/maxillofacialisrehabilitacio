@@ -1,12 +1,14 @@
 'use client';
 
 import { visitLabel, visitTime } from '@/lib/appointment-navigation';
+import { PreviousAppointmentTime } from '@/components/appointments/PreviousAppointmentTime';
 import { getAppointmentStatusDisplay } from '@/lib/appointment-status-display';
 
 interface CalendarEventProps {
   appointment: {
     id: string;
     startTime: string;
+    previousStartTime?: string | null;
     phaseLabels?: string[];
     typeLabel?: string | null;
     durationMinutes?: number | null;
@@ -37,6 +39,9 @@ export function CalendarEvent({ appointment, onClick, compact = false }: Calenda
     <button type="button" onClick={e => { if (onClick) { e.stopPropagation(); onClick(); } }}
       title={[timeString, name, label, doctor].filter(Boolean).join(' · ')}
       className={`${statusInfo.bgColor} ${statusInfo.borderColor} w-full min-h-11 text-left rounded-r hover:shadow-md [overflow-wrap:anywhere] ${compact ? 'border-l-2 px-1.5 py-1 text-xs' : 'border-l-4 px-3 py-3 text-sm'}`}>
+      {appointment.timePrecision !== 'day' && (
+        <PreviousAppointmentTime previousStartTime={appointment.previousStartTime} startTime={appointment.startTime} compact={compact} />
+      )}
       <span className="flex flex-wrap gap-1 items-center font-semibold">
         {StatusIcon && <StatusIcon size={15} />}
         <span>{timeString}</span>

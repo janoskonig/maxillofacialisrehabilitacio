@@ -9,12 +9,14 @@ import { Download, X, Calendar, ArrowRight, Plus } from 'lucide-react';
 import { useToast } from '@/contexts/ToastContext';
 import { useModalA11y } from '@/hooks/useModalA11y';
 import { visitLabel, appointmentChartHref, visitTime } from '@/lib/appointment-navigation';
+import { PreviousAppointmentTime } from '@/components/appointments/PreviousAppointmentTime';
 import { getAppointmentStatusDisplay } from '@/lib/appointment-status-display';
 import Link from 'next/link';
 
 interface Appointment {
   id: string;
   startTime: string;
+  previousStartTime?: string | null;
   timePrecision?:'day'|'exact'|null;
   occurredOn?:string|null;
   patientName: string | null;
@@ -110,6 +112,9 @@ export default function CalendarPage() {
             <h3 className="text-xl font-bold">{visit.patientName || 'Név nélküli beteg'}</h3>
             {visit.patientTaj && <p className="text-sm mt-1">TAJ ••• ••• {visit.patientTaj.slice(-3)}</p>}
             <section className="p-4 my-5 bg-[#e7f6f1] text-[#00574e] dark:bg-teal-950 dark:text-teal-100 rounded-xl">
+              {visit.timePrecision !== 'day' && (
+                <PreviousAppointmentTime previousStartTime={visit.previousStartTime} startTime={visit.startTime} />
+              )}
               <p>{visit.occurredOn || new Date(visit.startTime).toLocaleDateString('hu-HU',{timeZone:'Europe/Budapest', dateStyle:'long'})}</p>
               <p className="font-bold text-lg">{visit.timePrecision === 'day' ? 'Pontos idő nem ismert' : time.from + (time.until ? ' – ' + time.until + ' · ' + visit.durationMinutes + ' perc' : '')}</p>
               <p className="text-sm">{getAppointmentStatusDisplay(visit.appointmentStatus, visit.isLate).label}</p>

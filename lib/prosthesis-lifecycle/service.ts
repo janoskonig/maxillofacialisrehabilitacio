@@ -433,8 +433,9 @@ export async function loadClinicalWorkspace(patientId:string, db:Db=getDbPool())
     db.query('SELECT id,effective_date::text,fogak,note,created_at FROM dental_status_snapshots WHERE patient_id=$1 ORDER BY effective_date',[patientId]),
     db.query('SELECT id,filename,tags FROM patient_documents WHERE patient_id=$1 ORDER BY uploaded_at DESC',[patientId]),
     db.query('SELECT p.id,p.episode_id,p.jaw,p.prosthesis_id,c.name FROM episode_pathways p JOIN care_pathways c ON c.id=p.care_pathway_id JOIN patient_episodes e ON e.id=p.episode_id WHERE e.patient_id=$1',[patientId]),
-    db.query(`SELECT a.id,a.episode_id AS "episodeId",COALESCE(a.start_time,s.start_time) AS "startTime",a.appointment_status,(COALESCE(a.start_time,s.start_time) AT TIME ZONE 'Europe/Budapest')::date::text AS day
-      FROM appointments a LEFT JOIN available_time_slots s ON s.id=a.time_slot_id WHERE a.patient_id=$1 ORDER BY COALESCE(a.start_time,s.start_time) DESC`,[patientId]),
+    db.query(`SELECT a.id,a.episode_id AS "episodeId",COALESCE(s.start_time,a.start_time) AS "startTime",
+        a.previous_start_time AS "previousStartTime",a.appointment_status,(COALESCE(s.start_time,a.start_time) AT TIME ZONE 'Europe/Budapest')::date::text AS day
+      FROM appointments a LEFT JOIN available_time_slots s ON s.id=a.time_slot_id WHERE a.patient_id=$1 ORDER BY COALESCE(s.start_time,a.start_time) DESC`,[patientId]),
     db.query('SELECT c.* FROM clinical_episode_closures c JOIN patient_episodes e ON e.id=c.episode_id WHERE e.patient_id=$1',[patientId]),
     db.query('SELECT id,appointment_id,occurred_on::text,occurred_at,phase,clinical_minutes,note,links,created_at,recorded_by FROM prosthesis_care_encounters WHERE patient_id=$1 ORDER BY occurred_on',[patientId]),
     db.query(`SELECT w.*,w.label AS custom_label,'repair' AS work_phase_code,'prosthesis' AS clinical_scope,r.episode_id,

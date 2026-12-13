@@ -19,6 +19,7 @@
  * dialógus belső segédlépése.
  */
 
+import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
 import { useEffect, useMemo, useState } from 'react';
 import { X, XCircle, Mail, Plus, AlertCircle, CalendarPlus } from 'lucide-react';
 import { formatDateTime, toLocalISOString, digitsOnly } from '@/lib/dateUtils';
@@ -236,7 +237,7 @@ export function CancelAppointmentDialog({
         <div className="p-4 space-y-4">
           <div className="text-sm text-gray-700 dark:text-gray-300 bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 p-3 rounded">
             <div>
-              <span className="font-medium">Időpont:</span> {formatDateTime(appointment.startTime)}
+              <AppointmentDateTime appointment={appointment} label="Időpont:" />
             </div>
             {appointment.appointmentType && (
               <div>

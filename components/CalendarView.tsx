@@ -17,6 +17,7 @@ type ViewType = 'month' | 'week' | 'day';
 interface Appointment {
   id: string;
   startTime: string;
+  previousStartTime?: string | null;
   timePrecision?:'day'|'exact'|null;
   patientName: string | null;
   patientTaj: string | null;

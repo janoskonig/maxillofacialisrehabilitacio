@@ -690,6 +690,7 @@ export const GET = authedHandler(async (req, { auth }) => {
     type BookedEntry = {
       id: string;
       startTime: string;
+      previousStartTime: string | null;
       providerEmail: string | null;
       hasStepIdentity: boolean;
     };
@@ -716,6 +717,7 @@ export const GET = authedHandler(async (req, { auth }) => {
       const entry: BookedEntry = {
         id: row.id,
         startTime: start,
+        previousStartTime: row.previous_start_time ? new Date(row.previous_start_time).toISOString() : null,
         providerEmail: row.dentist_email,
         hasStepIdentity,
       };
@@ -758,6 +760,7 @@ export const GET = authedHandler(async (req, { auth }) => {
       if (booked) {
         item.bookedAppointmentId = booked.id;
         item.bookedAppointmentStartTime = booked.startTime;
+        item.bookedAppointmentPreviousStartTime = booked.previousStartTime;
         item.bookedAppointmentProviderEmail = booked.providerEmail;
       }
     }

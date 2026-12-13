@@ -10,6 +10,7 @@ export interface TodaysAppointmentRow {
   rowVersion: string;
   patientId: string;
   startTime: string;
+  previousStartTime?: string | null;
   durationMinutes: number | null;
   phaseLabels: string[];
   timePrecision?: 'day' | 'exact' | null;
@@ -58,6 +59,7 @@ export const TODAYS_APPOINTMENTS_QUERY = `
     a.xmin::text as "rowVersion",
     a.patient_id as "patientId",
     ats.start_time as "startTime",
+    a.previous_start_time AS "previousStartTime",
     a.duration_minutes as "durationMinutes",
     hr.time_precision AS "timePrecision",
     ${VISIT_PHASES_SQL},

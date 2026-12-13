@@ -1,5 +1,6 @@
 'use client';
 
+import { PreviousAppointmentTime } from '@/components/appointments/PreviousAppointmentTime';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter, useParams, useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
@@ -84,7 +85,7 @@ function PatientView() {
   const canSeeTasks = userRole !== 'technikus' && !!authenticatedUser?.intezmeny?.trim();
   const requestedEpisode = searchParams.get('episodeId');
   const appointmentId = searchParams.get('appointmentId');
-  type VisitSummary = Pick<OutcomeAppointment, 'id' | 'patientId' | 'startTime' | 'durationMinutes' | 'timePrecision' |
+  type VisitSummary = Pick<OutcomeAppointment, 'id' | 'patientId' | 'startTime' | 'previousStartTime' | 'durationMinutes' | 'timePrecision' |
     'phaseLabels' | 'typeLabel' | 'appointmentType' | 'stepLabel' | 'episodeId'>;
   const visit = useRemoteData<{ appointments: VisitSummary[] }>(
     authorized && appointmentId ? '/api/appointments?' + new URLSearchParams({ patientId, appointmentId }) : null,
@@ -323,9 +324,14 @@ function PatientView() {
 
       {selectedAppointment && time && (
         <Link href={calendarVisitHref(selectedAppointment)} prefetch={false}
-          className="inline-flex min-h-11 items-center gap-2 text-sm text-medical-primary font-semibold hover:underline">
+          className="group inline-flex min-h-11 items-center gap-2 text-sm text-medical-primary font-semibold">
           <CalendarDays size={16} className="shrink-0" />
-          <span>Időpont · {new Date(time.start).toLocaleDateString('hu-HU', { timeZone:'Europe/Budapest', month:'short', day:'numeric' })} {time.from}{time.until && ' – ' + time.until}</span>
+          <span>
+            {selectedAppointment.timePrecision !== 'day' && (
+              <PreviousAppointmentTime previousStartTime={selectedAppointment.previousStartTime} startTime={selectedAppointment.startTime} />
+            )}
+            <span className="group-hover:underline">Időpont · {new Date(time.start).toLocaleDateString('hu-HU', { timeZone:'Europe/Budapest', month:'short', day:'numeric' })} {time.from}{time.until && ' – ' + time.until}</span>
+          </span>
         </Link>
       )}
 

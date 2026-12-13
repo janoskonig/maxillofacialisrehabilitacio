@@ -1,5 +1,6 @@
 'use client';
 
+import { PreviousAppointmentTime } from '@/components/appointments/PreviousAppointmentTime';
 import { useEffect, useState } from 'react';
 import { Patient, patientStageOptions, PatientStageEntry } from '@/lib/types';
 import type { WorklistItemBackend } from '@/lib/worklist-types';
@@ -75,7 +76,7 @@ export function PatientHeaderBar({
   canAssignDoctor = false,
   canSeeRegistration = true,
 }: PatientHeaderBarProps) {
-  const [nextStepLabel, setNextStepLabel] = useState<string | null>(null);
+  const [nextStep, setNextStep] = useState<WorklistItemBackend | null>(null);
   const [checklistOpen, setChecklistOpen] = useState(false);
   const [completeness, setCompleteness] = useState<{
     score: number;
@@ -118,7 +119,7 @@ export function PatientHeaderBar({
   }, [patient.id, patient.updatedAt]);
 
   useEffect(() => {
-    setNextStepLabel(null);
+    setNextStep(null);
     if (!canSeeNextStep || !patient.id) return;
     let cancelled = false;
     (async () => {
@@ -133,9 +134,7 @@ export function PatientHeaderBar({
         const scoped = items.filter(item => !episodeId || item.episodeId === episodeId);
         const multiple = new Set(scoped.map(item => item.episodeId)).size > 1;
         const first = multiple ? null : selectPatientNextStep(scoped, patient.id!);
-        const date = first?.bookedAppointmentStartTime;
-        const time = date ? new Date(date).toLocaleString('hu-HU', { timeZone:'Europe/Budapest', dateStyle:'short', timeStyle:'short' }) : '';
-        if (!cancelled) setNextStepLabel(first ? [time, patientNextStepLabel(first)].filter(Boolean).join(' · ') : null);
+        if (!cancelled) setNextStep(first);
       } catch {
         /* non-critical */
       }
@@ -192,7 +191,16 @@ export function PatientHeaderBar({
           {completeness.clinicalMissing ? `${completeness.clinicalMissing} kötelező adat hiányzik` : 'Minden kötelező adat megvan'}
           {missing > 0 && <ChevronDown size={16} />}
         </button>}
-        {canSeeNextStep && nextStepLabel && <button className="text-left min-h-11 font-medium text-medical-primary" disabled={!onGoToScheduling} onClick={onGoToScheduling}>Következő lépés · {nextStepLabel}</button>}
+        {canSeeNextStep && nextStep && (
+          <button className="text-left min-h-11 font-medium text-medical-primary" disabled={!onGoToScheduling} onClick={onGoToScheduling}>
+            {nextStep.bookedAppointmentStartTime && (
+              <PreviousAppointmentTime previousStartTime={nextStep.bookedAppointmentPreviousStartTime} startTime={nextStep.bookedAppointmentStartTime} />
+            )}
+            Következő lépés · {nextStep.bookedAppointmentStartTime && (
+              new Date(nextStep.bookedAppointmentStartTime).toLocaleString('hu-HU', { timeZone: 'Europe/Budapest', dateStyle: 'short', timeStyle: 'short' }) + ' · '
+            )}{patientNextStepLabel(nextStep)}
+          </button>
+        )}
       </div>
       {checklistOpen && missing > 0 && <div className="card !p-3 text-sm space-y-3">
         {groups.filter(group => group.items.length).map(group => <section key={group.title}>

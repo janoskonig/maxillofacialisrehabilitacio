@@ -89,6 +89,7 @@ export const GET = authedHandler(async (req, { auth }) => {
       hr.recorded_at AS "recordedAt",hr.source AS "clinicalSource",
       a.appointment_type as "appointmentType",
       ats.start_time as "startTime",
+      a.previous_start_time AS "previousStartTime",
       ats.status as "slotStatus",
       ats.cim,
       ats.teremszam,

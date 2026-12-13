@@ -1,5 +1,6 @@
 "use client";
 
+import { PreviousAppointmentTime } from "@/components/appointments/PreviousAppointmentTime";
 import { useState } from "react";
 import Link from "next/link";
 import { Patient } from "@/lib/types";
@@ -24,7 +25,7 @@ import { calendarVisitHref, visitLabel, visitTime } from '@/lib/appointment-navi
 import type { OutcomeAppointment } from '@/hooks/useAppointmentOutcomes';
 
 type SelectedAppointment = Pick<OutcomeAppointment,
-  'id'|'startTime'|'durationMinutes'|'timePrecision'|'phaseLabels'|'typeLabel'|'appointmentType'|'stepLabel'|'episodeId'>;
+  'id'|'startTime'|'previousStartTime'|'durationMinutes'|'timePrecision'|'phaseLabels'|'typeLabel'|'appointmentType'|'stepLabel'|'episodeId'>;
 
 type CommType = "message" | "phone" | "in_person" | "other";
 const COMM_TYPE_LABELS: Record<CommType, string> = {
@@ -105,7 +106,10 @@ function SelectedVisit({visit,patientId,episodeId,title}:{
     new URLSearchParams({appointmentId:visit.id});
   return <div className="space-y-2">
     <h3 className="text-lg font-semibold">{visitLabel(visit)}</h3>
-    <p>{day} · {from}{until && '–'+until}</p>
+    <p>
+      {visit.timePrecision !== 'day' && <PreviousAppointmentTime previousStartTime={visit.previousStartTime} startTime={visit.startTime} />}
+      {day} · {from}{until && '–'+until}
+    </p>
     <div className="flex flex-wrap gap-2">
       <Link className="btn-secondary min-h-[44px]" href={calendarVisitHref(visit)}>Naptár</Link>
       <Link className="inline-flex min-h-[44px] items-center gap-2 text-sm font-semibold hover:underline" href={treatment}>
@@ -214,6 +218,9 @@ export function PatientOverviewTab({
                   const item=selectPatientNextStep((nextSteps.data?.items??[]).filter(i=>i.episodeId===ep.id),patientId);
                   return <Link key={ep.id} href={episodeOverviewHref(patientId,ep.id)} className="block min-h-[44px] border-t border-teal-200 py-3 hover:underline dark:border-teal-800">
                     <span className="block font-semibold">{ep.title}</span>
+                    {item?.bookedAppointmentStartTime && (
+                      <PreviousAppointmentTime previousStartTime={item.bookedAppointmentPreviousStartTime} startTime={item.bookedAppointmentStartTime} />
+                    )}
                     <span className="text-sm">{item?.stepLabel} {item?.bookedAppointmentStartTime ? new Date(item.bookedAppointmentStartTime).toLocaleString('hu-HU',{timeZone:'Europe/Budapest',dateStyle:'short',timeStyle:'short'}) : 'Nincs foglalás'}</span>
                   </Link>;
                 }) : <PatientNextAction item={nextStep} doctor={patient.kezeleoorvos} onGoToScheduling={onGoToScheduling} compact={!legacy}/>}

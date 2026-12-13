@@ -112,6 +112,7 @@ export interface WorklistItemBackend {
   /** Existing future appointment for this episode+step (populated by worklist API) */
   bookedAppointmentId?: string | null;
   bookedAppointmentStartTime?: string | null;
+  bookedAppointmentPreviousStartTime?: string | null;
   bookedAppointmentProviderEmail?: string | null;
   /**
    * Az aktuális sor "elsődleges" appointmentje (BOOKED esetén = bookedAppointmentId,

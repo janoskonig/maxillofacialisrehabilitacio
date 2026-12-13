@@ -39,6 +39,7 @@ export const GET = apiHandler(async (req, { correlationId }) => {
       a.appointment_status as "appointmentStatus",
       a.approval_status as "approvalStatus",
       ats.start_time as "startTime",
+      a.previous_start_time AS "previousStartTime",
       ats.cim,
       ats.teremszam,
       u.doktor_neve as "dentistName"${readPlanItems ? ',\n      a.plan_item_id as "planItemId"' : ''}
@@ -235,6 +236,7 @@ async function handleDirectBooking(patientId: string, timeSlotId: string) {
          patient_id = EXCLUDED.patient_id,
          created_by = EXCLUDED.created_by,
          dentist_email = EXCLUDED.dentist_email,
+         previous_start_time = NULL,
          appointment_status = NULL,
          completion_notes = NULL,
          google_calendar_event_id = NULL,

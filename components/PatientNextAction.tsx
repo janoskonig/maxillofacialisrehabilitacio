@@ -1,5 +1,6 @@
 "use client";
 
+import { WorklistAppointmentTime } from "@/components/appointments/AppointmentDateTime";
 import { CalendarClock, ArrowRight } from "lucide-react";
 import { format } from "date-fns";
 import { hu } from "date-fns/locale";
@@ -33,7 +34,7 @@ export function PatientNextAction({
           <>
             <p className="text-sm text-gray-700 dark:text-gray-300">
               {booked && item.bookedAppointmentStartTime
-                ? `Lefoglalt időpont: ${format(new Date(item.bookedAppointmentStartTime), "yyyy. MMM d. HH:mm", { locale: hu })}`
+                ? <WorklistAppointmentTime item={item} format="long" label="Lefoglalt időpont:" />
                 : item.windowStart
                   ? `Tervezett időszak: ${date(item.windowStart)}${item.windowEnd ? ` – ${date(item.windowEnd)}` : ""}`
                   : "Tervezett időszak még nincs megadva."}

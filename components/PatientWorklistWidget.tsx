@@ -1,5 +1,6 @@
 'use client';
 
+import { WorklistAppointmentTime } from '@/components/appointments/AppointmentDateTime';
 import { useState, useEffect, useCallback, Fragment } from 'react';
 import { ClipboardList, CalendarCheck, Trash2, Undo2, CalendarClock, AlertTriangle, Shuffle, Link2, SendHorizontal } from 'lucide-react';
 import { WorkPhaseTaskDelegateBlock } from './WorkPhaseTaskDelegateBlock';
@@ -913,12 +914,7 @@ export function PatientWorklistWidget({ patientId, patientName, visible = true }
                       {state === 'BOOKED' && item.bookedAppointmentStartTime && (
                         <span className="inline-flex items-center gap-1 text-blue-700 dark:text-blue-300">
                           <CalendarCheck className="w-3 h-3" />
-                          {new Date(item.bookedAppointmentStartTime).toLocaleString('hu-HU', {
-                            month: 'short',
-                            day: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
+                          <span><WorklistAppointmentTime item={item} /></span>
                           {item.bookedAppointmentProviderEmail && (
                             <span className="text-gray-500 dark:text-gray-400"> · {item.bookedAppointmentProviderEmail}</span>
                           )}

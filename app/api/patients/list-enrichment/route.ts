@@ -38,6 +38,7 @@ export const POST = authedHandler(async (req, { auth }) => {
          a.completion_notes as "completionNotes",
          a.is_late as "isLate",
          ats.start_time as "startTime",
+         a.previous_start_time AS "previousStartTime",
          u.doktor_neve as "dentistName"
        FROM appointments a
        JOIN available_time_slots ats ON a.time_slot_id = ats.id
@@ -107,6 +108,7 @@ export const POST = authedHandler(async (req, { auth }) => {
       appointments[apt.patientId] = {
         id: apt.id,
         startTime: apt.startTime,
+        previousStartTime: apt.previousStartTime,
         dentistEmail: apt.dentistEmail,
         dentistName: apt.dentistName,
         appointmentStatus: apt.appointmentStatus,

@@ -22,6 +22,7 @@ export const GET = authedHandler(async (req, { auth }) => {
         a.id,
         a.patient_id as "patientId",
         ats.start_time as "startTime",
+        a.previous_start_time AS "previousStartTime",
         p.nev as "patientName",
         p.taj as "patientTaj",
         ats.cim,

@@ -1,15 +1,15 @@
 'use client';
 
+import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
 import { DashboardWidget } from '../DashboardWidget';
 import { CheckCircle, Clock, User } from 'lucide-react';
-import { format } from 'date-fns';
-import { hu } from 'date-fns/locale';
 import { useRouter } from 'next/navigation';
 
 interface PendingApproval {
   id: string;
   patientId: string;
   startTime: string;
+  previousStartTime?: string | null;
   patientName: string | null;
   patientTaj: string | null;
   createdBy: string;
@@ -40,8 +40,6 @@ export function PendingApprovalsWidget({ approvals }: PendingApprovalsWidgetProp
       ) : (
         <div className="space-y-2 max-h-[600px] overflow-y-auto pr-1">
         {approvals.map((approval) => {
-          const startTime = new Date(approval.startTime);
-          
           return (
             <div
               key={approval.id}
@@ -53,7 +51,7 @@ export function PendingApprovalsWidget({ approvals }: PendingApprovalsWidgetProp
                   <div className="flex items-center gap-1.5 mb-1">
                     <Clock className="w-3 h-3 text-medical-warning flex-shrink-0" />
                     <span className="font-semibold text-sm text-gray-900 dark:text-gray-100">
-                      {format(startTime, 'yyyy. MMMM d. HH:mm', { locale: hu })}
+                      <AppointmentDateTime appointment={approval} />
                     </span>
                     <span className="badge badge-warning text-xs px-1.5 py-0.5">Függőben</span>
                   </div>

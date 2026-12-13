@@ -34,6 +34,7 @@ export interface Appointment {
   episodeId?: string | null;
   timeSlotId: string;
   startTime: string;
+  previousStartTime?: string | null;
   dentistEmail: string | null;
   /**
    * E-mailes (feltételes) ajánlat állapota: 'pending' = a beteg még nem
