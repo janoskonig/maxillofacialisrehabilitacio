@@ -44,3 +44,10 @@ export function getStaffPatientMessageScope(viewer: Pick<AuthPayload, 'userId' |
     params: [viewer.userId],
   };
 }
+
+/** Lehetséges portálcímzettek. A címzett az üzenetet a beérkezett szálában is láthatja. */
+export const portalRecipientsSql = `
+  SELECT viewer.id, viewer.email, viewer.doktor_neve, viewer.role
+    FROM users viewer CROSS JOIN (SELECT $1::uuid AS patient_id) m
+   WHERE viewer.active AND viewer.role <> 'technikus'
+     AND (viewer.role = 'admin' OR ${sqlPatientEverTreated('viewer.id')})`;

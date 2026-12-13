@@ -1,3 +1,6 @@
+import { portalRecipientsSql } from '@/lib/messaging/patient-message-scope';
+import { chatNotificationOutboxEnabled, chatSendTiming } from '@/lib/messaging/chat-notifications';
+import { historyPage } from '@/lib/messaging/history-page';
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyAuth } from '@/lib/auth-server';
 import { verifyPatientPortalSession, getPatientPortalSessionInfo } from '@/lib/patient-portal-server';
@@ -43,8 +46,8 @@ export const POST = apiHandler(async (req) => {
     );
   }
 
-  const auth = await verifyAuth(req);
-  const patientSessionId = await verifyPatientPortalSession(req);
+  const auth = req.headers.get('X-Chat-Portal') === '1' ? null : await verifyAuth(req);
+  const patientSessionId = req.headers.get('X-Chat-Portal') === '0' ? null : await verifyPatientPortalSession(req);
 
   let senderType: 'doctor' | 'patient';
   let senderId: string;
@@ -67,7 +70,7 @@ export const POST = apiHandler(async (req) => {
     
     const pool = getDbPool();
     const patientResult = await pool.query(
-      `SELECT email, nev FROM patients WHERE id = $1`,
+      `SELECT email, nev, kezeleoorvos_user_id, kezeleoorvos FROM patients WHERE id = $1`,
       [finalPatientId]
     );
 
@@ -88,46 +91,21 @@ export const POST = apiHandler(async (req) => {
       );
     }
 
-    if (finalRecipientDoctorId) {
-      const doctorResult = await pool.query(
-        `SELECT id, email, doktor_neve FROM users 
-         WHERE id = $1 AND active = true AND role != 'technikus'`,
-        [finalRecipientDoctorId]
-      );
-
-      if (doctorResult.rows.length === 0) {
-        return NextResponse.json(
-          { error: 'A megadott orvos nem található vagy nem aktív' },
-          { status: 404 }
+    const patientData = patientResult.rows[0];
+    const eligible = finalRecipientDoctorId
+      ? await pool.query(portalRecipientsSql + ' AND viewer.id = $2', [finalPatientId, finalRecipientDoctorId])
+      : await pool.query(
+          portalRecipientsSql + `
+            AND (viewer.id = $2 OR viewer.email = $3 OR viewer.doktor_neve = $3 OR viewer.role = 'admin')
+            ORDER BY CASE WHEN viewer.id = $2 THEN 0
+                          WHEN viewer.email = $3 OR viewer.doktor_neve = $3 THEN 1 ELSE 2 END,
+                     viewer.id LIMIT 1`,
+          [finalPatientId, patientData.kezeleoorvos_user_id, patientData.kezeleoorvos || null],
         );
-      }
-
-      recipientDoctorIdFinal = finalRecipientDoctorId;
-    } else {
-      const patientData = patientResult.rows[0];
-      let treatingDoctorId: string | null = null;
-
-      if (patientData.kezeleoorvos) {
-        const treatingDoctorResult = await pool.query(
-          `SELECT id FROM users 
-           WHERE (email = $1 OR doktor_neve = $1) AND active = true 
-           LIMIT 1`,
-          [patientData.kezeleoorvos]
-        );
-        if (treatingDoctorResult.rows.length > 0) {
-          treatingDoctorId = treatingDoctorResult.rows[0].id;
-        }
-      }
-
-      if (!treatingDoctorId) {
-        const adminResult = await pool.query(
-          `SELECT id FROM users WHERE role = 'admin' AND active = true LIMIT 1`
-        );
-        treatingDoctorId = adminResult.rows.length > 0 ? adminResult.rows[0].id : null;
-      }
-
-      recipientDoctorIdFinal = treatingDoctorId;
+    if (!eligible.rows.length) {
+      return NextResponse.json({ error: 'A címzett nem elérhető ebben a beszélgetésben.' }, { status: 404 });
     }
+    recipientDoctorIdFinal = eligible.rows[0].id;
 
     if (normalizedReplyToMessageId) {
       replySender = {
@@ -205,7 +183,10 @@ export const POST = apiHandler(async (req) => {
     });
   }
 
+  const queueNotifications = chatNotificationOutboxEnabled();
+  const timing = chatSendTiming();
   const newMessage = await sendMessage({
+    queueNotifications,
     patientId: finalPatientId,
     senderType,
     senderId,
@@ -217,6 +198,8 @@ export const POST = apiHandler(async (req) => {
     replySender,
     clientMessageId: typeof clientMessageId === 'string' ? clientMessageId : null,
   });
+  timing.saved();
+  if (newMessage.replayed) return NextResponse.json({ success: true, message: newMessage });
 
   if (auth) {
     await logActivityWithAuth(
@@ -242,6 +225,18 @@ export const POST = apiHandler(async (req) => {
         );
       }
     }
+  }
+
+  timing.beforeEmit();
+  try {
+    await emitNewMessage(finalPatientId, newMessage);
+  } catch (socketError) {
+    logger.error('Hiba a Socket.io event küldésekor:', socketError);
+  }
+
+  timing.emitted();
+  if (queueNotifications) {
+    return NextResponse.json({ success: true, message: newMessage }, { headers: timing.headers() });
   }
 
   try {
@@ -311,7 +306,6 @@ export const POST = apiHandler(async (req) => {
 
       if (doctor) {
         const patient = await getPatientForNotification(finalPatientId);
-        logger.info(`[Messages] Email értesítés küldése orvosnak: ${doctor.email}`);
         await sendNewMessageNotification(
           doctor.email,
           doctor.name,
@@ -322,7 +316,6 @@ export const POST = apiHandler(async (req) => {
           previewText,
           baseUrl
         );
-        logger.info(`[Messages] Email értesítés sikeresen elküldve orvosnak: ${doctor.email}`);
         
         try {
           if (recipientDoctorIdFinal) {
@@ -332,7 +325,7 @@ export const POST = apiHandler(async (req) => {
               icon: "/icon-192x192.png",
               tag: `message-${newMessage.id}`,
               data: {
-                url: `/messages?patientId=${finalPatientId}`,
+                url: `/messages?tab=doctor-patient&patientId=${finalPatientId}`,
                 type: "message",
                 id: newMessage.id,
               },
@@ -349,7 +342,6 @@ export const POST = apiHandler(async (req) => {
         if (adminResult.rows.length > 0) {
           const patient = await getPatientForNotification(finalPatientId);
           const admin = adminResult.rows[0];
-          logger.info(`[Messages] Beteg üzenet - kezelőorvos nem található, adminnak küldve: ${admin.email}`);
           await sendNewMessageNotification(
             admin.email,
             admin.doktor_neve || admin.email,
@@ -360,7 +352,6 @@ export const POST = apiHandler(async (req) => {
             previewText,
             baseUrl
           );
-          logger.info(`[Messages] Email értesítés sikeresen elküldve adminnak: ${admin.email}`);
         } else {
           console.warn(`[Messages] Beteg üzenet - kezelőorvos és admin sem található beteghez: ${finalPatientId}`);
         }
@@ -370,19 +361,14 @@ export const POST = apiHandler(async (req) => {
     logger.error('Hiba az email értesítés küldésekor:', emailError);
   }
 
-  try {
-    emitNewMessage(finalPatientId, newMessage);
-  } catch (socketError) {
-    logger.error('Hiba a Socket.io event küldésekor:', socketError);
-  }
-
   return NextResponse.json({
     success: true,
     message: newMessage,
-  });
+  }, { headers: timing.headers() });
 });
 
 export const GET = apiHandler(async (req) => {
+  const page = historyPage(req);
   const searchParams = req.nextUrl.searchParams;
   const patientId = searchParams.get('patientId');
   const unreadOnly = searchParams.get('unreadOnly') === 'true';
@@ -404,8 +390,8 @@ export const GET = apiHandler(async (req) => {
     );
   }
 
-  const auth = await verifyAuth(req);
-  const patientSessionId = await verifyPatientPortalSession(req);
+  const auth = req.headers.get('X-Chat-Portal') === '1' ? null : await verifyAuth(req);
+  const patientSessionId = req.headers.get('X-Chat-Portal') === '0' ? null : await verifyPatientPortalSession(req);
 
   if (!auth && !patientSessionId) {
     return NextResponse.json(
@@ -472,6 +458,7 @@ export const GET = apiHandler(async (req) => {
 
   const messages = await getPatientMessages(validatedPatientId, {
     unreadOnly,
+    page,
     limit: validatedLimit,
     offset: validatedOffset,
     doctorId: filterDoctorId,
@@ -483,5 +470,6 @@ export const GET = apiHandler(async (req) => {
   return NextResponse.json({
     success: true,
     messages,
-  });
+    hasMore: page?.hasMore,
+  }, { headers: { 'Cache-Control': 'private, no-store', Vary: 'X-Chat-Page, X-Chat-Portal, Cookie' } });
 });

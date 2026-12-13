@@ -52,6 +52,7 @@ export interface UnresolvedPatientMention {
 }
 
 export interface DoctorMessage {
+  clientMessageId?: string | null;
   id: string;
   senderId: string;
   recipientId: string | null;

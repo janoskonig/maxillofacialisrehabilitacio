@@ -5,7 +5,12 @@ import { getDbPool } from './db';
 import { hasEverTreatedPatient } from './patient-doctor-access';
 import type { MessageDeliveryStatusEvent } from './types/messaging';
 
-let io: SocketIOServer | null = null;
+import type { Message } from './communication';
+import type { DoctorMessage } from './doctor-communication';
+import { sqlPatientEverTreated } from './messaging/patient-message-scope';
+
+// A Next útvonalak és a tsx szerver külön modulbetöltőt használnak.
+const host = globalThis as typeof globalThis & { maxRehabIO?: SocketIOServer };
 
 /**
  * Jelenlét (presence) — CSAK staff (orvos) felhasználókra. userId → aktív
@@ -16,30 +21,24 @@ let io: SocketIOServer | null = null;
 const connectedDoctors = new Map<string, number>();
 
 /**
- * Slice 0.7 — szoba elnevezések:
- *   patient:{patientId}        beteg ↔ orvos szál
- *   user:{userId}              egyetlen felhasználó (orvos vagy beteg) — 1:1 routing
- *   doctor-group:{groupId}     orvos csoport
- *
- * Az ACL ellenőrzés a `join-room` eseten történik. A `user:{userId}` szobába
- * a connect handler auto-joinol, így a kliensnek nem kell külön kérnie.
- */
-
-/**
- * Initialize Socket.io server
+ * A patient:{id} szoba kizárólag a beteg munkameneteié. A dolgozók
+ * felhasználónként kapnak üzeneteket. A csoportszoba olvasási,
+ * gépelési és említésfeloldási eseményeket továbbít.
  */
 export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
-  if (io) {
-    return io;
-  }
+  if (host.maxRehabIO) return host.maxRehabIO;
 
-  io = new SocketIOServer(httpServer, {
+  const io = host.maxRehabIO = new SocketIOServer(httpServer, {
     cors: {
       origin: process.env.NEXT_PUBLIC_BASE_URL || '*',
       methods: ['GET', 'POST'],
       credentials: true,
     },
     path: '/socket.io',
+  });
+
+  httpServer.once('close', () => {
+    if (host.maxRehabIO === io) delete host.maxRehabIO;
   });
 
   // Authentication middleware
@@ -57,7 +56,7 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
         });
       }
 
-      const auth = await verifySocketAuth(cookies);
+      const auth = await verifySocketAuth(cookies, socket.handshake.auth?.mode);
       
       if (!auth) {
         return next(new Error('Authentication failed'));
@@ -75,18 +74,16 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
   // Connection handler
   io.on('connection', (socket) => {
     const auth = socket.data.auth as SocketAuthPayload;
-    console.log(`[Socket] User connected: ${auth.userType} ${auth.userId}`);
 
     // Auto-join per-user room — 1:1 cél (orvos → orvos new-doctor-message,
     // 1:1 doctor-message-read a feladónak).
     const userRoom = `user:${auth.userId}`;
-    socket.join(userRoom);
+    if (auth.userType === 'doctor') socket.join(userRoom);
 
     // Join patient room if applicable (sajat szal)
     if (auth.userType === 'patient' && auth.patientId) {
       const room = `patient:${auth.patientId}`;
       socket.join(room);
-      console.log(`[Socket] Patient ${auth.patientId} joined room: ${room}`);
     }
 
     // Presence (staff-only): belépés a `staff` szobába + online broadcast.
@@ -107,34 +104,39 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
 
     // Typing relay — efemer, nem perzisztált. A megfelelő szobába továbbítjuk,
     // a feladót kizárva (`socket.to`).
-    const relayTyping = (
+    const relayTyping = async (
       data: { patientId?: string; groupId?: string; recipientId?: string },
       typing: boolean,
     ) => {
-      const payload = {
-        userId: auth.userId,
-        userType: auth.userType,
-        typing,
-        patientId: data.patientId ?? null,
-        groupId: data.groupId ?? null,
-      };
-      if (data.groupId) {
-        const raw = data.groupId.startsWith('doctor-group:')
-          ? data.groupId.slice('doctor-group:'.length)
-          : data.groupId;
-        socket.to(`doctor-group:${raw}`).emit('typing', payload);
-      } else if (data.patientId) {
-        socket.to(`patient:${data.patientId}`).emit('typing', payload);
-      } else if (data.recipientId) {
-        socket.to(`user:${data.recipientId}`).emit('typing', payload);
-      }
+      if (!data) return;
+      const groupId = typeof data.groupId === 'string' ? data.groupId.replace(/^doctor-group:/, '') : null;
+      const payload = { userId: auth.userId, userType: auth.userType, typing, patientId: data.patientId ?? null, groupId };
+      try {
+        if (groupId && auth.userType === 'doctor' && !data.patientId) {
+          const result = await getDbPool().query(
+            'SELECT 1 FROM doctor_message_group_participants WHERE group_id = $1 AND user_id = $2',
+            [groupId, auth.userId]);
+          if (result.rowCount) socket.to('doctor-group:' + groupId).emit('typing', payload);
+        } else if (data.patientId && !groupId) {
+          if (auth.userType === 'patient') {
+            if (auth.patientId !== data.patientId || !data.recipientId) return;
+            if (await canReceivePatientMessage(data.recipientId, data.patientId)) {
+              socket.to('user:' + data.recipientId).emit('typing', payload);
+            }
+          } else if (await canReceivePatientMessage(auth.userId, data.patientId)) {
+            socket.to('patient:' + data.patientId).emit('typing', payload);
+          }
+        } else if (data.recipientId && auth.userType === 'doctor' && !data.patientId && !groupId) {
+          socket.to('user:' + data.recipientId).emit('typing', payload);
+        }
+      } catch { /* Érvénytelen beszélgetésre nem küldünk jelzést. */ }
     };
-    socket.on('typing-start', (data) => relayTyping(data, true));
-    socket.on('typing-stop', (data) => relayTyping(data, false));
+    socket.on('typing-start', data => void relayTyping(data, true));
+    socket.on('typing-stop', data => void relayTyping(data, false));
 
     // Handle join-room event — Slice 0.7 ACL ellenőrzéssel.
     socket.on('join-room', async (data: { patientId?: string; groupId?: string }) => {
-      if (data.patientId) {
+      if (data?.patientId) {
         // Doctor: csak ha valaha kezelte ezt a beteget (vagy admin).
         if (auth.userType !== 'doctor') {
           console.warn(`[Socket] join-room patient rejected: ${auth.userType} not allowed`);
@@ -144,16 +146,14 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
           const allowed = auth.role === 'admin'
             || (await hasEverTreatedPatient(auth.userId, data.patientId));
           if (!allowed) {
-            console.warn(`[Socket] ACL deny: doctor ${auth.userId} → patient:${data.patientId}`);
             return;
           }
-          const room = `patient:${data.patientId}`;
+          const room = `staff-patient:${data.patientId}:${auth.userId}`;
           socket.join(room);
-          console.log(`[Socket] Doctor ${auth.userId} joined room: ${room}`);
         } catch (err) {
           console.error(`[Socket] join-room patient ACL error:`, err);
         }
-      } else if (data.groupId) {
+      } else if (data?.groupId) {
         // Doctor: csak ha tényleg résztvevő a csoportban.
         if (auth.userType !== 'doctor') return;
         try {
@@ -168,12 +168,10 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
             [rawId, auth.userId],
           );
           if (result.rows.length === 0) {
-            console.warn(`[Socket] ACL deny: doctor ${auth.userId} → doctor-group:${rawId}`);
             return;
           }
           const room = `doctor-group:${rawId}`;
           socket.join(room);
-          console.log(`[Socket] Doctor ${auth.userId} joined group room: ${room}`);
         } catch (err) {
           console.error(`[Socket] join-room group ACL error:`, err);
         }
@@ -182,20 +180,18 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
 
     // Handle leave-room event
     socket.on('leave-room', (data: { patientId?: string; groupId?: string }) => {
-      if (data.patientId) {
-        const room = `patient:${data.patientId}`;
+      if (data?.patientId) {
+        const room = `staff-patient:${data.patientId}:${auth.userId}`;
         socket.leave(room);
-        console.log(`[Socket] User ${auth.userId} left room: ${room}`);
-      } else if (data.groupId) {
-        const room = data.groupId;
+      } else if (data?.groupId) {
+        if (typeof data.groupId !== 'string') return;
+        const room = 'doctor-group:' + data.groupId.replace(/^doctor-group:/, '');
         socket.leave(room);
-        console.log(`[Socket] User ${auth.userId} left group room: ${room}`);
       }
     });
 
     // Handle disconnect
     socket.on('disconnect', () => {
-      console.log(`[Socket] User disconnected: ${auth.userType} ${auth.userId}`);
 
       // Presence (staff-only): utolsó kapcsolat bontásakor offline broadcast.
       if (auth.userType === 'doctor') {
@@ -217,7 +213,7 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
  * Get Socket.io instance
  */
 export function getSocketIO(): SocketIOServer | null {
-  return io;
+  return host.maxRehabIO ?? null;
 }
 
 /**
@@ -237,61 +233,42 @@ export function disconnectUserSockets(userId: string): void {
   }
 }
 
-/**
- * Emit new message event to patient room
- * Safe to call from API routes - will silently fail if Socket.io not initialized
- * Note: In Next.js, API routes may run in separate processes, so Socket.io might not be available
- */
-export function emitNewMessage(patientId: string, message: any): void {
-  // Try to get the Socket.io instance
-  const socketIO = getSocketIO();
-  
-  if (!socketIO) {
-    // Socket.io not initialized - this can happen if API routes run in separate processes
-    // This is expected in some Next.js configurations, so we silently skip
-    // The message will still be saved to the database, just no real-time update
-    if (process.env.NODE_ENV === 'development') {
-      console.debug('[Socket] Socket.io not initialized - skipping real-time update (this is normal in some Next.js setups)');
-    }
-    return;
-  }
-
-  const room = `patient:${patientId}`;
-  socketIO.to(room).emit('new-message', {
-    message,
-    patientId,
-  });
-
-  console.log(`[Socket] Emitted new-message to room: ${room}`);
+async function canReceivePatientMessage(userId: string, patientId: string) {
+  const result = await getDbPool().query(
+    `SELECT 1 FROM users viewer CROSS JOIN (SELECT $2::uuid AS patient_id) m
+      WHERE viewer.id = $1 AND viewer.active AND (viewer.role = 'admin' OR ${sqlPatientEverTreated('viewer.id')})`,
+    [userId, patientId]);
+  return !!result.rowCount;
 }
 
-/**
- * Emit message read event
- * Safe to call from API routes - will silently fail if Socket.io not initialized
- */
-export function emitMessageRead(patientId: string, messageId: string): void {
-  // Try to get the Socket.io instance
-  const socketIO = getSocketIO();
-  
-  if (!socketIO) {
-    // Socket.io not initialized yet (e.g., in development with separate API routes)
-    // This is expected in some Next.js configurations, so we silently skip
-    return;
-  }
-
-  const room = `patient:${patientId}`;
-  socketIO.to(room).emit('message-read', {
-    messageId,
-    patientId,
+// A betegszoba kizárólag a portálé. A dolgozók a GET-tel egyező feltétel
+// és az aktuális jogosultság ellenőrzése után saját csatornájukon kapnak adatot.
+export async function emitNewMessage(patientId: string, message: Message) {
+  const server = getSocketIO();
+  if (!server) return;
+  const doctor = message.senderType === 'doctor' ? message.senderId : message.recipientDoctorId;
+  const { clientMessageId, contextLinks, ...other } = message;
+  server.to('patient:' + patientId).emit('new-message', {
+    patientId, message: message.senderType === 'patient' ? message : other,
   });
-
-  console.log(`[Socket] Emitted message-read to room: ${room}`);
+  const result = await getDbPool().query(
+    `SELECT viewer.id FROM users viewer CROSS JOIN (SELECT $1::uuid AS patient_id) m
+      WHERE viewer.active AND (viewer.role = 'admin' OR
+        (($2::uuid IS NULL OR viewer.id = $2) AND ${sqlPatientEverTreated('viewer.id')}))`,
+    [patientId, doctor ?? null]);
+  for (const { id } of result.rows) {
+    server.to('user:' + id).emit('new-message', { patientId, message: id === message.senderId ? message : other });
+  }
 }
 
-/**
- * Emit doctor message read event (for group chats)
- * Safe to call from API routes - will silently fail if Socket.io not initialized
- */
+export function emitMessageRead(patientId: string, messageId: string, doctorId?: string | null): void {
+  const server = getSocketIO();
+  if (!server) return;
+  const payload = { messageId, patientId };
+  server.to('patient:' + patientId).emit('message-read', payload);
+  if (doctorId) server.to('user:' + doctorId).emit('message-read', payload);
+}
+
 export function emitDoctorMessageRead(groupId: string, messageId: string, userId: string, userName: string | null): void {
   const socketIO = getSocketIO();
   
@@ -307,42 +284,25 @@ export function emitDoctorMessageRead(groupId: string, messageId: string, userId
     userName,
   });
 
-  console.log(`[Socket] Emitted doctor-message-read to room: ${room}`);
 }
 
-/**
- * Slice 0.7 — új orvos üzenet realtime kézbesítés.
- *
- *  - `recipientUserIds`: kik kapják a 1:1 esetén (általában csak a címzett);
- *    csoportnál üres tömb is OK, akkor csak a group szobába megy.
- *  - `groupId`: ha csoport, ide is emit megy.
- *
- * A `user:{id}` szobát minden kliens automatikusan csatlakozik connect-kor,
- * így a 1:1 routing nem igényel client-oldali subscribe-ot.
- */
+// A mentéskor ellenőrzött címzettek a listanézetben is értesülnek.
+// A többi résztvevő nem kapja meg a feladó klienskulcsát és saját linkjeit.
 export function emitNewDoctorMessage(opts: {
   recipientUserIds: string[];
   groupId: string | null;
-  message: unknown;
+  message: DoctorMessage;
 }): void {
   const socketIO = getSocketIO();
   if (!socketIO) return;
 
-  const { recipientUserIds, groupId, message } = opts;
-  const payload = { message, groupId };
-
-  if (groupId) {
-    const room = `doctor-group:${groupId}`;
-    socketIO.to(room).emit('new-doctor-message', payload);
-    console.log(`[Socket] Emitted new-doctor-message to ${room}`);
-    return;
-  }
-
-  // 1:1 — minden címzettnek a saját szobájába.
-  for (const recipientId of recipientUserIds) {
-    const room = `user:${recipientId}`;
-    socketIO.to(room).emit('new-doctor-message', payload);
-    console.log(`[Socket] Emitted new-doctor-message to ${room}`);
+  const { message } = opts;
+  const { clientMessageId, contextLinks, ...other } = message;
+  const recipients = Array.from(new Set([...opts.recipientUserIds, message.senderId]));
+  for (const id of recipients) {
+    socketIO.to('user:' + id).emit('new-doctor-message', {
+      groupId: opts.groupId, message: id === message.senderId ? message : other,
+    });
   }
 }
 
@@ -370,14 +330,12 @@ export function emitDoctorMessageMentionResolved(opts: {
   if (groupId) {
     const room = `doctor-group:${groupId}`;
     socketIO.to(room).emit('doctor-message-mention-resolved', payload);
-    console.log(`[Socket] Emitted doctor-message-mention-resolved to ${room}`);
     return;
   }
 
   for (const userId of recipientUserIds) {
     const room = `user:${userId}`;
     socketIO.to(room).emit('doctor-message-mention-resolved', payload);
-    console.log(`[Socket] Emitted doctor-message-mention-resolved to ${room}`);
   }
 }
 
@@ -403,7 +361,6 @@ export function emitDoctorMessageReadDirect(opts: {
     userId: recipientUserId,
     userName: null,
   });
-  console.log(`[Socket] Emitted doctor-message-read (1:1) to ${room}`);
 }
 
 /**
@@ -418,8 +375,5 @@ export function emitMessageDeliveryStatusBatch(
 
   for (const { room, event } of items) {
     socketIO.to(room).emit('message-delivery-status', event);
-    if (process.env.NODE_ENV === 'development') {
-      console.log(`[Socket] Emitted message-delivery-status (${event.deliveryStatus}) to ${room} msg=${event.messageId}`);
-    }
   }
 }

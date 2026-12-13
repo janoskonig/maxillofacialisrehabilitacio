@@ -56,6 +56,13 @@ app.prepare().then(() => {
     })
     .listen(port, () => {
       startDatabaseBackups();
+      if (['true', 'drain'].includes(process.env.CHAT_NOTIFICATION_OUTBOX ?? '')) {
+        void import('./lib/messaging/chat-notification-worker').then(({ startChatNotifications }) => {
+          httpServer.once('close', startChatNotifications());
+        }).catch(() => {
+          console.error('[chat] Az értesítési sor nem indult el.');
+        });
+      }
       console.log(`> Ready on http://${hostname}:${port}`);
       console.log(`[Server] Socket.io available at ws://${hostname}:${port}/socket.io`);
     });

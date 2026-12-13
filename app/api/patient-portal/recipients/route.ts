@@ -1,3 +1,4 @@
+import { portalRecipientsSql } from '@/lib/messaging/patient-message-scope';
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
 import { verifyPatientPortalSession } from '@/lib/patient-portal-server';
@@ -32,9 +33,7 @@ export const GET = apiHandler(async (req, { correlationId }) => {
   const kezeleoorvosName: string | null = patientResult.rows[0].kezeleoorvos ?? null;
 
   const allDoctorsResult = await pool.query(
-    `SELECT id, email, doktor_neve, role FROM users 
-     WHERE active = true AND role != 'technikus'
-     ORDER BY doktor_neve ASC, email ASC`
+    portalRecipientsSql + ' ORDER BY viewer.doktor_neve ASC, viewer.email ASC', [patientId],
   );
 
   // Robosztus jelölés: első helyen a `kezeleoorvos_user_id` (027-es migráció

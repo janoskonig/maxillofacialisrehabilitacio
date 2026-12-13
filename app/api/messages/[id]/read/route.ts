@@ -1,3 +1,4 @@
+import { readPatientRows, receiptId } from '@/lib/messaging/read-receipts';
 import { NextResponse } from 'next/server';
 import { verifyAuth } from '@/lib/auth-server';
 import { verifyPatientPortalSession } from '@/lib/patient-portal-server';
@@ -28,24 +29,24 @@ export const PUT = apiHandler(async (req, { params }) => {
     );
   }
 
-  const auth = await verifyAuth(req);
-  const patientSessionId = await verifyPatientPortalSession(req);
-
-  logger.info(`[markMessageAsRead API] Request:`, {
-    messageId: validatedMessageId,
-    hasAuth: !!auth,
-    authUserId: auth?.userId,
-    authEmail: auth?.email,
-    authRole: auth?.role,
-    hasPatientSession: !!patientSessionId,
-    patientSessionId,
-  });
+  const auth = req.headers.get('X-Chat-Portal') === '1' ? null : await verifyAuth(req);
+  const patientSessionId = req.headers.get('X-Chat-Portal') === '0' ? null : await verifyPatientPortalSession(req);
 
   if (!auth && !patientSessionId) {
     return NextResponse.json(
       { error: 'Nincs jogosultsága az üzenet olvasottnak jelöléséhez' },
       { status: 401 }
     );
+  }
+
+  if (req.headers.has('X-Chat-Portal') && req.body) {
+    const body = await req.json();
+    const patientId = receiptId(body?.patientId);
+    if (!auth && patientId !== patientSessionId) {
+      return NextResponse.json({ error: 'Csak saját üzenetek jelölhetők olvasottnak.' }, { status: 403 });
+    }
+    const ids = await readPatientRows(auth, patientId, [validatedMessageId], auth ? undefined : receiptId(body?.doctorId));
+    return NextResponse.json({ success: true, ids });
   }
 
   const pool = getDbPool();
@@ -100,7 +101,7 @@ export const PUT = apiHandler(async (req, { params }) => {
     ]);
     // Slice 0.7: a párhuzamosan kapcsolódó orvos klienseknek is jelezzük.
     try {
-      emitMessageRead(message.patient_id, validatedMessageId);
+      emitMessageRead(message.patient_id, validatedMessageId, message.sender_type === 'doctor' ? message.sender_id : message.recipient_doctor_id);
     } catch (socketError) {
       logger.error('Hiba a Socket.io message-read emit során (patient portal):', socketError);
     }
@@ -183,7 +184,7 @@ export const PUT = apiHandler(async (req, { params }) => {
   // Slice 0.7: realtime read jelzés a `patient:{id}` szobának, hogy a többi
   // résztvevő (másik tab, párhuzamos kliens) is frissítse a pipa-statust.
   try {
-    emitMessageRead(message.patient_id, validatedMessageId);
+    emitMessageRead(message.patient_id, validatedMessageId, message.sender_type === 'doctor' ? message.sender_id : message.recipient_doctor_id);
   } catch (socketError) {
     logger.error('Hiba a Socket.io message-read emit során:', socketError);
   }

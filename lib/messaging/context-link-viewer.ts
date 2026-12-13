@@ -6,7 +6,7 @@ import type { ContextLinkViewer } from './context-links';
 export async function resolveContextLinkViewer(
   req: NextRequest,
 ): Promise<ContextLinkViewer | null> {
-  const auth = await verifyAuth(req);
+  const auth = req.headers.get('X-Chat-Portal') === '1' ? null : await verifyAuth(req);
   if (auth) {
     return {
       kind: 'staff',
@@ -16,7 +16,7 @@ export async function resolveContextLinkViewer(
     };
   }
 
-  const patientId = await verifyPatientPortalSession(req);
+  const patientId = req.headers.get('X-Chat-Portal') === '0' ? null : await verifyPatientPortalSession(req);
   if (patientId) {
     return { kind: 'patient_portal', patientId };
   }

@@ -1,8 +1,9 @@
+import { chatNotificationOutboxEnabled, chatSendTiming } from '@/lib/messaging/chat-notifications';
+import { historyPage } from '@/lib/messaging/history-page';
 import { NextRequest, NextResponse } from 'next/server';
 import { authedHandler } from '@/lib/api/route-handler';
 import { sendDoctorMessage, getDoctorMessages, getDoctorConversations, getGroupMessages, getGroupParticipants } from '@/lib/doctor-communication';
 import { sendDoctorMessageNotification } from '@/lib/email';
-import { getDoctorForNotification } from '@/lib/doctor-communication';
 import { logActivityWithAuth } from '@/lib/activity';
 import { getDbPool } from '@/lib/db';
 import { sendPushNotification } from '@/lib/push-notifications';
@@ -56,6 +57,7 @@ export const POST = authedHandler(async (req, { auth }) => {
   const senderName = senderResult.rows.length > 0 ? senderResult.rows[0].doktor_neve : null;
   // Értesítésekben a markerek helyett olvasható címke (📷 Kép / 📎 Dokumentum).
   const previewText = humanizeMessagePreview(message);
+  const queueNotifications = chatNotificationOutboxEnabled();
 
   if (groupId) {
     const participantResult = await pool.query(
@@ -70,7 +72,9 @@ export const POST = authedHandler(async (req, { auth }) => {
       );
     }
 
+    const timing = chatSendTiming();
     const newMessage = await sendDoctorMessage({
+      queueNotifications,
       recipientId: undefined,
       senderId: auth.userId,
       senderEmail: auth.email,
@@ -82,18 +86,33 @@ export const POST = authedHandler(async (req, { auth }) => {
       clientMessageId: clientMessageId ?? null,
       confirmedPatientIds: normalizedConfirmedPatientIds,
     });
+    timing.saved();
+    if (newMessage.replayed) return NextResponse.json({ success: true, message: newMessage });
 
     const participants = await getGroupParticipants(groupId);
 
+    await logActivityWithAuth(
+      req,
+      auth,
+      'doctor_group_message_sent',
+      `Üzenet küldve csoportos beszélgetésbe`
+    );
+
     // Slice 0.7: realtime kézbesítés a csoport szobának.
+    timing.beforeEmit();
     try {
       emitNewDoctorMessage({
-        recipientUserIds: [],
+        recipientUserIds: participants.map((participant) => participant.userId),
         groupId,
         message: newMessage,
       });
     } catch (socketError) {
       logger.error('Hiba a Socket.io új csoport üzenet emit során:', socketError);
+    }
+
+    timing.emitted();
+    if (queueNotifications) {
+      return NextResponse.json({ success: true, message: newMessage }, { headers: timing.headers() });
     }
 
     try {
@@ -119,7 +138,7 @@ export const POST = authedHandler(async (req, { auth }) => {
                 icon: "/icon-192x192.png",
                 tag: `doctor-message-group-${groupId}-${newMessage.id}`,
                 data: {
-                  url: `/messages?groupId=${groupId}`,
+                  url: `/messages?tab=doctor-doctor&groupId=${groupId}`,
                   type: "message",
                   id: newMessage.id,
                 },
@@ -136,17 +155,10 @@ export const POST = authedHandler(async (req, { auth }) => {
       logger.error('Hiba az email értesítések küldésekor:', emailError);
     }
 
-    await logActivityWithAuth(
-      req,
-      auth,
-      'doctor_group_message_sent',
-      `Üzenet küldve csoportos beszélgetésbe`
-    );
-
     return NextResponse.json({
       success: true,
       message: newMessage,
-    });
+    }, { headers: timing.headers() });
   }
 
   if (!recipientId) {
@@ -182,7 +194,9 @@ export const POST = authedHandler(async (req, { auth }) => {
     );
   }
 
+  const timing = chatSendTiming();
   const newMessage = await sendDoctorMessage({
+    queueNotifications,
     recipientId,
     senderId: auth.userId,
     senderEmail: auth.email,
@@ -193,6 +207,8 @@ export const POST = authedHandler(async (req, { auth }) => {
     clientMessageId: clientMessageId ?? null,
     confirmedPatientIds: normalizedConfirmedPatientIds,
   });
+  timing.saved();
+  if (newMessage.replayed) return NextResponse.json({ success: true, message: newMessage });
 
   await logActivityWithAuth(
     req,
@@ -202,6 +218,7 @@ export const POST = authedHandler(async (req, { auth }) => {
   );
 
   // Slice 0.7: realtime kézbesítés a címzett `user:{id}` szobájába.
+  timing.beforeEmit();
   try {
     emitNewDoctorMessage({
       recipientUserIds: [recipientId],
@@ -210,6 +227,11 @@ export const POST = authedHandler(async (req, { auth }) => {
     });
   } catch (socketError) {
     logger.error('Hiba a Socket.io új 1:1 üzenet emit során:', socketError);
+  }
+
+  timing.emitted();
+  if (queueNotifications) {
+    return NextResponse.json({ success: true, message: newMessage }, { headers: timing.headers() });
   }
 
   try {
@@ -233,7 +255,7 @@ export const POST = authedHandler(async (req, { auth }) => {
         icon: "/icon-192x192.png",
         tag: `doctor-message-${newMessage.id}`,
         data: {
-          url: `/messages?recipientId=${recipientId}`,
+          url: `/messages?tab=doctor-doctor&doctorId=${auth.userId}`,
           type: "message",
           id: newMessage.id,
         },
@@ -248,10 +270,11 @@ export const POST = authedHandler(async (req, { auth }) => {
   return NextResponse.json({
     success: true,
     message: newMessage,
-  });
+  }, { headers: timing.headers() });
 });
 
 export const GET = authedHandler(async (req, { auth }) => {
+  const page = historyPage(req);
   const searchParams = req.nextUrl.searchParams;
   const recipientId = searchParams.get('recipientId');
   const groupId = searchParams.get('groupId');
@@ -274,13 +297,14 @@ export const GET = authedHandler(async (req, { auth }) => {
     const messages = await getGroupMessages(groupId, auth.userId, {
       limit,
       offset,
-      viewerRole: auth.role,
+      viewerRole: auth.role, page,
     });
 
     return NextResponse.json({
       success: true,
       messages,
-    });
+      hasMore: page?.hasMore,
+    }, { headers: { 'Cache-Control': 'private, no-store', Vary: 'X-Chat-Page, X-Chat-Portal, Cookie' } });
   }
 
   const messages = await getDoctorMessages(auth.userId, {
@@ -290,11 +314,12 @@ export const GET = authedHandler(async (req, { auth }) => {
     unreadOnly,
     limit,
     offset,
-    viewerRole: auth.role,
+    viewerRole: auth.role, page,
   });
 
   return NextResponse.json({
     success: true,
     messages,
-  });
+    hasMore: page?.hasMore,
+  }, { headers: { 'Cache-Control': 'private, no-store', Vary: 'X-Chat-Page, X-Chat-Portal, Cookie' } });
 });

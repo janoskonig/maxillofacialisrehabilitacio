@@ -25,7 +25,11 @@ if (process.env.AUTO_MIGRATE_ON_START !== 'true') {
   // This remains idempotent via node_migrations, independent of the retired
   // cutover flag. Other installations keep the manual npm run migrate workflow.
   if (process.env.RENDER === 'true' && process.env.DATABASE_URL?.split('?')[0].endsWith('/maxrehab_live')) {
-    for (const migration of ['118_staff_appointment_notifications.sql', '119_appointment_previous_start.sql']) {
+    for (const migration of [
+      '118_staff_appointment_notifications.sql',
+      '119_appointment_previous_start.sql',
+      '120_chat_notifications.sql',
+    ]) {
       const result = spawnSync(process.execPath, [
         path.join(__dirname, 'run-all-migrations.js'), migration,
       ], { stdio: 'inherit' });

@@ -18,12 +18,12 @@ export interface SocketAuthPayload {
  * Verifies JWT token from cookies or handshake auth
  */
 export async function verifySocketAuth(
-  cookies: Record<string, string>
+  cookies: Record<string, string>, mode?: string
 ): Promise<SocketAuthPayload | null> {
   try {
     // Próbáljuk meg az orvos token-t
     const authToken = cookies['auth-token'];
-    if (authToken) {
+    if (authToken && mode !== 'patient') {
       try {
         const { payload } = await jwtVerify(authToken, JWT_SECRET);
         const userId = payload.userId as string;
@@ -33,7 +33,7 @@ export async function verifySocketAuth(
         // Ellenőrizzük, hogy a felhasználó aktív-e
         const pool = getDbPool();
         const userResult = await pool.query(
-          'SELECT active FROM users WHERE id = $1',
+          'SELECT active, role FROM users WHERE id = $1',
           [userId]
         );
 
@@ -44,7 +44,7 @@ export async function verifySocketAuth(
         return {
           userId,
           email,
-          role,
+          role: userResult.rows[0].role ?? role,
           userType: 'doctor',
         };
       } catch {
@@ -54,7 +54,7 @@ export async function verifySocketAuth(
 
     // Próbáljuk meg a beteg portal session-t
     const patientSession = cookies['patient_portal_session'];
-    if (patientSession) {
+    if (patientSession && mode !== 'doctor') {
       try {
         const { payload } = await jwtVerify(patientSession, JWT_SECRET);
         

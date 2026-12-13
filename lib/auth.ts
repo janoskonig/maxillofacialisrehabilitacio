@@ -72,6 +72,7 @@ export const getUserRole = async (): Promise<'admin' | 'fogpótlástanász' | 't
 };
 
 export const logout = async (): Promise<void> => {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('chat-logout'));
   sessionVersion++;
   checking = null;
   cachedUser = null;

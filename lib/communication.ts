@@ -1,3 +1,5 @@
+import { HttpError } from './auth-server';
+import { pageSql, finishPage, type HistoryPage } from './messaging/history-page';
 import { getDbPool } from './db';
 import { logCommunication } from './communication-logs';
 import { validateUUID, validateMessageText, validateSubject } from './validation';
@@ -27,6 +29,9 @@ import {
 export type MessageSenderType = 'doctor' | 'patient';
 
 export interface Message {
+  clientMessageId?: string | null;
+  replayed?: boolean;
+  recipientDoctorId?: string | null;
   id: string;
   patientId: string;
   senderType: MessageSenderType;
@@ -49,6 +54,8 @@ export interface Message {
 }
 
 export interface CreateMessageInput {
+  /** Kizárólag az üzenetküldő API kapcsolhatja be. */
+  queueNotifications?: boolean;
   patientId: string;
   senderType: MessageSenderType;
   senderId: string;
@@ -89,7 +96,7 @@ async function loadPatientReplyTargetForSender(
   // Sender név preferencia: orvosnál `doktor_neve`, betegnél `patients.nev`.
   // LEFT JOIN-ok mindkét irányban, hogy egy query-vel elinduljunk.
   const targetResult = await pool.query(
-    `SELECT m.id, m.patient_id, m.sender_type, m.sender_id, m.recipient_doctor_id,
+    `SELECT m.id, m.client_message_id, m.patient_id, m.sender_type, m.sender_id, m.recipient_doctor_id,
             m.message, m.created_at,
             u.doktor_neve AS doctor_name,
             p.nev          AS patient_name
@@ -235,9 +242,9 @@ export async function sendMessage(input: CreateMessageInput): Promise<Message> {
       ? input.clientMessageId.trim()
       : null;
 
-  if (normalizedClientMessageId) {
+  const replay = async () => {
     const existing = await pool.query(
-      `SELECT id, patient_id, sender_type, sender_id, sender_email, subject, message,
+      `SELECT id, client_message_id, delivery_status, patient_id, sender_type, sender_id, sender_email, subject, message,
               read_at, created_at, recipient_doctor_id, reply_to_message_id
          FROM messages
         WHERE sender_id = $1 AND client_message_id = $2
@@ -246,7 +253,13 @@ export async function sendMessage(input: CreateMessageInput): Promise<Message> {
     );
     if (existing.rows.length > 0) {
       const r = existing.rows[0];
+      if (r.patient_id !== validatedPatientId || r.sender_type !== input.senderType ||
+          (r.recipient_doctor_id ?? null) !== (input.recipientDoctorId ?? null) ||
+          (r.reply_to_message_id ?? null) !== normalizedReplyToId) {
+        throw new HttpError(409, 'Ezt az üzenetazonosítót más beszélgetésben már felhasználták.');
+      }
       return {
+        replayed: true, clientMessageId: normalizedClientMessageId, recipientDoctorId: r.recipient_doctor_id,
         id: r.id,
         patientId: r.patient_id,
         senderType: r.sender_type,
@@ -260,15 +273,17 @@ export async function sendMessage(input: CreateMessageInput): Promise<Message> {
         quotedMessage,
       };
     }
-  }
+    throw new HttpError(409, 'Ütköző üzenetazonosító.');
+  };
 
   // Üzenet mentése
   const result = await pool.query(
     `INSERT INTO messages
        (patient_id, sender_type, sender_id, sender_email, subject, message,
-        recipient_doctor_id, reply_to_message_id, client_message_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-     RETURNING id, patient_id, sender_type, sender_id, sender_email, subject, message,
+        recipient_doctor_id, reply_to_message_id, client_message_id${input.queueNotifications ? ', queue_notifications' : ''})
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9${input.queueNotifications ? ', true' : ''})
+     ON CONFLICT (sender_id, client_message_id) WHERE client_message_id IS NOT NULL DO NOTHING
+     RETURNING client_message_id, id, patient_id, sender_type, sender_id, sender_email, subject, message,
                read_at, created_at, recipient_doctor_id, reply_to_message_id`,
     [
       validatedPatientId,
@@ -283,9 +298,12 @@ export async function sendMessage(input: CreateMessageInput): Promise<Message> {
     ]
   );
 
+  if (!result.rows.length) return replay();
   const row = result.rows[0];
   const message: Message = {
     id: row.id,
+    recipientDoctorId: row.recipient_doctor_id,
+    clientMessageId: row.client_message_id,
     patientId: row.patient_id,
     senderType: row.sender_type,
     senderId: row.sender_id,
@@ -352,6 +370,7 @@ export async function sendMessage(input: CreateMessageInput): Promise<Message> {
       patientId: validatedPatientId,
       actor,
     });
+    return (await enrichMessagesWithContextLinks('patient', [message], actor))[0];
   }
 
   return message;
@@ -366,6 +385,7 @@ export async function getPatientMessages(
   patientId: string,
   options?: {
     unreadOnly?: boolean;
+    page?: HistoryPage;
     limit?: number;
     offset?: number;
     doctorId?: string | null;
@@ -392,7 +412,7 @@ export async function getPatientMessages(
   }
 
   let query = `
-    SELECT m.id, m.patient_id, m.sender_type, m.sender_id, m.sender_email, m.subject, m.message, m.read_at, m.created_at, m.recipient_doctor_id, m.reply_to_message_id, m.delivery_status
+    SELECT m.id, m.client_message_id, m.patient_id, m.sender_type, m.sender_id, m.sender_email, m.subject, m.message, m.read_at, m.created_at, m.recipient_doctor_id, m.reply_to_message_id, m.delivery_status
     FROM messages m
     WHERE m.patient_id = $1
   `;
@@ -428,19 +448,21 @@ export async function getPatientMessages(
     query += ' AND m.read_at IS NULL';
   }
 
-  query += ' ORDER BY m.created_at DESC';
+  if (options?.page) query = pageSql(query, params, options.page);
+  else query += ' ORDER BY m.created_at DESC, m.id DESC';
 
-  if (options?.limit) {
+  if (!options?.page && options?.limit) {
     query += ` LIMIT $${params.length + 1}`;
     params.push(options.limit);
   }
 
-  if (options?.offset) {
+  if (!options?.page && options?.offset) {
     query += ` OFFSET $${params.length + 1}`;
     params.push(options.offset);
   }
 
   const result = await pool.query(query, params);
+  finishPage(result.rows, options?.page, true);
 
   const viewerRole: 'doctor' | 'patient' | null = options?.isPatientPortal
     ? 'patient'
@@ -472,6 +494,8 @@ export async function getPatientMessages(
 
   const mapped = result.rows.map((row: any) => ({
     id: row.id,
+    recipientDoctorId: row.recipient_doctor_id,
+    clientMessageId: (options?.isPatientPortal ? row.sender_type === "patient" : row.sender_id === options?.doctorId) ? row.client_message_id : undefined,
     patientId: row.patient_id,
     senderType: row.sender_type,
     senderId: row.sender_id,

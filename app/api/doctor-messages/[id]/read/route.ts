@@ -1,3 +1,4 @@
+import { readDoctorRows, receiptId } from '@/lib/messaging/read-receipts';
 import { NextResponse } from 'next/server';
 import { authedHandler } from '@/lib/api/route-handler';
 import { markDoctorMessageAsRead } from '@/lib/doctor-communication';
@@ -19,6 +20,15 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
       { error: 'Üzenet ID kötelező' },
       { status: 400 }
     );
+  }
+
+  // Az új kliens egy üzenetnél is elküldi a kiválasztott szálat.
+  // A régi, törzs nélküli kérések válaszformája változatlan.
+  if (req.headers.has('X-Chat-Portal') && req.body) {
+    const body = await req.json();
+    const ids = await readDoctorRows(auth.userId, [receiptId(id)],
+      receiptId(body?.groupId || body?.recipientId), !!body?.groupId);
+    return NextResponse.json({ success: true, ids });
   }
 
   await markDoctorMessageAsRead(id, auth.userId);

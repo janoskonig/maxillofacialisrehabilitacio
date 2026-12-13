@@ -1,3 +1,4 @@
+import { pageSql, finishPage, type HistoryPage } from './messaging/history-page';
 import { getDbPool } from './db';
 import { extractPatientMentions } from './mention-parser';
 import { recognizePatientsInText, splitDetectionsForSend } from './patient-name-recognition';
@@ -31,6 +32,8 @@ import {
 } from './message-delivery';
 
 export interface DoctorMessage {
+  clientMessageId?: string | null;
+  replayed?: boolean;
   id: string;
   senderId: string;
   recipientId: string | null; // Lehet NULL csoportos beszélgetésnél
@@ -66,6 +69,8 @@ export interface DoctorMessage {
 }
 
 export interface CreateDoctorMessageInput {
+  /** Kizárólag az üzenetküldő API kapcsolhatja be. */
+  queueNotifications?: boolean;
   recipientId?: string; // Opcionális egy-egy beszélgetéshez
   senderId: string;
   senderEmail: string;
@@ -169,6 +174,7 @@ function buildDoctorMessageFromRow(
   }
   return {
     id: row.id,
+    clientMessageId: row.client_message_id,
     senderId: row.sender_id,
     recipientId: row.recipient_id || null,
     groupId: row.group_id || null,
@@ -376,6 +382,7 @@ async function mapDoctorMessageRows(
     const mentionedPatientIds = parseMentionedPatientIds(row.mentioned_patient_ids);
     return {
       id: row.id,
+      clientMessageId: row.sender_id === viewerUserId ? row.client_message_id : undefined,
       senderId: row.sender_id,
       recipientId: row.recipient_id || null,
       groupId: row.group_id || null,
@@ -499,9 +506,9 @@ export async function sendDoctorMessage(input: CreateDoctorMessageInput): Promis
       ? input.clientMessageId.trim()
       : null;
 
-  if (normalizedClientMessageId) {
+  const replay = async () => {
     const existing = await pool.query(
-      `SELECT id, sender_id, recipient_id, group_id, sender_email, sender_name,
+      `SELECT id, client_message_id, delivery_status, sender_id, recipient_id, group_id, sender_email, sender_name,
               subject, message, read_at, created_at, mentioned_patient_ids,
               unresolved_patient_mentions, reply_to_message_id
          FROM doctor_messages
@@ -510,24 +517,31 @@ export async function sendDoctorMessage(input: CreateDoctorMessageInput): Promis
       [input.senderId, normalizedClientMessageId],
     );
     if (existing.rows.length > 0) {
+      const r = existing.rows[0];
+      if ((r.group_id ?? null) !== (input.groupId ?? null) || (r.recipient_id ?? null) !== (input.recipientId ?? null)
+          || (r.reply_to_message_id ?? null) !== normalizedReplyToId) {
+        throw new HttpError(409, 'Ezt az üzenetazonosítót más beszélgetésben már felhasználták.');
+      }
       const built = buildDoctorMessageFromRow(existing.rows[0], {
         quotedMessageOverride: quotedMessage,
       });
       built.unresolvedMentions = await hydrateUnresolvedMentions(
         parseUnresolvedMentionsRaw(existing.rows[0].unresolved_patient_mentions),
       );
-      return built;
+      return { ...built, replayed: true };
     }
-  }
+    throw new HttpError(409, 'Ütköző üzenetazonosító.');
+  };
 
   // Üzenet mentése (groupId + reply_to_message_id + client_message_id támogatással)
   const result = await pool.query(
     `INSERT INTO doctor_messages
        (sender_id, recipient_id, sender_email, sender_name, subject, message,
         mentioned_patient_ids, unresolved_patient_mentions, group_id,
-        reply_to_message_id, client_message_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-     RETURNING id, sender_id, recipient_id, sender_email, sender_name, subject, message,
+        reply_to_message_id, client_message_id${input.queueNotifications ? ', queue_notifications' : ''})
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11${input.queueNotifications ? ', true' : ''})
+     ON CONFLICT (sender_id, client_message_id) WHERE client_message_id IS NOT NULL DO NOTHING
+     RETURNING client_message_id, id, sender_id, recipient_id, sender_email, sender_name, subject, message,
                read_at, created_at, mentioned_patient_ids, group_id, reply_to_message_id`,
     [
       input.senderId,
@@ -545,6 +559,7 @@ export async function sendDoctorMessage(input: CreateDoctorMessageInput): Promis
   );
 
 
+  if (!result.rows.length) return replay();
   const row = result.rows[0];
   
   // Parse mentioned_patient_ids - PostgreSQL JSONB returns as object/array, not string
@@ -559,6 +574,7 @@ export async function sendDoctorMessage(input: CreateDoctorMessageInput): Promis
   
   const message: DoctorMessage = {
     id: row.id,
+    clientMessageId: row.client_message_id,
     senderId: row.sender_id,
     recipientId: row.recipient_id || null,
     groupId: row.group_id || null,
@@ -570,7 +586,7 @@ export async function sendDoctorMessage(input: CreateDoctorMessageInput): Promis
     createdAt: new Date(row.created_at),
     mentionedPatientIds: mentionedPatientIdsParsed,
     // Azonnal hidratáljuk, hogy a feladó buborékján rögtön megjelenjen a választó
-    // (a 0.5mp múlva érkező refetch úgyis felülírja a teljes, hidratált sorral).
+
     unresolvedMentions: await hydrateUnresolvedMentions(unresolvedToStore),
     replyToMessageId: row.reply_to_message_id ?? null,
     quotedMessage,
@@ -594,7 +610,9 @@ export async function sendDoctorMessage(input: CreateDoctorMessageInput): Promis
     messageText: input.message,
   });
 
-  return message;
+  const names = await loadMentionedPatientsMap([row]);
+  message.mentionedPatients = mentionedPatientIdsParsed.flatMap(id => names.get(id) ?? []);
+  return (await enrichMessagesWithContextLinks('doctor', [message], { kind: 'staff', userId: input.senderId, role }))[0];
 }
 
 /**
@@ -710,6 +728,7 @@ export async function getDoctorMessages(
     sentOnly?: boolean; // Csak küldött üzenetek
     receivedOnly?: boolean; // Csak fogadott üzenetek
     unreadOnly?: boolean; // Csak olvasatlan üzenetek
+    page?: HistoryPage;
     limit?: number;
     offset?: number;
     viewerRole?: string;
@@ -718,7 +737,7 @@ export async function getDoctorMessages(
   const pool = getDbPool();
 
   let query = `
-    SELECT id, sender_id, recipient_id, group_id, sender_email, sender_name, subject, message, read_at, created_at, reply_to_message_id, delivery_status, mentioned_patient_ids, unresolved_patient_mentions
+    SELECT id, client_message_id, sender_id, recipient_id, group_id, sender_email, sender_name, subject, message, read_at, created_at, reply_to_message_id, delivery_status, mentioned_patient_ids, unresolved_patient_mentions
     FROM doctor_messages
     WHERE (sender_id = $1 OR recipient_id = $1)
   `;
@@ -738,19 +757,21 @@ export async function getDoctorMessages(
     query += ` AND read_at IS NULL AND recipient_id = $1`;
   }
 
-  query += ' ORDER BY created_at ASC'; // ASC, hogy a legrégebbi legyen először (chat nézethez)
+  if (options?.page) query = pageSql(query, params, options.page);
+  else query += ' ORDER BY created_at ASC, id ASC'; // ASC, hogy a legrégebbi legyen először (chat nézethez)
 
-  if (options?.limit) {
+  if (!options?.page && options?.limit) {
     query += ` LIMIT $${params.length + 1}`;
     params.push(options.limit);
   }
 
-  if (options?.offset) {
+  if (!options?.page && options?.offset) {
     query += ` OFFSET $${params.length + 1}`;
     params.push(options.offset);
   }
 
   const result = await pool.query(query, params);
+  finishPage(result.rows, options?.page, false);
 
   // Lekérjük az olvasókat group chat üzenetekhez
   const groupMessageIds = result.rows
@@ -1337,6 +1358,7 @@ export async function getGroupMessages(
   groupId: string,
   userId: string,
   options?: {
+    page?: HistoryPage;
     limit?: number;
     offset?: number;
     viewerRole?: string;
@@ -1355,24 +1377,27 @@ export async function getGroupMessages(
   }
 
   let query = `
-    SELECT id, sender_id, recipient_id, group_id, sender_email, sender_name, subject, message, read_at, created_at, reply_to_message_id, delivery_status, mentioned_patient_ids, unresolved_patient_mentions
+    SELECT id, client_message_id, sender_id, recipient_id, group_id, sender_email, sender_name, subject, message, read_at, created_at, reply_to_message_id, delivery_status, mentioned_patient_ids, unresolved_patient_mentions
     FROM doctor_messages
     WHERE group_id = $1
-    ORDER BY created_at ASC
   `;
   const params: any[] = [groupId];
 
-  if (options?.limit) {
+  if (options?.page) query = pageSql(query, params, options.page);
+  else query += ' ORDER BY created_at ASC, id ASC';
+
+  if (!options?.page && options?.limit) {
     query += ` LIMIT $${params.length + 1}`;
     params.push(options.limit);
   }
 
-  if (options?.offset) {
+  if (!options?.page && options?.offset) {
     query += ` OFFSET $${params.length + 1}`;
     params.push(options.offset);
   }
 
   const result = await pool.query(query, params);
+  finishPage(result.rows, options?.page, false);
 
   // Lekérjük az olvasókat minden üzenethez (group chat-ekhez)
   const messageIds = result.rows.map((row: any) => row.id);
