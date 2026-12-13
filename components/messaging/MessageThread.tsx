@@ -236,6 +236,7 @@ export function MessageThread({
             : emptyState ?? <p>Még nincs üzenet.</p>)}
           {hasMore && (
             <button type="button" onClick={onLoadOlder} disabled={loadingOlder}
+              style={{ scrollMarginBlock: '0px' }}
               className="block mx-auto min-h-11 text-xs text-gray-500 dark:text-gray-400 hover:text-medical-primary underline">
               {loadingOlder ? 'Betöltés…' : 'Korábbi üzenetek'}
             </button>

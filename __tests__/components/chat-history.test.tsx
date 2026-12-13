@@ -41,6 +41,26 @@ describe('chat history and typing', () => {
     expect(onReply).toHaveBeenCalledWith('third');
   });
 
+  it('keeps the first visible message in place when using the history button near the top', () => {
+    const load = vi.fn();
+    const tree = render(<MessageThread messages={[row(2)]} hasMore onLoadOlder={load} />);
+    const list = screen.getByRole('log');
+    const first = screen.getByText('2');
+    const button = screen.getByRole('button', { name: 'Korábbi üzenetek' });
+    // The global staff focus margin would scroll the list before the click.
+    expect(button.style.scrollMarginBlock).toBe('0px');
+    Object.defineProperties(list, { clientHeight: { value: 300 }, scrollHeight: { value: 1200 } });
+    let position = 100;
+    first.getBoundingClientRect = () => new DOMRect(0, position - list.scrollTop, 200, 30);
+    list.scrollTop = 8;
+    fireEvent.scroll(list);
+    fireEvent.click(button);
+    expect(load).toHaveBeenCalledOnce();
+    position += 70;
+    tree.rerender(<MessageThread messages={[row(1), row(2)]} hasMore onLoadOlder={load} />);
+    expect(first.getBoundingClientRect().top).toBe(92);
+  });
+
   it('does not pull a reader down and provides a jump within the log', () => {
     const tree = render(<MessageThread messages={[row(1)]} />);
     const list = screen.getByRole('log');
