@@ -30,6 +30,7 @@ const next = (overrides: Partial<WorklistItemBackend> = {}) =>
   ({
     patientId: patient.id,
     episodeId: "episode-1",
+    workPhaseId: "phase-1",
     nextStep: "Konzultáció",
     stepLabel: "Konzultáció",
     stepStatus: "pending",
@@ -107,6 +108,7 @@ describe("patient overview", () => {
       screen.getByRole("button", { name: "Időpont egyeztetése" }),
     );
     expect(onSchedule).toHaveBeenCalledOnce();
+    expect(onSchedule).toHaveBeenCalledWith("episode-1", "phase-1");
     const worklistCalls = fetchMock.mock.calls.filter(([url]) =>
       url.includes("worklists"),
     ).length;
@@ -275,8 +277,8 @@ describe("patient directory", () => {
       />,
     );
     expect(
-      await screen.findByRole("link", { name: "Időpont egyeztetése" }),
-    ).toBeTruthy();
+      (await screen.findByRole("link", { name: "Időpont egyeztetése" })).getAttribute("href"),
+    ).toBe(`/patients/${patient.id}/planner?episodeId=episode-1&workPhaseId=phase-1`);
     expect(screen.queryByRole("table")).toBeNull();
     expect((await screen.findByText("10:00")).closest("s")).not.toBeNull();
     const currentTime = screen.getByText(/11:00/);

@@ -28,7 +28,7 @@ interface PatientHeaderBarProps {
   onOpenPlan?: () => void;
   currentStage: PatientStageEntry | null;
   /** Időpont CTA / „következő lépés” kattintás → ugrás a „Kezelési terv & időpont” fülre. */
-  onGoToScheduling?: () => void;
+  onGoToScheduling?: (episodeId?: string, workPhaseId?: string | null) => void;
   /** A „következő lépés” kiírásához van-e jogosultság (technikus nem lát munkalistát). */
   canSeeNextStep?: boolean;
   /** Admin / fogpótlástanász delegálhat kezelőorvost. */
@@ -192,7 +192,8 @@ export function PatientHeaderBar({
           {missing > 0 && <ChevronDown size={16} />}
         </button>}
         {canSeeNextStep && nextStep && (
-          <button className="text-left min-h-11 font-medium text-medical-primary" disabled={!onGoToScheduling} onClick={onGoToScheduling}>
+          <button className="text-left min-h-11 font-medium text-medical-primary" disabled={!onGoToScheduling}
+            onClick={() => onGoToScheduling?.(nextStep.episodeId, nextStep.workPhaseId)}>
             {nextStep.bookedAppointmentStartTime && (
               <PreviousAppointmentTime previousStartTime={nextStep.bookedAppointmentPreviousStartTime} startTime={nextStep.bookedAppointmentStartTime} />
             )}

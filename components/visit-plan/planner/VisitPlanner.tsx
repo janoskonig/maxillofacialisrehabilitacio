@@ -1,0 +1,268 @@
+'use client';
+
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  AlertTriangle, ArrowRight, CalendarCheck2, CalendarClock, CalendarDays, Check, CheckCircle2,
+  ChevronDown, ChevronRight, Clock3, Flag, ListOrdered, Pencil, Printer, RotateCw, Stethoscope, X,
+} from 'lucide-react';
+import { usePlannerSlots, type SlotSource } from './usePlannerSlots';
+import { SlotCalendar } from './SlotCalendar';
+import { Scope, type DentalStatus } from './Scope';
+import { PlannerDialog } from './PlannerDialog';
+import { VISIT_GAP_PRESETS_DAYS } from '@/lib/visit-plan-constants';
+import {
+  dateLabel, dateRange, outsideWindow, overlappingBooking, previewPlan, slotHours, slotLength, time,
+  type PlannerSlot, type PlannerVisit,
+} from './model';
+import './planner.css';
+
+export interface PlannerProps extends SlotSource {
+  patientName: string;
+  treatment: string;
+  provider?: string | null;
+  visits: PlannerVisit[];
+  initialVisitId?: string;
+  onPrepare?: (visit: PlannerVisit) => Promise<void>;
+  onBook: (visit: PlannerVisit, slot: PlannerSlot) => Promise<'booked' | 'interrupted'>;
+  onEdit: (visit: PlannerVisit) => void;
+  onChangeGap?: (visit: PlannerVisit, days: number) => Promise<void>;
+  actions?: (visit: PlannerVisit) => ReactNode;
+  dentalStatus?: DentalStatus;
+  demo?: boolean;
+}
+
+const statusLabel = { booked: 'Lefoglalva', open: 'Tervezett', skipped: 'Kihagyva', done: 'Teljesült' };
+
+function ScheduledVisits({ patientName, treatment, visits, onClose, demo }: Pick<PlannerProps, 'patientName' | 'treatment' | 'visits' | 'demo'> & { onClose: () => void }) {
+  const booked = visits.filter(v => v.status === 'booked' && v.actual)
+    .sort((a, b) => Date.parse(a.actual!) - Date.parse(b.actual!));
+  return <PlannerDialog title="Időpontjaim" onClose={onClose} printable>
+    <p className="vp-kicker">{demo ? 'MaxRehab · Mintaadatok' : 'MaxRehab'}</p>
+    <h3>{patientName}</h3>
+    <p>{treatment}</p>
+    {booked.length > 0 ? <ol className="vp-handout">
+      {booked.map(v => <li key={v.id}><CalendarCheck2 /><div><strong>{dateLabel(v.actual!, true)} · {time(v.actual!)}</strong><p>{v.title}</p></div></li>)}
+    </ol> : <p className="vp-notice">Még nincs lefoglalt időpont.</p>}
+    <p>A kártyán a kezeléshez lefoglalt időpontok szerepelnek.</p>
+    <div className="vp-dialog-actions">
+      <button type="button" className="vp-secondary" onClick={onClose}>Vissza</button>
+      <button type="button" className="vp-primary" disabled={!booked.length} onClick={() => window.print()}><Printer />Nyomtatás</button>
+    </div>
+  </PlannerDialog>;
+}
+
+export function VisitPlanner({ patientName, treatment, visits, provider, initialVisitId, loadSlots, loadMoreSlots, onBook, onEdit, onPrepare, onChangeGap, actions, dentalStatus, demo }: PlannerProps) {
+  const [picked, setPicked] = useState(initialVisitId ?? '');
+  const [notice, setNotice] = useState<{ error: boolean; message: string } | null>(null);
+  const [review, setReview] = useState<{ visit: PlannerVisit; slot: PlannerSlot } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [print, setPrint] = useState(false);
+  const [gapEdit, setGapEdit] = useState<{ visit: PlannerVisit; value: string } | null>(null);
+  const listRef = useRef<HTMLOListElement>(null);
+  const active = visits.find(v => v.id === picked) ?? visits.find(v => v.status === 'open' && !v.unavailable)
+    ?? visits.find(v => v.status === 'open' || v.status === 'booked') ?? visits[visits.length - 1];
+  const index = visits.indexOf(active);
+  const count = visits.filter(v => v.status !== 'skipped').length;
+  const done = visits.filter(v => v.status === 'done').length;
+
+  useEffect(() => {
+    const list = listRef.current;
+    const row = list?.querySelector<HTMLElement>('[aria-pressed=true]')?.parentElement;
+    if (list && row && list.clientHeight > 0 && (row.offsetTop < list.scrollTop || row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight)) {
+      list.scrollTop = row.offsetTop - list.clientHeight / 3;
+    }
+  }, [active.id, expanded]);
+
+  const { available, current, slots, selected, loadMore, reload, selectSlot } =
+    usePlannerSlots(visits, index, { loadSlots, loadMoreSlots });
+  const overlap = selected && overlappingBooking(visits, active, selected);
+  const preview = previewPlan(visits, index, selected);
+  const moving = active.status === 'booked';
+  const warning = selected && outsideWindow(selected, active);
+  const doctor = selected?.dentistName || selected?.dentistEmail || provider;
+  const isStale = review && (review.visit !== active || review.slot !== selected);
+  const last = visits.filter(v => v.status !== 'skipped').pop();
+  const conflict = preview.conflict && `A következő foglalásig nem marad meg a tervezett szünet. A fix időpont változatlan marad (${preview.conflict.title}, ${dateLabel(preview.conflict.actual!)}).`;
+  const previous = visits.slice(0, index).reverse().find(v => v.status !== 'skipped');
+
+  const confirmBooking = async () => {
+    if (!review || isStale || busy || overlap) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const result = await onBook(review.visit, review.slot);
+      if (result === 'booked') {
+        setNotice({ error: false, message: `${active.title} · ${dateLabel(review.slot.startTime)} ${time(review.slot.startTime)} – ${moving ? 'áthelyezve' : 'lefoglalva'}.` });
+        const next = visits.find((v, i) => i > index && v.status === 'open' && !v.unavailable);
+        setPicked(next?.id ?? active.id);
+      }
+    } catch (error) {
+      setNotice({ error: true, message: error instanceof Error ? error.message : 'Nem sikerült a foglalás. Ellenőrizd az időpontokat.' });
+    } finally {
+      setReview(null);
+      reload();
+      setBusy(false);
+    }
+  };
+
+  return <section className="vp-root" aria-label="Kezelési terv és időpontok">
+    <div className="vp-patient">
+      <div className="vp-identity">
+        <span className="vp-avatar" aria-hidden="true">{patientName.split(/\s+/).slice(0, 2).map(s => s[0]).join('')}</span>
+        <div><h2>{patientName}</h2><p>{treatment}</p></div>
+      </div>
+      <Scope visit={active} status={dentalStatus} patientName={patientName} />
+      {count > 0 && <div className="vp-progress">
+        <div><span>Teljesült</span><strong>{done} / {count} alkalom</strong></div>
+        <div className="vp-track">{visits.filter(v => v.status !== 'skipped').map(v => <i key={v.id} data-status={v.status} />)}</div>
+      </div>}
+      <button type="button" className="vp-secondary" onClick={() => setPrint(true)}><Printer />Időpontkártya</button>
+    </div>
+    {notice && <div className="vp-result" data-error={notice.error} role={notice.error ? 'alert' : 'status'}>
+      {notice.error ? <AlertTriangle /> : <CheckCircle2 />}{notice.message}
+      <button type="button" className="vp-icon" aria-label="Üzenet bezárása" onClick={() => setNotice(null)}><X /></button>
+    </div>}
+    <div className="vp-columns">
+      <div className="vp-plan vp-panel">
+        <div className="vp-panel-head">
+          <h3><ListOrdered />Kezelési terv</h3>
+          <button className="vp-secondary" type="button" onClick={() => onEdit(active)}><Pencil />Szerkesztés</button>
+        </div>
+        <button type="button" className="vp-expand" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          <span>{index + 1}. alkalom · {active.title}</span><ChevronDown />
+        </button>
+        <ol className="vp-visits" ref={listRef} data-expanded={expanded}>
+          {visits.map((visit, i) => {
+            const focused = visit.id === active.id;
+            const estimate = preview.estimates.get(visit.id);
+            const booked = visit.status === 'booked';
+            const open = visit.status === 'open';
+            const label = visit.actual ? dateLabel(visit.actual) + (booked ? ' ' + time(visit.actual) : '')
+              : focused && selected ? dateLabel(selected.startTime) + ' ' + time(selected.startTime)
+              : estimate ? dateLabel(estimate) : visit.start && visit.end ? dateRange(visit.start, visit.end) : null;
+            return <li key={visit.id} data-status={visit.status}>
+              <button type="button" aria-pressed={focused} className="vp-row" onClick={() => { setPicked(visit.id); setExpanded(false); }}>
+                <span className="vp-dot">{visit.status === 'done' ? <Check strokeWidth={2.6} /> : booked ? <CalendarCheck2 /> : i + 1}</span>
+                <span className="vp-row-info"><strong>{visit.title}</strong>
+                  <span>{[visit.minutes && visit.minutes + ' perc', label].filter(Boolean).join(' · ')}</span>
+                </span>
+                {focused && open ? <span className="vp-current">{selected && 'Előnézet'}<ChevronRight /></span> : <span className="vp-badge">{estimate ? 'Becsült' : statusLabel[visit.status]}</span>}
+              </button>
+            </li>;
+          })}
+        </ol>
+        <div className="vp-forecast" aria-live="polite">
+          <Flag />
+          <div>
+            <span>{last?.actual && !(last === active && selected) ? 'Utolsó alkalom' : 'Becsült befejezés'}</span>
+            <strong>{preview.finish ? new Date(preview.finish).toLocaleDateString('hu-HU', { timeZone: 'Europe/Budapest', year: 'numeric', month: 'long', day: 'numeric' })
+              : last?.start && last.end ? dateRange(last.start, last.end) : 'Még nincs dátum'}</strong>
+          </div>
+          {preview.shift !== 0 && <b data-later={preview.shift > 0} title="Eltérés az eredeti dátumhoz képest, az alkalmak közti várakozással számolva">{preview.shift > 0 ? '+' : ''}{preview.shift} nap</b>}
+        </div>
+      </div>
+      <div className="vp-panel vp-schedule">
+        <div className="vp-panel-head">
+          <div>
+            <h3><CalendarDays />{moving ? 'Átfoglalás' : 'Időponttervező'}</h3>
+            <p><span>{active.title}{active.minutes ? ' · ' + active.minutes + ' perc' : ''}</span>
+              {onChangeGap && previous && active.status === 'open' && available &&
+                <button type="button" className="vp-gap" onClick={() => setGapEdit({ visit: active, value: String(active.gap) })}>
+                  {active.gap === 0 ? 'Az előző alkalom napján' : active.gap + ' nap szünet'} <Pencil />
+                </button>}
+            </p>
+          </div>
+          {active.start && active.end && available && <div className="vp-window">
+            <span>Tervezett időablak</span><strong>{dateRange(active.start, active.end)}</strong>
+          </div>}
+        </div>
+        {moving && active.actual && <div className="vp-notice">Jelenlegi időpont · {dateLabel(active.actual, true)} {time(active.actual)}</div>}
+        {available && current && selected ? <>
+          <SlotCalendar key={active.id} visit={active} slots={slots} selected={selected} onSelect={selectSlot}
+            onLoadMore={loadMore} loadingMore={current.loadingMore} moreError={current.moreError} />
+          {warning && <p className="vp-notice" role="status">A kiválasztott időpont a tervezett időablakon kívül esik.</p>}
+          {overlap ? <p className="vp-notice" role="alert">Ütközés egy lefoglalt időponttal · {overlap.title}, {dateLabel(overlap.actual!)} {time(overlap.actual!)}. Válassz másik időpontot.</p>
+            : conflict && <p className="vp-notice" role="status">{conflict}</p>}
+          <div className="vp-selection">
+            <div className="vp-slot-summary" aria-live="polite">
+              <CalendarClock />
+              <div><strong>{dateLabel(selected.startTime)} · {slotHours(selected, active)}</strong>
+                <p>{doctor && <><Stethoscope />{doctor}</>}<Clock3 />{slotLength(selected, active)} perc</p>
+              </div>
+            </div>
+            <button type="button" className="vp-primary" disabled={!!overlap || busy} onClick={() => setReview({ visit: active, slot: selected })}>{moving ? 'Időpont áthelyezése' : 'Időpont foglalása'}<ArrowRight /></button>
+          </div>
+        </> : <div className="vp-empty">
+          {active.status === 'done' ? <CheckCircle2 /> : <CalendarClock />}
+          <strong>{!available ? active.unavailable || statusLabel[active.status] : !current ? 'Szabad időpontok keresése…'
+            : current.error || 'Nincs megfelelő szabad időpont.'}</strong>
+          {active.actual && !moving && <p>{dateLabel(active.actual, true)}</p>}
+          {available && current && <button type="button" className="vp-secondary" onClick={reload}><RotateCw />Frissítés</button>}
+          {active.needsMerge && onPrepare && <button type="button" className="vp-primary" disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              setPicked(active.id);
+              try { await onPrepare(active); }
+              catch { setNotice({ error: true, message: 'A fázisokat nem sikerült összevonni.' }); }
+              finally { setBusy(false); }
+            }}>Fázisok összevonása</button>}
+          {!available && active.status === 'open' && <button type="button" className="vp-secondary" onClick={() => onEdit(active)}>Terv szerkesztése</button>}
+        </div>}
+      </div>
+    </div>
+    {actions?.(active)}
+    {review && <PlannerDialog title={review.visit.status === 'booked' ? 'Átfoglalás megerősítése' : 'Foglalás megerősítése'} busy={busy} onClose={() => setReview(null)}>
+      <p className="vp-kicker">{demo ? 'Mintaadatok · próba' : treatment}</p>
+      <h3>{patientName}</h3>
+      <p>{review.visit.title} · {slotLength(review.slot, review.visit)} perc</p>
+      <div className="vp-check-date">
+        {review.visit.status === 'booked' && review.visit.actual && <s>{dateLabel(review.visit.actual, true)} · {time(review.visit.actual)}</s>}
+        <strong>{dateLabel(review.slot.startTime, true)}</strong>
+        <strong>{slotHours(review.slot, review.visit)}</strong>
+        <p>{review.slot.dentistName || review.slot.dentistEmail || provider}</p>
+      </div>
+      {isStale && !busy ? <p role="alert" className="vp-notice">A terv megváltozott. Válassz újra időpontot.</p> : <>
+        {warning && <p className="vp-notice">Az időpont kívül esik a tervezett időablakon.</p>}
+        {conflict && <p className="vp-notice">{conflict}</p>}
+        <p>{moving ? 'A korábbi foglalás helyére ez az időpont kerül.' : 'Csak ezt az egy időpontot foglalod le.'} A többi időpont változatlan marad.</p>
+      </>}
+      <div className="vp-dialog-actions">
+        <button type="button" className="vp-secondary" disabled={busy} onClick={() => setReview(null)}>Mégse</button>
+        <button type="button" className="vp-primary" disabled={busy || !!isStale} onClick={confirmBooking}><Check />{busy ? 'Mentés…' : moving ? 'Áthelyezem' : 'Lefoglalom'}</button>
+      </div>
+    </PlannerDialog>}
+    {gapEdit && onChangeGap && <PlannerDialog title="Két alkalom közötti szünet" busy={busy} onClose={() => setGapEdit(null)}>
+      <h3>{previous?.title} → {gapEdit.visit.title}</h3>
+      <form onSubmit={async e => {
+        e.preventDefault();
+        if (busy || gapEdit.visit !== active) return;
+        setBusy(true);
+        setNotice(null);
+        try {
+          await onChangeGap(gapEdit.visit, Number(gapEdit.value));
+        } catch {
+          setNotice({ error: true, message: 'A szünet módosítása sikertelen.' });
+        } finally {
+          setBusy(false);
+          setGapEdit(null);
+        }
+      }}>
+        <div className="vp-gap-options">
+          {VISIT_GAP_PRESETS_DAYS.map(n => <button key={n} type="button" className="vp-secondary" aria-pressed={String(n) === gapEdit.value}
+            onClick={() => setGapEdit({ ...gapEdit, value: String(n) })}>{n} nap</button>)}
+        </div>
+        <label className="vp-gap-field">Várakozás napokban
+          <input required type="number" step={1} min={0} max={demo ? 365 : undefined} value={gapEdit.value} onChange={e => setGapEdit({ ...gapEdit, value: e.target.value })} />
+        </label>
+        <p>Mentés után a tervező újraszámolja a várható dátumokat. A lefoglalt időpontok változatlanok maradnak.</p>
+        {gapEdit.visit !== active && !busy && <p role="alert" className="vp-notice">A terv megváltozott. Nyisd meg újra a szünet beállításait.</p>}
+        <div className="vp-dialog-actions">
+          <button type="button" className="vp-secondary" disabled={busy} onClick={() => setGapEdit(null)}>Mégse</button>
+          <button type="submit" className="vp-primary" disabled={busy || gapEdit.visit !== active || Number(gapEdit.value) === active.gap}>Szünet mentése</button>
+        </div>
+      </form>
+    </PlannerDialog>}
+    {print && <ScheduledVisits {...{ visits, patientName, treatment, demo }} onClose={() => setPrint(false)} />}
+  </section>;
+}

@@ -4,6 +4,7 @@ export interface AppointmentData {
   patientName: string | null;
   patientTaj: string | null;
   startTime: Date;
+  durationMinutes?: number | null;
   surgeonName: string;
   dentistName?: string;
   dayOnly?: string;
@@ -14,8 +15,8 @@ export interface AppointmentData {
  */
 export async function generateIcsFile(data: AppointmentData): Promise<Buffer> {
   const startDate = new Date(data.startTime);
-  const endDate = new Date(startDate);
-  endDate.setMinutes(endDate.getMinutes() + 30); // Default 30 minute duration
+  const duration = data.durationMinutes && data.durationMinutes > 0 ? data.durationMinutes : 30;
+  const endDate = new Date(startDate.getTime() + duration * 60_000);
 
   const event: EventAttributes = {
     start: [

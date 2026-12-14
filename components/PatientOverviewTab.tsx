@@ -57,7 +57,7 @@ interface PatientOverviewTabProps {
   /** A beteg ablakai közti navigáció (deep-link más fülre). */
   onGoToTab: (tab: string) => void;
   /** Ugrás a kezeléshez foglalási jogosultsággal. */
-  onGoToScheduling?: () => void;
+  onGoToScheduling?: (episodeId?: string, workPhaseId?: string | null) => void;
   canSeeClinical?: boolean;
   canSeeTasks?: boolean;
   onPatientRefreshed?: (patient: Patient) => void;
@@ -223,7 +223,9 @@ export function PatientOverviewTab({
                     )}
                     <span className="text-sm">{item?.stepLabel} {item?.bookedAppointmentStartTime ? new Date(item.bookedAppointmentStartTime).toLocaleString('hu-HU',{timeZone:'Europe/Budapest',dateStyle:'short',timeStyle:'short'}) : 'Nincs foglalás'}</span>
                   </Link>;
-                }) : <PatientNextAction item={nextStep} doctor={patient.kezeleoorvos} onGoToScheduling={onGoToScheduling} compact={!legacy}/>}
+                }) : <PatientNextAction item={nextStep} doctor={patient.kezeleoorvos}
+                  onGoToScheduling={onGoToScheduling && (() => onGoToScheduling(nextStep?.episodeId, nextStep?.workPhaseId))}
+                  compact={!legacy}/>}
               </RemoteDataState>}
             </section>
             {chart && !legacy && <ChartExams chart={chart} episodeId={selected?.status==='open'?selected.id:undefined} onReview={()=>onGoToTab("anamnezis")} onDocuments={()=>onGoToTab("adminisztracio")}/>}

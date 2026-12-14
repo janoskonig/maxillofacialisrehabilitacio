@@ -2,6 +2,7 @@
 export type TimelineStepStatus = 'completed' | 'booked' | 'planned';
 
 export interface TimelineStep {
+  workPhaseId?: string | null;
   stepCode: string;
   stepSeq: number;
   label: string;

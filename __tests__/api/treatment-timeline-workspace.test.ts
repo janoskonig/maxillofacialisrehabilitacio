@@ -45,7 +45,7 @@ describe('Patient-scoped shared treatment timeline', () => {
     const response = await GET(request(`patientId=${patientId}&episodeId=${episodeId}&status=all`), context);
     const data = await response.json();
     expect(data.episodes[0].steps).toHaveLength(1);
-    expect(data.episodes[0].steps[0]).toMatchObject({ status: 'completed', appointmentStart: '2026-01-15T10:00:00.000Z' });
+    expect(data.episodes[0].steps[0]).toMatchObject({ workPhaseId: 'done', status: 'completed', appointmentStart: '2026-01-15T10:00:00.000Z' });
   });
   it.each([`patientId=invalid`, `episodeId=${episodeId}`, `patientId=${patientId}&episodeId=invalid`])('rejects invalid or unscoped identifiers: %s', async (query) => {
     const response = await GET(request(query), context);

@@ -15,6 +15,7 @@ export const dynamic = 'force-dynamic';
 export type TimelineStepStatus = 'completed' | 'booked' | 'planned';
 
 interface TimelineStep {
+  workPhaseId?: string | null;
   stepCode: string;
   stepSeq: number;
   label: string;
@@ -494,6 +495,7 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
       }
 
       steps.push({
+        workPhaseId: src.episodeWorkPhaseId || null,
         stepCode: src.stepCode,
         stepSeq: src.stepSeq,
         label: src.label,

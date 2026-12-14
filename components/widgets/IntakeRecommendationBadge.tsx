@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { ArrowRight, CalendarClock, RefreshCw, Search } from 'lucide-react';
 import type { IntakeEstimate, IntakeRecommendationResponse } from '@/lib/forecast-types';
 import type { PatientScope } from '@/lib/patient-list-filters';
+import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 
 const dateFormat = new Intl.DateTimeFormat('hu-HU', {
   year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC',
@@ -157,8 +158,8 @@ export function IntakeWaitingList() {
         {!rows.length ? <p className="py-4 text-center text-sm text-gray-500">{term ? 'Nincs ilyen nevű beteg a várólistán.' : 'Jelenleg senki sem vár kezeléskezdésre.'}</p> :
           <ol className="divide-y divide-gray-100 overflow-hidden rounded-xl border border-gray-200 bg-white dark:divide-gray-800 dark:border-gray-800 dark:bg-gray-900">
             {rows.map(row => (
-              <li key={row.patientId} value={row.rank}>
-                <Link prefetch={false} href={`/patients/${row.patientId}/view`} className="grid grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 p-3 text-sm hover:bg-gray-50 dark:hover:bg-gray-800 sm:grid-cols-[3rem_minmax(0,1fr)_minmax(0,1fr)_auto] sm:p-4">
+              <li key={row.patientId} value={row.rank} className="flex items-center pr-2">
+                <Link prefetch={false} href={`/patients/${row.patientId}/view`} className="grid min-w-0 flex-1 grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 p-3 text-sm hover:bg-gray-50 dark:hover:bg-gray-800 sm:grid-cols-[3rem_minmax(0,1fr)_minmax(0,1fr)_auto] sm:p-4">
                   <span className="self-start font-semibold tabular-nums text-gray-500">{row.rank}.</span>
                   <span className="min-w-0 break-words">
                     <strong className="text-medical-primary dark:text-teal-300">{row.patientName}</strong>
@@ -173,6 +174,10 @@ export function IntakeWaitingList() {
                     {row.estimate && <span className="block text-xs text-gray-600 dark:text-gray-400">{dates(row.estimate)}</span>}
                   </span>
                   <ArrowRight className="col-start-3 row-start-1 h-4 w-4 text-gray-400 sm:col-start-4" aria-hidden />
+                </Link>
+                <Link prefetch={false} href={treatmentPlannerHref(row.patientId)} aria-label={`Tervező · ${row.patientName}`}
+                  className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 text-sm font-medium text-medical-primary hover:bg-teal-50 dark:text-teal-300 dark:hover:bg-teal-950">
+                  <CalendarClock className="h-4 w-4" aria-hidden /><span className="hidden sm:inline">Tervező</span>
                 </Link>
               </li>
             ))}

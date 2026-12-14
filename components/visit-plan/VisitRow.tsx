@@ -39,6 +39,7 @@ export interface VisitRowProps {
   onMoveDown: () => void;
   onDeleteEmpty: () => void;
   onRename: (label: string | null) => void;
+  onChangeDuration?: (minutes: number | null) => void;
   /** Puzzle v2: meglévő időpont hozzárendelése (a váz) — nincs, ha nincs szabad időpont. */
   onAttachAppointment?: () => void;
   unattachedCount?: number;
@@ -54,7 +55,7 @@ export interface VisitRowProps {
 
 export function VisitRow({
   visit, index, visitCount, title, statusSummary, totalMinutes, dateInfo, phaseCount,
-  isActive, pending, onActivate, onMoveUp, onMoveDown, onDeleteEmpty, onRename,
+  isActive, pending, onActivate, onMoveUp, onMoveDown, onDeleteEmpty, onRename, onChangeDuration,
   onAttachAppointment, unattachedCount = 0, onDetachAppointment,
   bookingSlot, children, footer,
 }: VisitRowProps) {
@@ -77,6 +78,8 @@ export function VisitRow({
   };
 
   const [renaming, setRenaming] = useState(false);
+  const [editingDuration, setEditingDuration] = useState(false);
+  const allowDuration = onChangeDuration && !historical && !bookedOpen && statusSummary.key === 'varakozik';
   const [draft, setDraft] = useState(visit.label ?? '');
   const inputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
@@ -174,14 +177,13 @@ export function VisitRow({
             </span>
           )}
           {totalMinutes != null && (
-            <span
-              className="inline-flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 shrink-0 tabular-nums"
-              data-testid="visit-total-minutes"
-              title="Az alkalom összideje"
-            >
-              <Clock3 className="w-3.5 h-3.5" />
-              {totalMinutes}′
-            </span>
+            <button type="button" disabled={!allowDuration || pending}
+              className="inline-flex min-w-11 min-h-11 justify-center sm:min-h-0 items-center gap-1 text-xs text-gray-500 dark:text-gray-400 shrink-0 tabular-nums enabled:text-medical-primary enabled:hover:underline"
+              data-testid="visit-total-minutes" aria-label={`Időtartam, ${totalMinutes} perc`}
+              title={allowDuration ? 'Időtartam szerkesztése' : 'Az alkalom összideje'}
+              onClick={(e) => { e.stopPropagation(); setEditingDuration(true); }}>
+              <Clock3 className="w-3.5 h-3.5" />{totalMinutes}′
+            </button>
           )}
           <div className="ml-auto flex max-w-full flex-wrap items-center gap-1" onClick={(e) => e.stopPropagation()} role="presentation">
             {bookingSlot ??
@@ -209,6 +211,9 @@ export function VisitRow({
                   <MenuItem onClick={() => { setDraft(visit.label ?? ''); setRenaming(true); close(); }}>
                     <Pencil className="w-3.5 h-3.5" /> Címke szerkesztése
                   </MenuItem>
+                  {allowDuration && <MenuItem onClick={() => { setEditingDuration(true); close(); }}>
+                    <Clock3 className="w-3.5 h-3.5" /> Időtartam szerkesztése
+                  </MenuItem>}
                   <MenuItem disabled={index === 0} onClick={() => { onMoveUp(); close(); }}>
                     <ChevronUp className="w-3.5 h-3.5" /> Előrébb
                   </MenuItem>
@@ -248,6 +253,26 @@ export function VisitRow({
             </Popover>
           </div>
         </div>
+
+        {editingDuration && allowDuration && <form className="mx-2 mb-2 flex flex-wrap items-center gap-2 rounded-lg bg-blue-50 p-2 text-sm dark:bg-blue-950/40"
+          onKeyDown={e => { if (e.key === 'Escape') setEditingDuration(false); }}
+          onSubmit={e => {
+            e.preventDefault();
+            const minutes = Number(new FormData(e.currentTarget).get('duration'));
+            if (pending || !Number.isInteger(minutes) || minutes < 1) return;
+            onChangeDuration(minutes);
+            setEditingDuration(false);
+          }}>
+          <label>Tervezett időtartam
+            <input type="number" name="duration" disabled={pending} autoFocus defaultValue={totalMinutes ?? ''} required step={1} min={1}
+              className="mx-2 w-20 rounded border border-gray-300 bg-white px-2 py-1 dark:border-gray-600 dark:bg-gray-900" />
+            perc
+          </label>
+          <button type="submit" disabled={pending} className="min-h-11 px-3 sm:min-h-0 rounded bg-medical-primary py-1 font-medium text-white">Mentés</button>
+          {visit.plannedDurationMinutes != null && <button type="button" disabled={pending} className="min-h-11 sm:min-h-0 text-medical-primary underline"
+            onClick={() => { onChangeDuration(null); setEditingDuration(false); }}>Fázisok összideje</button>}
+          <button type="button" className="min-h-11 px-2 sm:min-h-0" onClick={() => setEditingDuration(false)}>Mégse</button>
+        </form>}
 
         {/* ─── Kockák (droppable) ──────────────────────────────────────── */}
         <div ref={setDropRef} className="flex flex-wrap items-center gap-1.5 px-2 pb-2 min-h-[36px]">

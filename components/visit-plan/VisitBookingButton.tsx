@@ -15,6 +15,7 @@ export interface VisitBookingButtonProps {
   bookedStartIso?: string | null;
   /** The overview already displays the appointment date and time. */
   compact?: boolean;
+  secondary?: boolean;
   /** ≥2 nyitott fázis — a foglalás egy blokkba vonja őket. */
   needsMerge: boolean;
   busy: boolean;
@@ -25,7 +26,7 @@ export interface VisitBookingButtonProps {
 }
 
 export function VisitBookingButton({
-  state, bookedStartIso, compact = false, needsMerge, busy, onBook, onLink, onMarkDoneRetro, onMarkUnsuccessful,
+  state, bookedStartIso, compact = false, secondary = false, needsMerge, busy, onBook, onLink, onMarkDoneRetro, onMarkUnsuccessful,
 }: VisitBookingButtonProps) {
   if (state === 'BOOKING_IN_PROGRESS' || busy) {
     return (
@@ -46,6 +47,23 @@ export function VisitBookingButton({
       <span className="text-sm font-medium px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300" title="Hiányzó foglalási adat (időtartam, időablak vagy pool)">
         Ellenőrizendő
       </span>
+    );
+  }
+  if (secondary && (state === 'READY' || state === 'BOOKED')) {
+    return (
+      <Popover align="right" widthClass="w-64"
+        triggerClassName="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-medical-primary hover:underline"
+        trigger={<>További foglalási lehetőségek <ChevronDown className="h-4 w-4" /></>}>
+        {close => <>
+          <MenuItem onClick={() => { onBook(); close(); }}>
+            {needsMerge ? 'Fázisok összevonása és foglalás' : 'Részletes időpontválasztó'}
+          </MenuItem>
+          {state === 'READY'
+            ? <MenuItem onClick={() => { onLink(); close(); }}>Meglévő foglalás hozzárendelése</MenuItem>
+            : <MenuItem onClick={() => { onMarkUnsuccessful(); close(); }}>Sikertelen próba</MenuItem>}
+          <MenuItem onClick={() => { onMarkDoneRetro(); close(); }}>Elkészült (utólag)</MenuItem>
+        </>}
+      </Popover>
     );
   }
   if (state === 'READY') {

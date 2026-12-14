@@ -2,7 +2,8 @@
 
 import { Fragment, useCallback, useEffect, useId, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ChevronDown, Loader2 } from 'lucide-react';
+import { CalendarDays, ChevronDown, Loader2 } from 'lucide-react';
+import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import { BLOCK_LABELS, blockLabel } from '@/lib/episode-block-taxonomy';
 import { obstacleDate, obstacleWaitingDays, obstacleWaitlistRows, type WaitingObstacle } from '@/lib/episode-obstacles';
 import { EpisodeObstaclesPanel } from './EpisodeObstaclesPanel';
@@ -65,7 +66,16 @@ export function ObstacleWaitingList() {
         <thead className="bg-gray-50 text-xs text-gray-600 dark:bg-gray-800 dark:text-gray-300"><tr>{['Beteg / kezelés', 'Mire és kire várunk?', 'Várakozás', 'Várt válasz', ''].map((label) => <th key={label} scope="col" className="px-4 py-3">{label}</th>)}</tr></thead>
         <tbody className="divide-y divide-gray-100 bg-white dark:divide-gray-800 dark:bg-gray-900">{rows.map((row) => <Fragment key={row.episodeId}>
           <tr>
-            <td className="min-w-[180px] px-4 py-3 align-top"><Link href={`/patients/${row.patientId}/stages?episodeId=${row.episodeId}#akadalyok`} className="font-medium text-medical-primary hover:underline">{row.patientName}</Link><p className="mt-1 text-xs text-gray-500">{row.episodeTitle}</p>{row.currentStageLabel && <p className="mt-1 text-xs text-gray-500">{row.currentStageLabel}</p>}<p className="mt-1 text-xs text-gray-500">{row.assignedProviderName ?? 'Nincs kijelölt kezelőorvos'}</p></td>
+            <td className="min-w-[180px] px-4 py-3 align-top">
+              <Link href={`/patients/${row.patientId}/stages?episodeId=${row.episodeId}#akadalyok`} className="font-medium text-medical-primary hover:underline">{row.patientName}</Link>
+              <p className="mt-1 text-xs text-gray-500">{row.episodeTitle}</p>
+              {row.currentStageLabel && <p className="mt-1 text-xs text-gray-500">{row.currentStageLabel}</p>}
+              <p className="mt-1 text-xs text-gray-500">{row.assignedProviderName ?? 'Nincs kijelölt kezelőorvos'}</p>
+              <Link prefetch={false} href={treatmentPlannerHref(row.patientId, row.episodeId)} aria-label={`Tervező · ${row.patientName} · ${row.episodeTitle}`}
+                className="mt-2 inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100 dark:bg-blue-950 dark:text-blue-300">
+                <CalendarDays className="h-3.5 w-3.5" aria-hidden />Tervező
+              </Link>
+            </td>
             <td className="min-w-[230px] px-4 py-3 align-top"><ul className="space-y-2">{row.obstacles.map((block) => <li key={block.id}><p className="font-medium">{blockLabel(block.key)}</p><p className="break-words text-xs text-gray-600 dark:text-gray-400">{block.waitingOn || 'A várt személy / intézmény még nincs megadva'}</p></li>)}</ul></td>
             <td className="whitespace-nowrap px-4 py-3 align-top"><strong>{obstacleWaitingDays(row.waitingSince, serverNow)} nap</strong><p className="mt-1 text-xs text-gray-500">{formatDate(row.waitingSince)} óta</p></td>
             <td className="min-w-[130px] px-4 py-3 align-top"><ul className="space-y-2">{row.obstacles.map((block) => <li key={block.id} className={block.expectedUnblockDate && obstacleDate(block.expectedUnblockDate) < obstacleDate(serverNow) ? 'text-red-700 dark:text-red-300' : 'text-gray-500'}>{block.expectedUnblockDate ? <>{formatDate(block.expectedUnblockDate)}{obstacleDate(block.expectedUnblockDate) < obstacleDate(serverNow) && <p className="text-xs">Elmúlt a várt dátum</p>}</> : 'Nincs megadva'}</li>)}</ul></td>

@@ -232,9 +232,11 @@ function installFetchMock(opts: {
         ...v,
         label: body && 'label' in body ? (body.label as string | null) : v.label,
         daysOffset: body && 'daysOffset' in body ? (body.daysOffset as number | null) : v.daysOffset,
+        plannedDurationMinutes: body && 'plannedDurationMinutes' in body ? body.plannedDurationMinutes as number | null : v.plannedDurationMinutes,
       };
       state.visits = state.visits.map((x) => (x.id === visitId ? updated : x));
-      return jsonResponse({ visit: updated });
+      const { id, seq, label, daysOffset, plannedDurationMinutes } = updated;
+      return jsonResponse({ visit: { id, seq, label, daysOffset, plannedDurationMinutes } });
     }
     if (/\/visits\/[^/]+$/.test(url) && method === 'DELETE') {
       const visitId = url.split('/').pop() as string;
@@ -382,6 +384,20 @@ describe('Puzzle v2 — kéthasábos vizit-tábla', () => {
     await waitFor(() => expect(screen.getByTestId('phase-pill-w-new-1')).toBeTruthy());
   });
 
+  it('az első palettakattintás és az időtartam-szerkesztő is kihagyja a lezárt alkalmat', async () => {
+    const { calls } = installFetchMock({
+      visits: [makeVisit({}), makeVisit({ id: 'v2', seq: 1, appointmentId: 'a2', appointmentStatus: 'no_show' })],
+      workPhases: [makePhase({}), makePhase({ id: 'w2', seq: 1, visitId: 'v2', durationMinutes: 45 })],
+    });
+    renderManager();
+    const past = within(await screen.findByTestId('visit-row-v2'));
+    expect(past.getByRole('button', { name: 'Időtartam, 45 perc' })).toBeDisabled();
+    fireEvent.click(paletteButton('Csonkpreparálás'));
+    await waitFor(() => {
+      expect(calls.find(c => c.method === 'POST')?.body).toMatchObject({ visitId: 'v1' });
+    });
+  });
+
   it('üres tervnél a paletta kattintása ÚJ alkalmat nyit (daysOffset = 7, egy kérés)', async () => {
     const { calls } = installFetchMock({ visits: [], workPhases: [] });
     renderManager();
@@ -467,6 +483,21 @@ describe('Puzzle v2 — kéthasábos vizit-tábla', () => {
     expect(within(newRow).getByTestId('phase-pill-w1')).toBeTruthy();
     // Az új alkalom előtt megjelenik a vizitköz (alap: 1 hét)
     expect(screen.getByRole('button', { name: 'Vizitköz: 1 hét' })).toBeTruthy();
+  });
+
+  it('a nyitott alkalom időtartama átírható, majd visszaállítható a fázisok összidejére', async () => {
+    const { calls } = installFetchMock(TWO_VISITS);
+    renderManager();
+    const row = within(await screen.findByTestId('visit-row-v1'));
+    expect(screen.getByRole('button', { name: 'Időtartam, 40 perc' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(row.getByRole('button', { name: 'Időtartam, 45 perc' }));
+    fireEvent.change(row.getByRole('spinbutton', { name: /Tervezett időtartam/ }), { target: { value: '75' } });
+    fireEvent.click(row.getByRole('button', { name: 'Mentés' }));
+    fireEvent.click(await row.findByRole('button', { name: 'Időtartam, 75 perc' }));
+    fireEvent.click(row.getByRole('button', { name: 'Fázisok összideje' }));
+    expect(await row.findByRole('button', { name: 'Időtartam, 45 perc' })).toBeTruthy();
+    expect(calls.filter(c => c.method === 'PATCH' && c.url.endsWith('/visits/v1')).map(c => c.body))
+      .toEqual([{ plannedDurationMinutes: 75 }, { plannedDurationMinutes: null }]);
   });
 
   it('a vizitköz-összekötő gyors-választója PATCH /visits/:id daysOffset-et hív', async () => {
@@ -600,6 +631,24 @@ describe('Puzzle v2 — a váz: az alkalom időpontja', () => {
     expect(within(row).getByTestId('visit-appointment-chip')).toBeTruthy();
     expect(within(row).getByText(/Foglalt időpont. Adj hozzá munkafázist./)).toBeTruthy();
     expect(within(row).getByText('Foglalva')).toBeTruthy();
+  });
+
+  it('a csak tervmezőket visszaadó PATCH után a lefoglalt időpont megmarad', async () => {
+    installFetchMock({
+      visits: [makeVisit({ appointmentId: 'a1', appointmentStart: '2027-01-11T08:00:00Z', appointmentStatus: null })],
+      workPhases: [],
+    });
+    renderManager();
+    const row = within(await screen.findByTestId('visit-row-v1'));
+    const original = row.getByTestId('visit-appointment-chip').textContent;
+    fireEvent.click(row.getByRole('button', { name: 'Alkalom műveletei' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Címke szerkesztése' }));
+    const field = row.getByLabelText('Alkalom címkéje');
+    fireEvent.change(field, { target: { value: 'Próba' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(await row.findByText('Próba')).toBeTruthy();
+    expect(row.getByTestId('visit-appointment-chip').textContent).toBe(original);
+    expect(row.getByText('Foglalva')).toBeTruthy();
   });
 
   it('alkalom nélküli foglalt időpont sávja: hozzárendelés egy alkalomhoz POST attach-appointment-et hív', async () => {

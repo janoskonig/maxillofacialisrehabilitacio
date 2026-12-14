@@ -7,6 +7,7 @@ import { TreatmentPlanGantt } from '@/components/TreatmentPlanGantt';
 import { CapacityForecastChart } from '@/components/charts/CapacityForecastChart';
 import { IntakeWaitingList } from '@/components/widgets/IntakeRecommendationBadge';
 import { ObstacleWaitingList } from '@/components/ObstacleWaitingList';
+import { TreatmentPlannerLauncher } from '@/components/TreatmentPlannerLauncher';
 import { AppShell } from '@/components/layout/AppShell';
 import { BarChart3, ClipboardList, PauseCircle, TrendingUp } from 'lucide-react';
 
@@ -20,7 +21,7 @@ type Tab = (typeof tabs)[number]['id'];
 
 export default function TreatmentPlansPage() {
   const router = useRouter();
-  const [user, setUser] = useState<AuthUser | null>(null);
+  const [user, setUser] = useState<(AuthUser & { restrictedView?: boolean }) | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<Tab>('waiting');
 
@@ -58,6 +59,7 @@ export default function TreatmentPlansPage() {
   return (
     <AppShell title="Kezelési tervek" backTo="/" maxWidth="xl">
       <div className="space-y-4">
+        {user.role !== 'beutalo_orvos' && !user.restrictedView && <TreatmentPlannerLauncher />}
         <nav className="grid grid-cols-4 border-b border-gray-200 dark:border-gray-800 sm:flex" aria-label="Kezelési tervek nézetei">
           {tabs.map(({ id, label, icon: Icon }) => (
             <button key={id} type="button" aria-pressed={activeTab === id} onClick={() => setActiveTab(id)}

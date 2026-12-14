@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   getWorklistItemKey,
   deriveWorklistRowState,
@@ -44,7 +44,9 @@ export interface WorkPhaseBookingOverride429 {
     durationMinutes: number;
     nextStep: string;
     stepCode?: string;
+    stepSeq?: number;
     workPhaseId?: string | null;
+    expectedAppointmentId?: string | null;
     requiresPrecommit?: boolean;
   };
 }
@@ -98,6 +100,8 @@ export interface WorkPhaseBookingApi {
   closeSlotPicker: () => void;
   slotPickerItem: WorklistItemBackend | null;
   slotPickerRetryContext: WorkPhaseBookingRetryContext | null;
+  /** Közvetlen foglalás a tervből. Felülírás vagy sorozatfoglalás esetén még nincs új időpont. */
+  bookSlotFor: (item: WorklistItemBackend, slotId: string) => Promise<'booked' | 'interrupted'>;
   handleSelectSlot: (slotId: string) => Promise<void>;
 
   override429: WorkPhaseBookingOverride429 | null;
@@ -145,6 +149,8 @@ export function useWorkPhaseBooking({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [local, setLocal] = useState<WorklistLocalState>({});
+  // A két kattintás közötti React-render előtt is véd a dupla foglalástól.
+  const inFlight = useRef(new Set<string>());
   const [chainMap, setChainMap] = useState<Record<string, boolean>>({});
   const [slotPickerItem, setSlotPickerItem] = useState<WorklistItemBackend | null>(null);
   const [slotPickerRetryContext, setSlotPickerRetryContext] =
@@ -246,13 +252,17 @@ export function useWorkPhaseBooking({
     setSlotPickerRetryContext(null);
   }, []);
 
-  const handleSelectSlot = useCallback(
-    async (slotId: string) => {
-      if (!slotPickerItem) return;
-      const key = getWorklistItemKey(slotPickerItem);
+  const submitBooking = useCallback(
+    async (
+      key: string,
+      request: WorkPhaseBookingOverride429['retryData'],
+      overrideReason?: string
+    ): Promise<'booked' | 'interrupted'> => {
+      if (inFlight.current.has(key)) return 'interrupted';
+      inFlight.current.add(key);
       setLocal((prev) => ({
         ...prev,
-        bookingInProgressKeys: new Set([...Array.from(prev.bookingInProgressKeys ?? []), key]),
+        bookingInProgressKeys: new Set(prev.bookingInProgressKeys).add(key),
       }));
 
       try {
@@ -261,56 +271,40 @@ export function useWorkPhaseBooking({
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify({
-            patientId: slotPickerItem.patientId,
-            episodeId: slotPickerItem.episodeId ?? null,
-            timeSlotId: slotId,
-            pool: slotPickerItem.pool || 'work',
-            requiresPrecommit: slotPickerItem.requiresPrecommit ?? false,
-            stepCode: slotPickerItem.stepCode ?? slotPickerItem.nextStep,
-            stepSeq: slotPickerItem.stepSeq,
-            workPhaseId: slotPickerItem.workPhaseId ?? undefined,
+            patientId: request.patientId,
+            episodeId: request.episodeId ?? null,
+            timeSlotId: request.slotId,
+            pool: request.pool,
+            requiresPrecommit: request.requiresPrecommit ?? false,
+            stepCode: request.stepCode ?? request.nextStep,
+            stepSeq: request.stepSeq,
+            workPhaseId: request.workPhaseId ?? undefined,
+            expectedAppointmentId: request.expectedAppointmentId,
+            overrideReason,
             createdVia: 'worklist',
           }),
         });
-        const data = await res.json();
 
         if (res.ok) {
-          setSlotPickerItem(null);
-          setSlotPickerRetryContext(null);
-          // A lockot csak a friss worklist megérkezése UTÁN oldjuk fel — a
-          // refetch alatt a sor „Foglalás…" maradjon, ne aktív Foglalás gomb
-          // (dupla foglalás ablaka).
+          // A sor zárolva marad, amíg a friss munkalista meg nem érkezik.
           await fetchWorklist();
-          setLocal((prev) => {
-            const next = { ...prev };
-            next.bookingInProgressKeys = new Set(prev.bookingInProgressKeys ?? []);
-            next.bookingInProgressKeys.delete(key);
-            return next;
-          });
           onChanged?.();
           notifyAppointmentsChanged();
-          return;
+          return 'booked';
         }
 
-        if (res.status === 409 && data.code === 'ONE_HARD_NEXT_VIOLATION') {
-          setLocal((prev) => ({
-            ...prev,
-            bookingInProgressKeys: new Set(
-              Array.from(prev.bookingInProgressKeys ?? []).filter((k) => k !== key)
-            ),
-          }));
-          setSlotPickerItem(null);
-          const rowsForEpisode = items.filter((i) => i.episodeId === slotPickerItem.episodeId);
-          if (rowsForEpisode.length > 1) {
+        const data = await res.json().catch(() => ({}));
+        if (overrideReason === undefined && res.status === 409 && data.code === 'ONE_HARD_NEXT_VIOLATION') {
+          if (episodeItems.length > 1) {
             setConvertAllMessage({
               type: 'error',
               text: 'Ehhez az epizódhoz több munkafázis tartozik. Az „Összes szükséges időpont lefoglalása” gombbal egyszerre foglalhatod őket.',
             });
-            return;
+            return 'interrupted';
           }
           setLocal((prev) => ({
             ...prev,
-            overrideRequiredKeys: new Set([...Array.from(prev.overrideRequiredKeys ?? []), key]),
+            overrideRequiredKeys: new Set(prev.overrideRequiredKeys).add(key),
           }));
           setOverride429({
             error: data.error ?? 'Epizódnak már van jövőbeli munkafoglalása',
@@ -318,41 +312,67 @@ export function useWorkPhaseBooking({
             expectedHardNext: data.expectedHardNext,
             existingAppointment: data.existingAppointment,
             rowKey: key,
-            retryData: {
-              patientId: slotPickerItem.patientId,
-              episodeId: slotPickerItem.episodeId,
-              slotId,
-              pool: slotPickerItem.pool || 'work',
-              durationMinutes: slotPickerItem.durationMinutes || 30,
-              nextStep: slotPickerItem.nextStep,
-              stepCode: slotPickerItem.stepCode,
-              workPhaseId: slotPickerItem.workPhaseId,
-              requiresPrecommit: slotPickerItem.requiresPrecommit,
-            },
+            retryData: request,
           });
-          return;
+          return 'interrupted';
         }
 
-        if (res.status === 409 && (data.code === 'SLOT_ALREADY_BOOKED' || data.error?.includes('foglalt'))) {
-          setSlotPickerItem(null);
-          alert('A slot már foglalt. Válassz másikat.');
-          fetchWorklist();
-          return;
+        if (res.status === 409 && data.code === 'APPOINTMENT_CHANGED') {
+          await fetchWorklist();
+          onChanged?.();
+          notifyAppointmentsChanged();
+          throw new Error(data.error ?? 'A foglalás időközben megváltozott. Ellenőrizd az aktuális tervet.');
         }
 
-        throw new Error(formatApiErrorParts(data, res, 'Hiba történt'));
-      } catch (e) {
+        if (data.code === 'SLOT_ALREADY_BOOKED' || data.code === 'SLOT_CONFLICT' ||
+            (res.status === 409 && !data.code && /foglalt|foglalva/i.test(data.error))) {
+          await fetchWorklist();
+          throw new Error('Ez az időpont már foglalt. Válassz másik időpontot.');
+        }
+
+        throw new Error(formatApiErrorParts(data, res, 'Az időpont foglalása sikertelen.'));
+      } finally {
+        inFlight.current.delete(key);
         setLocal((prev) => {
-          const next = { ...prev };
-          next.bookingInProgressKeys = new Set(prev.bookingInProgressKeys ?? []);
-          next.bookingInProgressKeys.delete(key);
-          return next;
+          const bookingInProgressKeys = new Set(prev.bookingInProgressKeys);
+          bookingInProgressKeys.delete(key);
+          return { ...prev, bookingInProgressKeys };
         });
-        setSlotPickerItem(null);
-        throw e;
       }
     },
-    [slotPickerItem, items, fetchWorklist, onChanged]
+    [episodeItems.length, fetchWorklist, onChanged]
+  );
+
+  const bookSlotFor = useCallback(
+    async (item: WorklistItemBackend, slotId: string) => {
+      if (item.patientId !== patientId || item.episodeId !== episodeId) {
+        throw new Error('A kiválasztott alkalom nem ehhez a kezeléshez tartozik.');
+      }
+      return submitBooking(getWorklistItemKey(item), {
+        patientId: item.patientId,
+        episodeId: item.episodeId,
+        slotId,
+        pool: item.pool || 'work',
+        durationMinutes: item.durationMinutes || 30,
+        nextStep: item.nextStep,
+        stepCode: item.stepCode,
+        stepSeq: item.stepSeq,
+        workPhaseId: item.workPhaseId,
+        expectedAppointmentId: item.workPhaseId ? item.bookedAppointmentId ?? null : undefined,
+        requiresPrecommit: item.requiresPrecommit,
+      });
+    },
+    [patientId, episodeId, submitBooking]
+  );
+
+  const handleSelectSlot = useCallback(
+    async (slotId: string) => {
+      if (!slotPickerItem) return;
+      // Hiba esetén a választó jeleníti meg az üzenetet a próba adataival.
+      await bookSlotFor(slotPickerItem, slotId);
+      closeSlotPicker();
+    },
+    [slotPickerItem, bookSlotFor, closeSlotPicker]
   );
 
   /** A modal bezárása (Mégse is): az OVERRIDE_REQUIRED lock takarítása, hogy a sor visszakapja a Foglalás gombot. */
@@ -376,37 +396,12 @@ export function useWorkPhaseBooking({
       if (!override429) return;
       const { retryData, rowKey } = override429;
       try {
-        const res = await fetch('/api/appointments', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({
-            patientId: retryData.patientId,
-            episodeId: retryData.episodeId ?? null,
-            timeSlotId: retryData.slotId,
-            pool: retryData.pool,
-            overrideReason,
-            requiresPrecommit: retryData.requiresPrecommit ?? false,
-            stepCode: retryData.stepCode ?? retryData.nextStep,
-            workPhaseId: retryData.workPhaseId ?? undefined,
-            createdVia: 'worklist',
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error ?? 'Hiba');
-        setOverride429(null);
-        // A lockot a friss worklist után oldjuk — addig a sor ne kínáljon újra foglalást.
-        await fetchWorklist();
-        clearOverrideKey(rowKey);
-        onChanged?.();
-        notifyAppointmentsChanged();
-      } catch (e) {
-        setOverride429(null);
-        clearOverrideKey(rowKey);
-        throw e;
+        await submitBooking(rowKey, retryData, overrideReason);
+      } finally {
+        closeOverride();
       }
     },
-    [override429, fetchWorklist, onChanged, clearOverrideKey]
+    [override429, submitBooking, closeOverride]
   );
 
   const convertAll = useCallback(async () => {
@@ -595,7 +590,8 @@ export function useWorkPhaseBooking({
           previousAtISO: ctx.appointmentStart,
           stepLabel: ctx.item.stepLabel ?? ctx.item.nextStep ?? null,
         });
-        setSlotPickerItem(ctx.item);
+        // A sikertelen próbát lezártuk. Az új foglalás nem annak az áthelyezése.
+        setSlotPickerItem({ ...ctx.item, bookedAppointmentId: null, bookedAppointmentStartTime: null });
       }
     },
     [unsuccessfulModalCtx, fetchWorklist, onChanged]
@@ -618,6 +614,7 @@ export function useWorkPhaseBooking({
     closeSlotPicker,
     slotPickerItem,
     slotPickerRetryContext,
+    bookSlotFor,
     handleSelectSlot,
     override429,
     closeOverride,

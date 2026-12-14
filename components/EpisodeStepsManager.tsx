@@ -62,6 +62,10 @@ import { VisitRow } from './visit-plan/VisitRow';
 import { VisitGap } from './visit-plan/VisitGap';
 import { PhasePill } from './visit-plan/PhasePill';
 import { VisitBookingButton } from './visit-plan/VisitBookingButton';
+import { Scope, type DentalStatus } from './visit-plan/planner/Scope';
+import { VisitPlanner } from './visit-plan/planner/VisitPlanner';
+import { fetchPlannerSlots, fetchMorePlannerSlots, toPlannerVisit } from './visit-plan/planner/live';
+
 import { PlanVisitOverview } from './visit-plan/PlanVisitOverview';
 
 const restrictToVerticalAxis: Modifier = (args) => ({
@@ -94,6 +98,11 @@ export interface EpisodeStepsManagerProps {
   episodeId: string;
   /** Optional — enables booking from the visit rows (worklist engine needs the patient). */
   patientId?: string;
+  patientName?: string;
+  dentalStatus?: DentalStatus;
+  caseTitle?: string | null;
+  workPhaseId?: string;
+  planner?: boolean;
   carePathwayId: string | null;
   carePathwayName?: string | null;
   episodePathways?: EpisodePathwayInfo[];
@@ -170,11 +179,15 @@ export function EpisodeStepsManager({
   refreshTrigger,
   presentation = 'editor',
   appointmentId, clinicalTreatments = [],
+  patientName, dentalStatus, caseTitle, workPhaseId, planner = false,
   onManageAppointments,
 }: EpisodeStepsManagerProps) {
   const { showToast, confirm } = useToast();
   const [expanded, setExpanded] = useState(true);
   const [editingPlan, setEditingPlan] = useState(false);
+  const [requestedPhase, setRequestedPhase] = useState(workPhaseId);
+  const [returnVisitId, setReturnVisitId] = useState<string>();
+  const [compactList, setCompactList] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [activeDragType, setActiveDragType] = useState<'visit' | 'item' | null>(null);
@@ -371,7 +384,7 @@ export function EpisodeStepsManager({
     setPendingBookingAction({ primaryId, action });
   };
 
-  const renderVisitBooking = (group: VisitGroup, compact = false) => {
+  const renderVisitBooking = (group: VisitGroup, compact = false, secondary = false) => {
     if (!booking.enabled) return null;
     const open = openPrimariesOf(group);
     if (open.length === 0) return null;
@@ -391,6 +404,7 @@ export function EpisodeStepsManager({
         state={booking.rowStateFor(item)}
         bookedStartIso={item.bookedAppointmentStartTime ?? null}
         compact={compact}
+        secondary={secondary}
         needsMerge={open.length > 1}
         busy={busyVisitId === group.visit.id}
         onBook={() => void runVisitBookingAction(group, (it) => booking.openSlotPicker(it))}
@@ -403,7 +417,9 @@ export function EpisodeStepsManager({
 
   /** Lánc-foglalás: előbb minden több-fázisú alkalom egy blokkba, aztán a köteg. */
   const handleConvertAll = async () => {
-    if (!await confirm('Lefoglalod a hátralévő alkalmak időpontjait?',{title:'Több alkalom foglalása',confirmText:'Foglalás',cancelText:'Mégse'})) return;
+    if (!await confirm(planner
+      ? 'A rendszer a szabad helyek alapján több időpontot foglalhat. A naptárban kijelölt egyedi időpontot ilyenkor figyelmen kívül hagyja. Ha nincs elég hely, a sorozat egy része készül el.'
+      : 'Lefoglalod a hátralévő alkalmak időpontjait?',{title:'Több alkalom foglalása',confirmText:'Foglalás',cancelText:'Mégse'})) return;
     const multi = board.groups.filter((g) => openPrimariesOf(g).length > 1);
     for (const g of multi) {
       const id = await board.prepareVisitBooking(g.visit.id);
@@ -601,6 +617,7 @@ export function EpisodeStepsManager({
     focusPalette();
   };
   const startEditing=(visitId?:string)=>{
+    setRequestedPhase(undefined);
     if(visitId)activateVisit(visitId);
     setEditingPlan(true);
     setExpanded(true);
@@ -613,14 +630,95 @@ export function EpisodeStepsManager({
     copied.add(label);
     return [{label,t}];
   });
+  const { itemByWorkPhaseId, rowStateFor, blockedItem, loading: fetchingWorklist, convertAllBusy } = booking;
+  const plannerVisits = useMemo(() => !planner ? [] :
+    board.groups.map(group => toPlannerVisit(group, getStepLabel, board.projectionByPhaseId, {
+      itemByWorkPhaseId, rowStateFor, blockedItem, loading: fetchingWorklist, convertAllBusy,
+    })), [planner, board.groups, board.projectionByPhaseId, getStepLabel,
+      itemByWorkPhaseId, rowStateFor, blockedItem, fetchingWorklist, convertAllBusy]);
+  const canPlan = booking.enabled && plannerVisits.length > 0;
+  const chart = dentalStatus && !board.loading && <Scope
+    status={dentalStatus} patientName={patientName || 'Beteg'}
+    visit={editingPlan ? plannerVisits.find(v => v.id === board.activeVisitId) : undefined}
+  />;
+  const linkedVisit = requestedPhase && board.groups.find(g => g.phases.some(p => p.id === requestedPhase))?.visit.id;
   if (board.loadError) return <div role="alert" className="rounded-xl border p-4 text-sm">
     {board.loadError} <button type="button" className="min-h-11 underline" onClick={()=>void board.reload()}>Újrapróbálás</button>
   </div>;
+  if (!board.loading && requestedPhase && !linkedVisit) {
+    return <div role="alert" className="card my-4 text-sm">
+      A kiválasztott munkafázis nem található a kezelés alkalmai között.
+      <button type="button" className="ml-3 text-medical-primary underline" onClick={() => setRequestedPhase(undefined)}>Teljes terv megnyitása</button>
+    </div>;
+  }
+  if (presentation === 'workspace' && !editingPlan && canPlan && !appointmentId && rebookVisitId === undefined && !compactList && !board.loading) {
+    return (
+      <>
+        {bookingNotices}
+        {plannerVisits.map((visit,i) => {
+          const group = board.groups[i];
+          const conflict = visitTimeConflict(group.visit, group.phases);
+          return conflict && <p key={visit.id} role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{visit.title} · {conflict}</p>;
+        })}
+        <VisitPlanner
+          visits={plannerVisits}
+          dentalStatus={dentalStatus}
+          patientName={patientName || plannerVisits.find(v => v.item?.patientName)?.item?.patientName || 'Beteg'}
+          treatment={caseTitle || pathwayDisplayName || 'Aktív kezelés'}
+          provider={assignedProviderName}
+          initialVisitId={linkedVisit || returnVisitId}
+          onEdit={visit => startEditing(visit.id)}
+          onPrepare={async visit => {
+            if (visit.needsMerge && await board.prepareVisitBooking(visit.id)) await booking.refresh();
+          }}
+          onChangeGap={(visit, days) => board.updateVisit(visit.id, { daysOffset: days })}
+          loadSlots={fetchPlannerSlots}
+          loadMoreSlots={fetchMorePlannerSlots}
+          onBook={async (visit, slot) => {
+            const item = visit.item;
+            if (!item || visit.unavailable || !['READY', 'BOOKED'].includes(booking.rowStateFor(item))) {
+              throw new Error('Az alkalom megváltozott. Ellenőrizd a tervet.');
+            }
+            return booking.bookSlotFor(item, slot.id);
+          }}
+          actions={visit => {
+            const group = board.groups.find(g => g.visit.id === visit.id)!;
+            const menu = renderVisitBooking(group, true, true);
+            return (
+              <div className="mt-4 flex flex-wrap items-center gap-4 text-sm">
+                <button type="button" className="text-medical-primary hover:underline" onClick={() => { setReturnVisitId(visit.id); setCompactList(true); }}>Egyszerű lista</button>
+                {visit.status === 'booked' && onManageAppointments && (
+                  <button type="button" className="text-medical-primary hover:underline" onClick={() => onManageAppointments(group.visit.appointmentId ?? undefined)}>Időpont státusza</button>
+                )}
+                {showConvertAll && <button type="button" disabled={booking.convertAllBusy} className="text-medical-primary hover:underline" onClick={() => void handleConvertAll()}>Sorozat foglalása</button>}
+                {menu && !booking.blockedItem && (visit.status === 'open' || visit.status === 'booked') &&
+                  <div className="ml-auto flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+                    {menu}
+                  </div>}
+              </div>
+            );
+          }}
+        />
+        {(board.unassigned.length > 0 || unattached.length > 0) && <div className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+          {board.unassigned.length > 0 && <p>{board.unassigned.length} kezelés még nincs alkalomhoz rendelve.</p>}
+          {unattached.length > 0 && <p>{unattached.length} időpont még nincs a tervhez rendelve.</p>}
+          <button type="button" className="mt-1 underline" onClick={() => startEditing()}>Hozzárendelés a tervben</button>
+        </div>}
+        <WorkPhaseBookingModals api={booking} />
+      </>
+    );
+  }
+
   if (presentation === 'workspace' && !editingPlan) {
     return (
       <section className="min-w-0 rounded-xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900" aria-label="Kezelési terv és időpontok">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-gray-800">
-          <h2 className="font-semibold text-gray-900 dark:text-gray-100">Kezelési alkalmak</h2>
+          <div className="mr-auto">
+            <h2 className="font-semibold text-gray-900 dark:text-gray-100">Kezelési alkalmak</h2>
+            {patientName && <p className="text-sm text-gray-600 dark:text-gray-300">{patientName} · {caseTitle || pathwayDisplayName || 'Aktív kezelés'}</p>}
+          </div>
+          {chart && <div className="vp-root w-full sm:w-80">{chart}</div>}
+          {compactList && canPlan && <button type="button" onClick={() => setCompactList(false)} className="min-h-11 text-sm font-medium text-medical-primary hover:underline">Időponttervező</button>}
           <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
             <button type="button" onClick={()=>startEditing()} className="min-h-11 text-medical-primary hover:underline">Munkafázisok szerkesztése</button>
             {(hasPathways||settingsPanel)&&<button type="button" disabled={board.loading||board.generating}
@@ -658,7 +756,15 @@ export function EpisodeStepsManager({
 
   return (
     <div className="min-w-0 bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-800 [&_button]:min-h-11 [&_input]:min-h-11 [&_input]:text-base">
-      {presentation === 'workspace' && <div className="px-4 pt-3"><button type="button" onClick={() => setEditingPlan(false)} className="text-sm font-medium text-medical-primary hover:underline">← Vissza az alkalmakhoz</button></div>}
+      {presentation === 'workspace' && <div className="vp-root flex flex-wrap items-center justify-between gap-3 px-4 pt-3">
+        <button type="button" onClick={() => {
+          setReturnVisitId(board.activeVisitId ?? undefined);
+          setRequestedPhase(undefined);
+          setEditingPlan(false);
+        }} className="text-sm font-medium text-medical-primary hover:underline">← Vissza az alkalmakhoz</button>
+        {patientName && <span className="ml-auto text-sm text-gray-600 dark:text-gray-300">{patientName} · {caseTitle || pathwayDisplayName || 'Aktív kezelés'}</span>}
+        {chart}
+      </div>}
       {/* Fejléc: cím (lenyitó) + a felelős orvos feltűnő chipje — a chip az
           epizód tulajdonsága, a sablontól független, lecsukott kártyán is látszik. */}
       <div className="flex items-center gap-3 px-4 py-3 flex-wrap">
@@ -927,6 +1033,7 @@ export function EpisodeStepsManager({
                                 onMoveUp={() => void board.moveVisit(group.visit.id, -1)}
                                 onMoveDown={() => void board.moveVisit(group.visit.id, 1)}
                                 onDeleteEmpty={() => void board.deleteEmptyVisit(group.visit.id)}
+                                onChangeDuration={plannedDurationMinutes => void board.updateVisit(group.visit.id, { plannedDurationMinutes })}
                                 onRename={(label) => void board.updateVisit(group.visit.id, { label })}
                                 onAttachAppointment={() => setAttachForVisitId(group.visit.id)}
                                 unattachedCount={unattached.length}

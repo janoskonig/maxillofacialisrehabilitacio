@@ -27,6 +27,8 @@ import {
   patientNextStepLabel,
 } from "@/lib/patient-next-step";
 import type { WorklistItemBackend } from "@/lib/worklist-types";
+import { treatmentPlannerHref } from "@/lib/treatment-workspace";
+import { episodeOverviewHref } from "@/lib/episode-overview";
 
 type SortField = "nev" | "idopont" | "createdAt" | "kezeleoorvos";
 interface PatientListProps {
@@ -209,7 +211,10 @@ function PatientListComponent({
           {patientNextStepLabel(step)}
         </span>
         <Link
-          href={`/patients/${patient.id}/stages`}
+          prefetch={false}
+          href={patient.halalDatum || step.blockedCode === 'NO_CARE_PATHWAY'
+            ? episodeOverviewHref(step.patientId, step.episodeId)
+            : treatmentPlannerHref(step.patientId, step.episodeId, step.workPhaseId)}
           className="inline-flex min-h-11 items-center text-xs text-blue-700 md:min-h-0 md:py-1 hover:underline dark:text-blue-300"
         >
           {patientNextStepAction(step)}

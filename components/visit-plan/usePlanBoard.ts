@@ -15,7 +15,7 @@
  * sorrend); a szerver ugyanígy számoz át (vizit, azon belül a mai sorrend, az
  * áthelyezett/új sor az alkalom végén), így a visszatöltés nem ugráltat.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { arrayMove } from '@dnd-kit/sortable';
 import {
   DEFAULT_VISIT_GAP_DAYS,
@@ -105,6 +105,8 @@ export function _resetPlanBoardCachesForTests(): void {
   catalogCache = null;
 }
 
+type VisitPatch = { label?: string | null; daysOffset?: number; plannedDurationMinutes?: number | null };
+
 export interface PlanBoardApi {
   steps: EpisodeStep[];
   visits: EpisodeVisit[];
@@ -147,7 +149,7 @@ export interface PlanBoardApi {
     patch: { jaw?: EpisodeStep['jaw']; teeth?: string[]; durationMinutes?: number; customLabel?: string }
   ) => Promise<void>;
 
-  updateVisit: (visitId: string, patch: { label?: string | null; daysOffset?: number }) => Promise<void>;
+  updateVisit: (visitId: string, patch: VisitPatch) => Promise<void>;
   reorderVisits: (orderedIds: string[]) => Promise<void>;
   moveVisit: (visitId: string, direction: -1 | 1) => Promise<void>;
   createEmptyVisit: () => Promise<string | null>;
@@ -368,8 +370,8 @@ export function usePlanBoard({
     return m;
   }, [projections]);
 
-  // Aktív alkalom: ha megszűnt / nincs, az utolsó még nyitott alkalom.
-  useEffect(() => {
+  // A paletta első kattintására már legyen aktív cél. A lezárt alkalmakat kihagyjuk.
+  useLayoutEffect(() => {
     const current = activeVisitRef.current;
     if (current && groups.some(g=>g.visit.id===current&&!g.visit.appointmentStatus&&
       (!g.primaries.length||g.primaries.some(p=>p.status==='pending'||p.status==='scheduled')))) return;
@@ -897,7 +899,7 @@ export function usePlanBoard({
   // ─── Alkalmak ───────────────────────────────────────────────────────────
 
   const updateVisit = useCallback(
-    async (visitId: string, patch: { label?: string | null; daysOffset?: number }) => {
+    async (visitId: string, patch: VisitPatch) => {
       if (isTempId(visitId)) return;
       const snapshot = boardRef.current;
       setBoard((prev) => ({
@@ -908,14 +910,19 @@ export function usePlanBoard({
                 ...v,
                 label: patch.label !== undefined ? patch.label : v.label,
                 daysOffset: patch.daysOffset !== undefined ? patch.daysOffset : v.daysOffset,
+                plannedDurationMinutes: patch.plannedDurationMinutes !== undefined ? patch.plannedDurationMinutes : v.plannedDurationMinutes,
               }
             : v
         ),
       }));
-      const result = await apiJson<{ visit?: unknown }>(`/api/episodes/${episodeId}/visits/${visitId}`, {
-        method: 'PATCH',
-        json: patch,
-      });
+      let result: ApiResult<{ visit?: unknown }>;
+      try {
+        result = await apiJson(`/api/episodes/${episodeId}/visits/${visitId}`, { method: 'PATCH', json: patch });
+      } catch {
+        restore(snapshot);
+        showToast('Nem sikerült az alkalom mentése', 'error');
+        return;
+      }
       if (!result.ok) {
         restore(snapshot);
         showToast(errorMessage(result, 'Nem sikerült az alkalom mentése'), 'error');
@@ -923,9 +930,12 @@ export function usePlanBoard({
       }
       if (result.data.visit) {
         const mapped = mapVisitsResponse([result.data.visit])[0];
-        setBoard((prev) => ({ ...prev, visits: prev.visits.map((v) => (v.id === visitId ? mapped : v)) }));
+        // PATCH returns plan fields only. Its response must not erase the appointment.
+        setBoard((prev) => ({ ...prev, visits: prev.visits.map((v) => (v.id === visitId ? {
+          ...v, label: mapped.label, daysOffset: mapped.daysOffset, plannedDurationMinutes: mapped.plannedDurationMinutes,
+        } : v)) }));
       }
-      if (patch.daysOffset !== undefined) scheduleProjections();
+      if (patch.daysOffset !== undefined || patch.plannedDurationMinutes !== undefined) scheduleProjections();
       onPlanChangedRef.current?.();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps

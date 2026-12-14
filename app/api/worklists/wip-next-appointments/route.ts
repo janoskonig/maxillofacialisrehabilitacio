@@ -131,7 +131,12 @@ export const GET = authedHandler(async (req, { auth }) => {
     // WP-4.2: vizit-tagság + vizit-szintű days_offset a lánc-ablakhoz
     // (egy vizit fázisai EGY alkalom; a vizitek között a vizit offsetje lép).
     if (names.has('visit_id')) {
-      ewpOptionalCols += ', ewp.visit_id, ewp_v.days_offset AS visit_days_offset';
+      // The outer query excludes merged children, but their minutes belong
+      // to the visit. Match durationMinutesForEpisodeStep in next-step-engine.
+      ewpOptionalCols += `, ewp.visit_id, ewp_v.days_offset AS visit_days_offset,
+        ewp_v.planned_duration_minutes AS visit_planned_minutes,
+        (SELECT SUM(x.duration_minutes) FROM episode_work_phases x
+         WHERE x.visit_id = ewp.visit_id AND x.status IN ('pending', 'scheduled')) AS visit_block_minutes`;
       ewpSiteJoins += ' LEFT JOIN episode_visits ewp_v ON ewp.visit_id = ewp_v.id';
     }
   } catch {

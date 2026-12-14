@@ -1,11 +1,11 @@
 import { memo, useCallback, useMemo } from 'react';
 import Link from 'next/link';
-import { Clock } from 'lucide-react';
+import { CalendarDays, Clock } from 'lucide-react';
 import type { TimelineEpisode, TimelineStep, TimelineViewMode } from './types';
 import { StepBar } from './StepBar';
 import { computeNextTodo } from './episode-utils';
 import { stageDisplay } from './stage-display';
-import { treatmentWorkspaceHref } from '@/lib/treatment-workspace';
+import { treatmentPlannerHref, treatmentWorkspaceHref } from '@/lib/treatment-workspace';
 import { blockLabel } from '@/lib/episode-block-taxonomy';
 
 /** Egyesített nézet: a lépés egyetlen pont (nem sáv) — a stádium-sáv adja a
@@ -125,6 +125,14 @@ export const EpisodeRow = memo(function EpisodeRow({
           >
             {episode.patientName}
           </Link>
+          {episode.status === 'open' && <Link
+            prefetch={false}
+            href={treatmentPlannerHref(episode.patientId, episode.episodeId)}
+            aria-label={`Tervező · ${episode.patientName}`}
+            className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md bg-blue-50 px-1.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100 dark:bg-blue-950 dark:text-blue-300"
+          >
+            <CalendarDays className="h-3.5 w-3.5" aria-hidden />Tervező
+          </Link>}
         </div>
         {showStage && episode.currentStageCode && (
           <div className="min-w-0">

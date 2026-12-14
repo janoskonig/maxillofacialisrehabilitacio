@@ -5,7 +5,7 @@ import { PlanValidationPanel } from '@/components/PlanValidationPanel';
 import { PatientEpisodeWorkspace } from '@/components/episode-overview/PatientEpisodeWorkspace';
 const mocks=vi.hoisted(()=>({router:{push:vi.fn(),replace:vi.fn()},confirm:vi.fn(),registered:vi.fn()}));
 vi.mock('next/navigation',()=>({useRouter:()=>mocks.router}));
-vi.mock('next/link',()=>({default:({children,...props}:any)=><a {...props}>{children}</a>}));
+vi.mock('next/link',()=>({default:({children,prefetch,...props}:any)=><a {...props}>{children}</a>}));
 vi.mock('@/lib/auth',()=>({getCurrentUser:async()=>({role:'admin'})}));
 vi.mock('@/contexts/ToastContext',()=>({useToast:()=>({confirm:mocks.confirm,showToast:vi.fn()})}));
 vi.mock('@/components/PatientHeaderBar',()=>({PatientHeaderBar:()=>null}));
@@ -64,6 +64,8 @@ describe('Episode overview',()=>{
   });
   it('shows the reason, appliance, clinical plan, funding and responsible doctor together without opening an editor',async()=>{
     setup(upper);await screen.findByRole('region',{name:'A kezelés áttekintése'});
+    fireEvent.click(screen.getByRole('button',{name:'Kezeléstervező'}));
+    await waitFor(()=>expect(mocks.router.push).toHaveBeenCalledWith(`/patients/${patientId}/planner?episodeId=${upper}`));
     expect(screen.getByText('Felső foghiány rehabilitációja')).toBeTruthy();expect(screen.getByText('Felső lemezes készülék')).toBeTruthy();
     expect(await screen.findByText('Felső fogpótlás elkészítése')).toBeTruthy();expect(screen.queryByText('Másik állcsont megőrzött régi szövege')).toBeNull();
     expect(screen.getByText('Dr. Felelős')).toBeTruthy();expect(within(screen.getByRole('region',{name:'A kezelés finanszírozásának összefoglalója'})).getByText(/Egyedi méltányosság/)).toBeTruthy();
@@ -72,6 +74,7 @@ describe('Episode overview',()=>{
   });
   it('keeps an explicitly chosen closed episode in context and does not silently substitute another episode',async()=>{
     setup(lower);await screen.findByText('Alsó lemez törése');expect(screen.queryByText('Felső fogpótlás elkészítése')).toBeNull();
+    expect(screen.queryByRole('button',{name:'Kezeléstervező'})).toBeNull();
     expect((screen.getByLabelText('Kezelés kiválasztása') as HTMLSelectElement).value).toBe(lower);
     expect(screen.getByRole('link',{name:'Idővonal és előzmények'}).getAttribute('href')).toContain(lower);
   });
@@ -84,6 +87,7 @@ describe('Episode overview',()=>{
     expect((screen.getByLabelText('Kezelés kiválasztása') as HTMLSelectElement).value).toBe(upper);
     expect((screen.getByLabelText('Aktuális panasz') as HTMLTextAreaElement).value).toBe('Saját még nem mentett indok');
     fireEvent.click(within(screen.getByRole('navigation',{name:'Betegkarton fülei'})).getByRole('link',{name:/^Karton/}));await waitFor(()=>expect(mocks.confirm).toHaveBeenCalledTimes(2));expect(mocks.router.push).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'Kezeléstervező'}));await waitFor(()=>expect(mocks.confirm).toHaveBeenCalledTimes(3));expect(mocks.router.push).not.toHaveBeenCalled();
     mocks.confirm.mockResolvedValue(true);fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'),{target:{value:lower}});await screen.findByText('Alsó lemez törése');
   });
   it('adds an appliance to the chosen empty episode using the explicit existing-episode command',async()=>{

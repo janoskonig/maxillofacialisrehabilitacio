@@ -5,7 +5,7 @@ import { useRouter, useParams, useSearchParams } from 'next/navigation';
 import { getCurrentUser } from '@/lib/auth';
 import { Patient } from '@/lib/types';
 import type { AftercareWorkspace } from '@/lib/aftercare/model';
-import { treatmentWorkspacePhase } from '@/lib/treatment-workspace';
+import { treatmentPlannerHref, treatmentWorkspacePhase } from '@/lib/treatment-workspace';
 import { stageDisplay } from '@/components/TreatmentPlanGantt/stage-display';
 import { useTimelineData } from '@/components/TreatmentPlanGantt/useTimelineData';
 import type { TimelineStep } from '@/components/TreatmentPlanGantt/types';
@@ -20,7 +20,7 @@ import { ToothIcon } from '@/components/icons/ToothIcon';
 import { AppShell } from '@/components/layout/AppShell';
 import { PatientHeaderBar } from '@/components/PatientHeaderBar';
 import { PatientTabsNav } from '@/components/PatientTabsNav';
-import { EpisodeStepsManager } from '@/components/EpisodeStepsManager';
+import { PatientEpisodePlan } from '@/components/visit-plan/PatientEpisodePlan';
 import { AppointmentBookingSection } from '@/components/AppointmentBookingSection';
 import { ConditionalAppointmentOffers } from '@/components/ConditionalAppointmentOffers';
 import { PatientStageSelector } from '@/components/PatientStageSelector';
@@ -241,6 +241,9 @@ export default function PatientStagesPage() {
     if (step.appointmentId && (step.stepCode.startsWith('care:') || step.status === 'completed')) {
       await openCareVisit(step.appointmentId);
     } else if (step.appointmentId && step.status === 'booked') openAppointments(step.appointmentId);
+    else if (activeEpisode?.status === 'open' && step.workPhaseId && !patient?.halalDatum) {
+      if (await canLeaveWork()) router.push(treatmentPlannerHref(patientId, activeEpisode.id, step.workPhaseId));
+    }
     else await chooseWorkView('plan');
   };
   async function openCareVisit(appointmentId:string){
@@ -348,6 +351,11 @@ export default function PatientStagesPage() {
               </> : <p className="text-sm text-gray-500 dark:text-gray-400">{isDeceased ? 'Az ellátás lezárult.' : 'Nincs aktív kezelés.'}</p>}
             </div>
             <div className="flex flex-wrap items-center gap-4">
+              {activeEpisode?.status === 'open' && !isDeceased &&
+                <Link className="btn-primary inline-flex items-center gap-2" href={treatmentPlannerHref(patientId,activeEpisode.id)}
+                  onClick={async e=>{e.preventDefault();if(await canLeaveWork())router.push(treatmentPlannerHref(patientId,activeEpisode.id));}}>
+                  <CalendarClock className="h-4 w-4" />Kezeléstervező
+                </Link>}
               {activeEpisode&&<Link href={episodeOverviewHref(patientId,activeEpisode.id)} onClick={async e=>{e.preventDefault();if(await canLeaveWork())router.push(episodeOverviewHref(patientId,activeEpisode.id));}} className="text-sm font-medium text-medical-primary underline">Kezelési terv megnyitása</Link>}
               {!activeEpisode&&!isDeceased&&<Link href={`${episodeOverviewHref(patientId)}?new=1`} className="inline-flex items-center gap-1 text-sm font-medium text-medical-primary"><Plus className="h-4 w-4"/>Új kezelés indítása</Link>}
               {activeEpisode&&<button type="button" onClick={()=>setDetailsOpen(v=>!v)} aria-expanded={detailsOpen} className="inline-flex items-center gap-1 text-sm text-gray-500">Stádium módosítása<ChevronDown className={`h-4 w-4 ${detailsOpen?'rotate-180':''}`}/></button>}
@@ -392,32 +400,16 @@ export default function PatientStagesPage() {
               : careError ? <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">{careError} <button type="button" className="underline" onClick={() => setCareRetry((v) => v + 1)}>Újrapróbálás</button></p>
                 : <p role="status" className="text-sm text-gray-500">Gondozási adatok betöltése…</p>}
           </div> : <div id="kezelesi-alkalmak" className="scroll-mt-24 space-y-3">
-          {activeEpisode?.status === 'open' ? (
-            <EpisodeStepsManager
-              // Egyedi kulcs: a testvér EpisodeRecallPanel ugyanezt az epizód-id-t
-              // használta kulcsnak, és a duplikált key újrarendereléskor árva
-              // (duplikált) kártya-példányokat hagyott a DOM-ban.
-              key={`plan-${activeEpisode.id}`}
-              presentation="workspace"
+          {activeEpisode?.status === 'open' && !isDeceased ? (
+            <PatientEpisodePlan
+              key={activeEpisode.id}
               appointmentId={requestedAppointment}
-              onManageAppointments={openAppointments}
-              episodeId={activeEpisode.id}
               patientId={patientId}
-              carePathwayId={activeEpisode.carePathwayId ?? null}
-              carePathwayName={activeEpisode.carePathwayName ?? null}
-              episodePathways={activeEpisode.episodePathways?.map((ep) => ({
-                id: ep.id,
-                carePathwayId: ep.carePathwayId,
-                pathwayName: ep.pathwayName,
-                jaw: ep.jaw,
-              }))}
-              assignedProviderId={activeEpisode.assignedProviderId ?? null}
-              assignedProviderName={activeEpisode.assignedProviderName ?? null}
-              canEditProvider={false}
-              canEditPalette={canEditEpisodeSettings}
-              onProviderChanged={() => {
-                // A felelős orvos váltása az epizód adata: a kártya-fejléc, a
-                // foglalási motor (worklist, intentek) és a stádium-javaslat is frissül.
+              patient={patient}
+              episode={activeEpisode}
+              onManageAppointments={openAppointments}
+              canEditSettings={canEditEpisodeSettings}
+              onSettingsChanged={() => {
                 refreshStagesAndEpisodes();
                 setSettingsVersion((v) => v + 1);
               }}

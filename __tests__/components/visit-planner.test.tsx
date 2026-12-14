@@ -1,0 +1,172 @@
+import '@testing-library/jest-dom/vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { ToastProvider } from '@/contexts/ToastContext';
+import { EpisodeStepsManager } from '@/components/EpisodeStepsManager';
+import { _resetPlanBoardCachesForTests } from '@/components/visit-plan/usePlanBoard';
+import { VisitPlanner } from '@/components/visit-plan/planner/VisitPlanner';
+import type { PlannerSlot, PlannerVisit } from '@/components/visit-plan/planner/model';
+
+afterEach(() => {
+  cleanup();
+  _resetPlanBoardCachesForTests();
+  vi.unstubAllGlobals();
+});
+
+const slot = { id: 's1', startTime: '2027-01-12T09:00:00Z', durationMinutes: 60, dentistName: 'Dr. Minta' };
+const late = { ...slot, id: 's2', startTime: '2027-01-15T12:00:00Z' };
+
+async function setup({ blocked = false, merge = false, status = null as string | null, taken = false } = {}) {
+  const calls: { url: string; method: string; body: unknown }[] = [];
+  let booked = false;
+  let gap = 7;
+  const visit = () => ({
+    id: 'v1', seq: 1, label: 'Vázpróba', daysOffset: gap, plannedDurationMinutes: null,
+    appointmentId: booked ? 'saved' : status ? 'old' : null,
+    appointmentStart: booked ? late.startTime : status ? '2027-01-02T09:00:00Z' : null,
+    appointmentStatus: booked ? null : status,
+  });
+  const phase = {
+    id: 'w1', episodeId: 'ep', visitId: 'v1', pool: 'work', seq: 1, workPhaseCode: 'vaz',
+    durationMinutes: 60, status: 'pending', teeth: [11, 12], pathwayOrderIndex: 1, defaultDaysOffset: 7,
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body || 'null'));
+    calls.push({ url, method: init?.method || 'GET', body });
+    if (url.endsWith('/work-phases')) return Response.json({
+      visits: [{ id: 'v0', label: 'Lenyomat', appointmentId: 'a0', appointmentStart: '2027-01-05T09:00:00Z', appointmentStatus: 'completed', seq: 0 }, visit()],
+      workPhases: [{ ...phase, appointmentId: visit().appointmentId, status: booked ? 'scheduled' : 'pending' },
+        ...(merge ? [{ ...phase, id: 'w2', seq: 2 }] : [])],
+    });
+    if (url.includes('wip-next-appointments')) return Response.json({ items: [{
+      episodeId: 'ep', patientId: 'patient', workPhaseId: 'w1', stepCode: 'vaz', nextStep: 'Vázpróba',
+      windowStart: '2027-01-10T07:00:00Z', windowEnd: '2027-01-14T17:00:00Z',
+      bookableWindowStart: slot.startTime, pool: 'work', durationMinutes: 60, assignedProviderId: 'doctor',
+      status: blocked ? 'blocked' : 'ready', blockedReason: blocked ? 'Laborra vár' : undefined,
+      bookedAppointmentId: booked ? 'saved' : null, bookedAppointmentStartTime: booked ? late.startTime : null,
+    }] });
+    if (url.includes('slots-for-booking')) return Response.json({ slots: [slot, late] });
+    if (url.endsWith('/visits/v1') && init?.method === 'PATCH') {
+      gap = body.daysOffset;
+      return Response.json({ visit: visit() });
+    }
+    if (url === '/api/appointments' && init?.method === 'POST') {
+      if (taken) return Response.json({ code: 'SLOT_ALREADY_BOOKED' }, { status: 409 });
+      booked = true;
+      return Response.json({ appointment: { id: 'saved' } }, { status: 201 });
+    }
+    return Response.json({});
+  }));
+  await act(async () => { render(<ToastProvider>
+    <EpisodeStepsManager episodeId="ep" patientId="patient" patientName="Teszt Beteg" carePathwayId="path" presentation="workspace" planner />
+  </ToastProvider>); });
+  return calls;
+}
+
+const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const selectLate = () => fireEvent.click(screen.getAllByRole('button', { name: /január 15.*13:00/ })[0]);
+
+describe('Integrated treatment planner', () => {
+  const active: PlannerVisit = { id: 'v', title: 'Vázpróba', status: 'open', minutes: 60, gap: 0, actual: null, start: null, end: null, teeth: [], jaws: [] };
+  it('blocks overlap until the actual end of an earlier appointment, allowing adjacent slots', async () => {
+    const previous: PlannerVisit = { ...active, id: 'p', status: 'booked', title: 'Kontroll', minutes: 30,
+      actual: '2027-01-12T08:30:00Z', actualEnd: '2027-01-12T10:00:00Z' };
+    const adjacent = { ...slot, id: 'adjacent', startTime: previous.actualEnd! };
+    const loadSlots = vi.fn(async () => [slot, adjacent]);
+    render(<VisitPlanner patientName="Teszt" treatment="Pótlás" visits={[previous, active]}
+      loadSlots={loadSlots} onBook={vi.fn()} onEdit={vi.fn()} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Ütközés.*Kontroll/);
+    expect(screen.getByRole('button', { name: 'Időpont foglalása' })).toBeDisabled();
+    fireEvent.click(screen.getAllByRole('button', { name: /11:00–12:00/ })[0]);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Időpont foglalása' })).toBeEnabled();
+  });
+
+  it('keeps the selected slot and deduplicates results when loading a further page', async () => {
+    const slots = [slot, late, ...Array.from({ length: 48 }, (_, index) => ({
+      ...late, id: 'more' + index, startTime: new Date(Date.parse(late.startTime) + (index + 1) * 86400000).toISOString(),
+    }))];
+    const loadMoreSlots = vi.fn(async () => [slots[49], { ...slot, id: 'last', startTime: '2027-04-04T07:00:00Z' }]);
+    render(<VisitPlanner patientName="Teszt" treatment="Pótlás" visits={[active]}
+      loadSlots={async () => slots} loadMoreSlots={loadMoreSlots} onBook={vi.fn()} onEdit={vi.fn()} />);
+    await screen.findByRole('button', { name: 'További időpontok' });
+    selectLate();
+    click('További időpontok');
+    await screen.findByText(/51 betöltve/);
+    expect(loadMoreSlots).toHaveBeenCalledWith(active, slots[49], expect.any(AbortSignal));
+    expect(screen.getByText(/jan. 15. · 13:00/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'További időpontok' })).not.toBeInTheDocument();
+  });
+
+  it('previews without writes and confirms exactly the selected slot for the work phase', async () => {
+    const calls = await setup();
+    const available = calls.find(c => c.url.includes('slots-for-booking'))!;
+    const params = new URL(available.url, 'https://test.local').searchParams;
+    expect(params.get('durationMinutes')).toBe('60');
+    expect(params.get('providerId')).toBe('doctor');
+    expect(params.get('windowStart')).toBe(slot.startTime);
+    expect(params.get('pool')).toBe('work');
+    selectLate();
+    expect(screen.getByText('+3 nap')).toBeInTheDocument();
+    click('Időpont foglalása');
+    const review = screen.getByRole('dialog');
+    expect(review).toHaveTextContent('13:00–14:00');
+    expect(review).toHaveTextContent(/kívül esik/);
+    click('Mégse');
+    expect(calls.every(c => c.method === 'GET')).toBe(true);
+    click('Időpont foglalása');
+    click('Lefoglalom');
+    await screen.findByText(/– lefoglalva/);
+    const writes = calls.filter(c => c.method !== 'GET');
+    expect(writes).toHaveLength(1);
+    expect(writes[0].body).toMatchObject({ timeSlotId: 's2', workPhaseId: 'w1', episodeId: 'ep', patientId: 'patient' });
+    click('Időpontkártya');
+    expect(screen.getByRole('dialog')).toHaveTextContent(/január 15.*13:00/);
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('Lenyomat');
+  });
+
+  it('reloads availability after a lost slot, without reporting success', async () => {
+    const calls = await setup({ taken: true });
+    click('Időpont foglalása');
+    click('Lefoglalom');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/már foglalt/);
+    await waitFor(() => expect(calls.filter(c => c.url.includes('slots-for-booking')).length).toBeGreaterThan(1));
+    expect(screen.queryByText(/– lefoglalva/)).toBeNull();
+  });
+
+  it.each(['cancelled_by_doctor', 'no_show', 'unsuccessful'])('keeps %s off the appointment card', async status => {
+    await setup({ status });
+    click('Időpontkártya');
+    expect(within(screen.getByRole('dialog')).getByText(/Még nincs/)).toBeInTheDocument();
+  });
+
+  it.each([{ blocked: true }, { merge: true }])('does not offer an inline shortcut for %o', async opts => {
+    const calls = await setup(opts);
+    expect(screen.queryByRole('button', { name: 'Időpont foglalása' })).toBeNull();
+    expect(calls.some(c => c.url.includes('slots-for-booking') || c.method !== 'GET')).toBe(false);
+  });
+
+  it('changes the gap through the visit API without booking anything', async () => {
+    const calls = await setup();
+    click('7 nap szünet');
+    click('14 nap');
+    click('Szünet mentése');
+    await screen.findByRole('button', { name: '14 nap szünet' });
+    expect(calls.filter(c => c.method !== 'GET')).toEqual([
+      { url: '/api/episodes/ep/visits/v1', method: 'PATCH', body: { daysOffset: 14 } },
+    ]);
+  });
+
+  it('discards late results after switching visits', async () => {
+    const visit: PlannerVisit = { id: 'one', title: 'Vázpróba', status: 'open', minutes: 60, gap: 7, actual: null, start: null, end: null, teeth: [], jaws: [] };
+    let resolveFirst!: (slots: PlannerSlot[]) => void;
+    const first = new Promise<PlannerSlot[]>(resolve => { resolveFirst = resolve; });
+    const loadSlots = vi.fn(async (v: PlannerVisit) => v.id === 'one' ? first : [late]);
+    render(<VisitPlanner patientName="Teszt" treatment="Pótlás" visits={[visit, { ...visit, id: 'two', title: 'Átadás' }]}
+      loadSlots={loadSlots} onBook={vi.fn()} onEdit={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Átadás/ }));
+    await screen.findByText(/jan. 15. · 13:00/);
+    await act(async () => resolveFirst([slot]));
+    expect(screen.getByText(/jan. 15. · 13:00/)).toBeInTheDocument();
+  });
+});

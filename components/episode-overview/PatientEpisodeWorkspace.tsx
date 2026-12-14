@@ -5,7 +5,8 @@ import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTi
 import { useCallback,useEffect,useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowRight,Pencil,Plus } from 'lucide-react';
+import { ArrowRight,CalendarDays,Pencil,Plus } from 'lucide-react';
+import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import { getCurrentUser } from '@/lib/auth';
 import type { Patient,PatientEpisode } from '@/lib/types';
 import type { ClinicalWorkspace } from '@/lib/prosthesis-lifecycle/service';
@@ -128,6 +129,10 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
         </select>
       </label>}
       {!anamnesis&&!isDeceased&&!creating&&<div className="flex flex-wrap gap-2">
+        {active?.status==='open'&&<button type="button" className={secondaryButton} disabled={saving}
+          onClick={()=>navigate(treatmentPlannerHref(patientId,active.id))}>
+          <CalendarDays className="h-4 w-4" aria-hidden/>Kezeléstervező
+        </button>}
         {active&&allowEdit&&!editing&&<button type="button" className={primaryButton} disabled={saving||registering} onClick={()=>setEditing(true)}>
           <Pencil className="h-4 w-4"/>Terv szerkesztése
         </button>}
@@ -199,7 +204,7 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
           <p className="text-sm">{statusLabel[active.status]} · {day(active.openedAt)}{active.closedAt&&' – '+day(active.closedAt)}</p>
           <p className="whitespace-pre-wrap">{actualReason||'Az aktuális panasz még nincs rögzítve.'}</p>
           <p className="text-sm">{[active.reason,active.triggerType&&EPISODE_TRIGGER_LABELS[active.triggerType]].filter(Boolean).join(' · ')}</p>
-          {allowEdit&&(editContext?<EpisodeContextEditor key={active.id} episode={active} onSaved={contextSaved} onStateChange={setContextState}/>:
+          {allowEdit&&(editContext?<EpisodeContextEditor key={'context-'+active.id} episode={active} onSaved={contextSaved} onStateChange={setContextState}/>:
             <button type="button" className={secondaryButton} onClick={()=>setEditContext(true)}>Panasz és megnevezés szerkesztése</button>)}
           <EpisodeProviderControl key={active.id} episodeId={active.id} patientId={patientId} assignedProviderId={active.assignedProviderId??null}
             assignedProviderName={active.assignedProviderName??null} canEdit={allowEdit} onChanged={()=>{void refreshEpisodes();setSettingsRevision(v=>v+1);}} compact/>

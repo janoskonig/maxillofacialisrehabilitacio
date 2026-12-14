@@ -12,6 +12,7 @@ import { logger } from '@/lib/logger';
 import { normalizePathwayWorkPhaseArray } from '@/lib/pathway-work-phases-for-episode';
 import { translateUniqueViolation } from '@/lib/appointment-constraint-errors';
 import { probeAppointmentsWorkPhaseIdColumn } from '@/lib/active-appointment';
+import { probeColumnExists } from '@/lib/schema-probe';
 import { adoptAppointmentForPhaseVisit } from '@/lib/visit-appointment-sync';
 import { nextAttemptNumber, probeAttemptColumns } from '@/lib/appointment-attempts';
 import { lockPatientKeyShare } from '@/lib/patient-lock-token';
@@ -47,6 +48,8 @@ export interface CreateAppointmentParams {
    * are still written as legacy denormalized columns for backward compat.
    */
   workPhaseId?: string | null;
+  /** Planner snapshot. null means no pending appointment, omitted keeps legacy rebooking. */
+  expectedAppointmentId?: string | null;
   /** Canonical recall task linked atomically to this control appointment. */
   recallTaskId?: string | null;
 }
@@ -116,10 +119,10 @@ export async function createAppointment(
     stepSeq: stepSeqRaw,
     requiresPrecommit: bodyRequiresPrecommit,
     workPhaseId: workPhaseIdRaw,
+    expectedAppointmentId,
     recallTaskId: recallTaskIdRaw,
   } = params;
 
-  const durationMinutes = 30;
   let usedOverride = false;
   let effectivePool: 'consult' | 'work' | 'control' = poolValue;
 
@@ -153,7 +156,21 @@ export async function createAppointment(
     //    a `lib/patient-episode-create.ts` viszont fordítva (patients → epizód).
     //    A `FOR KEY SHARE` pontosan az a zár, amit az FK úgyis felvesz, tehát ez
     //    sorrendet állít anélkül, hogy bármilyen új blokkolást vezetne be.
-    await lockPatientKeyShare(client, patientId);
+    const plannerBooking = expectedAppointmentId !== undefined;
+    if (plannerBooking) {
+      // A KEY SHARE nem védené a halal_datum mezőt a tranzakció végéig.
+      const patient = await client.query('SELECT halal_datum FROM patients WHERE id = $1 FOR SHARE', [patientId]);
+      if (!patient.rows.length) {
+        await client.query('ROLLBACK');
+        return { ok: false, validationError: { error: 'Beteg nem található.', code: 'PATIENT_NOT_FOUND', status: 404 } };
+      }
+      if (patient.rows[0].halal_datum != null) {
+        await client.query('ROLLBACK');
+        return { ok: false, validationError: { error: 'Elhunyt betegnek nem foglalható időpont.', code: 'PATIENT_DECEASED', status: 409 } };
+      }
+    } else {
+      await lockPatientKeyShare(client, patientId);
+    }
 
     const effectiveRecallTaskId =
       typeof recallTaskIdRaw === 'string' && recallTaskIdRaw.length > 0 ? recallTaskIdRaw : null;
@@ -188,16 +205,22 @@ export async function createAppointment(
     }
 
     // 1) Lock episode (consistent lock order) and enforce one-hard-next + care_pathway check
-    if (episodeId && poolValue === 'work') {
-      const episodeLock = await client.query(
-        `SELECT id, care_pathway_id, assigned_provider_id FROM patient_episodes WHERE id = $1 FOR UPDATE`,
-        [episodeId],
-      );
-      if (episodeLock.rows.length === 0) {
-        await client.query('ROLLBACK');
-        return { ok: false, validationError: { error: 'Epizód nem található', code: 'EPISODE_NOT_FOUND', status: 404 } };
-      }
+    const episodeLock = plannerBooking || (episodeId && poolValue === 'work')
+      ? await client.query(
+          `SELECT id, care_pathway_id, assigned_provider_id, patient_id, status FROM patient_episodes WHERE id = $1 FOR UPDATE`,
+          [episodeId],
+        )
+      : null;
+    if (episodeLock && (!episodeLock.rows.length || (plannerBooking && episodeLock.rows[0].patient_id !== patientId))) {
+      await client.query('ROLLBACK');
+      return { ok: false, validationError: { error: 'Epizód nem található', code: 'EPISODE_NOT_FOUND', status: 404 } };
+    }
+    if (plannerBooking && episodeLock?.rows[0].status !== 'open') {
+      await client.query('ROLLBACK');
+      return { ok: false, validationError: { error: 'Csak aktív kezeléshez foglalható időpont.', code: 'EPISODE_NOT_OPEN', status: 409 } };
+    }
 
+    if (episodeLock && episodeId && poolValue === 'work') {
       const obstacleReason = await activeObstacleReason(client, episodeId);
       if (obstacleReason) {
         await client.query('ROLLBACK');
@@ -437,7 +460,6 @@ export async function createAppointment(
     }
 
     const reqPrecommit = requiresPrecommit === true || usedOverride;
-    const endTime = new Date(startTime.getTime() + durationMinutes * 60 * 1000);
 
     const effectiveIntentId = typeof slotIntentIdRaw === 'string' ? slotIntentIdRaw : null;
     const effectiveStepCode = typeof stepCode === 'string' ? stepCode : null;
@@ -450,10 +472,20 @@ export async function createAppointment(
     // we include it in the INSERT. On older DBs the column is missing and we fall
     // back to the legacy step_code/step_seq path automatically.
     const hasWorkPhaseIdColumn = await probeAppointmentsWorkPhaseIdColumn(db);
+    let durationMinutes = 30;
     if (effectiveWorkPhaseId && hasWorkPhaseIdColumn && episodeId) {
-      // Validate that the work phase belongs to this episode (defense in depth).
+      // A zárolt idősáv hossza az elsődleges. Ha nincs megadva, ugyanaz a
+      // vizitblokk számít, mint a munkalistán (durationMinutesForEpisodeStep).
+      const slotMinutes = Number(timeSlot.duration_minutes);
+      const needVisit = !(slotMinutes > 0) && await probeColumnExists(client, 'episode_work_phases', 'visit_id');
       const ewpCheck = await client.query(
-        `SELECT episode_id, work_phase_code FROM episode_work_phases WHERE id = $1`,
+        `SELECT ewp.episode_id, ewp.work_phase_code, ewp.duration_minutes
+                ${needVisit ? `, v.planned_duration_minutes AS visit_planned_minutes,
+                  (SELECT SUM(x.duration_minutes) FROM episode_work_phases x
+                   WHERE x.visit_id = ewp.visit_id AND x.status IN ('pending', 'scheduled')) AS visit_block_minutes` : ''}
+         FROM episode_work_phases ewp
+         ${needVisit ? 'LEFT JOIN episode_visits v ON v.id = ewp.visit_id' : ''}
+         WHERE ewp.id = $1`,
         [effectiveWorkPhaseId],
       );
       if (ewpCheck.rows.length === 0) {
@@ -485,7 +517,12 @@ export async function createAppointment(
           },
         };
       }
+      const phase = ewpCheck.rows[0];
+      // SUM(integer) is bigint and may be returned as a string by pg.
+      durationMinutes = [slotMinutes, phase.visit_planned_minutes, phase.visit_block_minutes, phase.duration_minutes]
+        .map(Number).find((minutes) => minutes > 0) ?? durationMinutes;
     }
+    const endTime = new Date(startTime.getTime() + durationMinutes * 60 * 1000);
 
     // Validate intent belongs to this episode if provided
     if (effectiveIntentId && episodeId) {
@@ -529,6 +566,13 @@ export async function createAppointment(
         `(${legacyGuard}step_code = $${rebookParams.length - 1} AND step_seq = $${rebookParams.length})`
       );
     }
+    if (expectedAppointmentId !== undefined && (!episodeId || rebookMatchConds.length === 0)) {
+      await client.query('ROLLBACK');
+      return {
+        ok: false,
+        validationError: { error: 'A korábbi foglalás nem ellenőrizhető.', code: 'APPOINTMENT_CHECK_UNAVAILABLE', status: 409 },
+      };
+    }
     if (episodeId && rebookMatchConds.length > 0) {
       const existing = await client.query(
         `SELECT id, time_slot_id, approval_status FROM appointments
@@ -540,6 +584,23 @@ export async function createAppointment(
           FOR UPDATE`,
         rebookParams,
       );
+      // Check the locked rows before releasing anything. A second operator
+      // may have booked, moved or cancelled this phase since the preview.
+      if (expectedAppointmentId !== undefined && (
+        expectedAppointmentId === null
+          ? existing.rows.length !== 0
+          : existing.rows.length !== 1 || existing.rows[0].id !== expectedAppointmentId
+      )) {
+        await client.query('ROLLBACK');
+        return {
+          ok: false,
+          validationError: {
+            error: 'A foglalás időközben megváltozott. Ellenőrizd az aktuális tervet.',
+            code: 'APPOINTMENT_CHANGED',
+            status: 409,
+          },
+        };
+      }
       for (const row of existing.rows) {
         await client.query(
           `UPDATE appointments SET appointment_status = 'cancelled_by_doctor' WHERE id = $1`,
@@ -914,6 +975,7 @@ export async function sendAppointmentNotifications(
     patientName: patient.nev,
     patientTaj: patient.taj,
     startTime: updatedStartTime,
+    durationMinutes,
     surgeonName: bookerEmail,
     dentistName: dentistEmail,
   });

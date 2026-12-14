@@ -15,9 +15,9 @@ import { canNavigateAway } from '@/hooks/useUnsavedNavigation';
 import { AppShell } from '@/components/layout/AppShell';
 import { PatientHeaderBar } from '@/components/PatientHeaderBar';
 import { PatientOverviewTab } from '@/components/PatientOverviewTab';
-import { treatmentWorkspaceHref } from '@/lib/treatment-workspace';
+import { treatmentPlannerHref, treatmentWorkspaceHref } from '@/lib/treatment-workspace';
 import { PatientTabsNav, type PatientProfileTabId } from '@/components/PatientTabsNav';
-import { episodeAnamnesisHref } from '@/lib/episode-overview';
+import { episodeAnamnesisHref, episodeOverviewHref } from '@/lib/episode-overview';
 
 const PatientForm = dynamic(() => import('@/components/PatientForm').then(m => m.PatientForm), {
   loading: () => <p role="status" className="py-4">Űrlap betöltése…</p>,
@@ -298,6 +298,12 @@ function PatientView() {
     </AppShell>;
   }
   const time = selectedAppointment && visitTime(selectedAppointment);
+  const canPlan = isSchedulingRole && !patient.halalDatum && !selectedAppointment;
+  const openScheduling = isSchedulingRole ? (episodeId?: string, workPhaseId?: string | null) => {
+    if (!canPlan || !episodeId) return navigate(treatmentHref);
+    return navigate(workPhaseId ? treatmentPlannerHref(patientId, episodeId, workPhaseId)
+      : episodeOverviewHref(patientId, episodeId));
+  } : undefined;
 
   return (
     <AppShell
@@ -305,6 +311,10 @@ function PatientView() {
       authenticatedUser={authenticatedUser}
       backTo="/patients"
       maxWidth="xl"
+      actions={canPlan && <button type="button" className="btn-primary inline-flex items-center gap-2"
+        aria-label="Kezeléstervező" onClick={() => navigate(treatmentPlannerHref(patientId, episodeContextId))}>
+        <CalendarDays className="h-4 w-4" aria-hidden /><span className="hidden sm:inline">Kezeléstervező</span>
+      </button>}
     >
       {/* Állandó beteg-fejléc — minden fülön */}
       <PatientHeaderBar
@@ -317,9 +327,7 @@ function PatientView() {
         onEditDetails={() => handleTabChange('torzsadatok')}
         onOpenPlan={isSchedulingRole ? () => navigate(treatmentHref + '#kezelesi-terv') : undefined}
         canAssignDoctor={userRole === 'admin' || userRole === 'fogpótlástanász'}
-        onGoToScheduling={
-          isSchedulingRole ? () => navigate(treatmentHref) : undefined
-        }
+        onGoToScheduling={openScheduling}
       />
 
       {selectedAppointment && time && (
@@ -355,9 +363,7 @@ function PatientView() {
             patient={patient}
             episodeId={episodeContextId}
             onGoToTab={(tab) => handleTabChange(tab as TabType)}
-            onGoToScheduling={
-              isSchedulingRole ? () => navigate(treatmentHref) : undefined
-            }
+            onGoToScheduling={openScheduling}
             canSeeClinical={isSchedulingRole}
             onPatientRefreshed={handleSavePatient}
           />

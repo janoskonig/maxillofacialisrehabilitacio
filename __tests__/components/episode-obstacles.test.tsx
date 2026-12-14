@@ -66,7 +66,8 @@ it('shows a single waiting row per treatment, sorted by wait, and searches the e
   render(<ObstacleWaitingList />);
   await screen.findByRole('link', { name: 'Teszt Anna' });
   expect(screen.getByText('2 várakozó kezelés · 3 akadály')).toBeInTheDocument();
-  expect(screen.getAllByRole('link').map((link) => link.textContent)).toEqual(['Teszt Anna', 'Teszt Béla']);
+  expect(screen.getAllByRole('link', { name: /^Teszt / }).map((link) => link.textContent)).toEqual(['Teszt Anna', 'Teszt Béla']);
+  expect(screen.getByRole('link', { name: 'Tervező · Teszt Anna · Felső fogpótlás' })).toHaveAttribute('href', '/patients/patient/planner?episodeId=ep-1');
   expect(screen.getByRole('link', { name: 'Teszt Anna' })).toHaveAttribute('href', '/patients/patient/stages?episodeId=ep-1#akadalyok');
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Biztosító' } });
   expect(screen.queryByRole('link', { name: 'Teszt Anna' })).not.toBeInTheDocument();

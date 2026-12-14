@@ -6,6 +6,7 @@
 import { PoolClient } from 'pg';
 import { getDbPool } from './db';
 import { budapestHour } from './datetime';
+import { getMergedFilterFragment } from './schema-probe';
 
 /** Slot state precedence (highest first). Rebalance only touches state='free'. */
 export const SLOT_STATE_PRECEDENCE = ['blocked', 'booked', 'held', 'offered', 'free'] as const;
@@ -172,12 +173,15 @@ export async function checkStepPrerequisites(
   const params: unknown[] = targetWorkPhaseId
     ? [episodeId, targetWorkPhaseId]
     : [episodeId, targetStepCode];
+  // Az összevont tag pending marad. A közös időpontot csak a fő fázis hordozza.
+  const mergedFilter = await getMergedFilterFragment(client, 'ewp');
   const r = await client.query(
     `WITH target AS (${targetCte})
      SELECT ewp.work_phase_code, ewp.custom_label
      FROM episode_work_phases ewp, target
      WHERE ewp.episode_id = $1
        AND ewp.status = 'pending'
+       ${mergedFilter}
        AND (COALESCE(ewp.seq, ewp.pathway_order_index), ewp.pathway_order_index)
            < (target.ord, target.pidx)
        AND NOT EXISTS (

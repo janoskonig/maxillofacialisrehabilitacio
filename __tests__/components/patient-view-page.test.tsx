@@ -17,12 +17,12 @@ vi.mock('@/lib/auth', () => ({
   getCurrentUser: async () => ({ id: 'test-user', role: 'fogpótlástanász', intezmeny: 'Minta' }),
 }));
 vi.mock('@/components/layout/AppShell', () => ({
-  AppShell: ({ authenticatedUser, children }: { authenticatedUser: { id: string }; children: ReactNode }) =>
-    <main data-user={authenticatedUser.id}>{children}</main>,
+  AppShell: ({ authenticatedUser, children, actions }: { authenticatedUser: { id: string }; children: ReactNode; actions: ReactNode }) =>
+    <main data-user={authenticatedUser.id}>{actions}{children}</main>,
 }));
 vi.mock('@/components/PatientHeaderBar', () => ({
-  PatientHeaderBar: ({ currentStage }: { currentStage?: { stage: string } }) =>
-    <span>{currentStage?.stage}</span>,
+  PatientHeaderBar: ({ currentStage, onGoToScheduling }: { currentStage?: { stage: string }; onGoToScheduling?: (ep: string, phase: string) => void }) =>
+    <><span>{currentStage?.stage}</span><button onClick={() => onGoToScheduling?.('episode-1','phase-2')}>Következő lépés</button></>,
 }));
 vi.mock('@/components/PatientTabsNav', () => ({ PatientTabsNav: () => null }));
 vi.mock('@/components/PatientOverviewTab', () => ({
@@ -52,6 +52,7 @@ it('az áthelyezett vizitnél csak a régi időpontot húzza át, a naptárban a
   }));
   render(<PatientViewPage />);
   const link = await screen.findByRole('link', { name: /Időpont ·/ });
+  expect(screen.queryByRole('button', { name: 'Kezeléstervező' })).toBeNull();
   expect(link.querySelector('s')?.textContent).toContain('08:00');
   expect(link.textContent).toMatch(/08:00.*09:30/);
   expect(link.getAttribute('href')).toBe('/calendar?view=day&date=2026-11-03&appointmentId=test-visit');
@@ -74,6 +75,17 @@ it('a jogosult felhasználó a stádium válasza előtt is látja a kartont', as
   await screen.findByText('Kartonadatok');
   expect(screen.getByRole('main').getAttribute('data-user')).toBe('test-user');
   expect(screen.queryByText('Próbastádium')).toBeNull();
+  finish();
+  await screen.findByText('Próbastádium');
+});
+
+it('a karton az aktív kezelést, a következő lépés a konkrét munkafázist nyitja meg a tervezőben', async () => {
+  page.query.set('episodeId', 'episode-1');
+  const finish = renderWithPendingStage();
+  fireEvent.click(await screen.findByRole('button', { name: 'Kezeléstervező' }));
+  await waitFor(() => expect(page.router.push).toHaveBeenCalledWith('/patients/test-patient/planner?episodeId=episode-1'));
+  fireEvent.click(screen.getByRole('button', { name: 'Következő lépés' }));
+  await waitFor(() => expect(page.router.push).toHaveBeenCalledWith('/patients/test-patient/planner?episodeId=episode-1&workPhaseId=phase-2'));
   finish();
   await screen.findByText('Próbastádium');
 });

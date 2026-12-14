@@ -23,6 +23,14 @@ export function treatmentWorkspaceHref(patientId: string, episodeId?: string | n
   return `/patients/${patientId}/stages${query.size ? `?${query}` : ''}${appointmentId ? '#gondozas' : ''}`;
 }
 
+/** Use the work phase ID, since a single treatment can repeat the same step. */
+export function treatmentPlannerHref(patientId: string, episodeId?: string | null, workPhaseId?: string | null): string {
+  const query = new URLSearchParams();
+  if (episodeId) query.set('episodeId', episodeId);
+  if (workPhaseId) query.set('workPhaseId', workPhaseId);
+  return `/patients/${encodeURIComponent(patientId)}/planner${query.size ? `?${query}` : ''}`;
+}
+
 /** Care appointments join the same visual timeline once each, including shared dentures. */
 export function withAftercareTimeline(episode: TimelineEpisode, care: AftercareWorkspace | null): TimelineEpisode {
   if (!care) return episode;

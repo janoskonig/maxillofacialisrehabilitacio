@@ -146,6 +146,7 @@ export const POST = roleHandler(['beutalo_orvos', 'admin', 'fogpótlástanász']
     slotIntentId,
     stepSeq,
     workPhaseId,
+    expectedAppointmentId,
     recallTaskId,
   } = body;
   const bodyRequiresPrecommit = body.requiresPrecommit === true;
@@ -160,6 +161,13 @@ export const POST = roleHandler(['beutalo_orvos', 'admin', 'fogpótlástanász']
       { error: 'Beteg ID és időpont ID megadása kötelező' },
       { status: 400 }
     );
+  }
+
+  if (expectedAppointmentId !== undefined && (
+    !episodeId || typeof workPhaseId !== 'string' || !workPhaseId.trim() ||
+    (expectedAppointmentId !== null && (typeof expectedAppointmentId !== 'string' || !expectedAppointmentId.trim()))
+  )) {
+    return NextResponse.json({ error: 'Érvénytelen munkafázis vagy korábbi foglalás.' }, { status: 400 });
   }
 
   const validPools = ['consult', 'work', 'control'];
@@ -203,6 +211,7 @@ export const POST = roleHandler(['beutalo_orvos', 'admin', 'fogpótlástanász']
     stepSeq: typeof stepSeq === 'number' ? stepSeq : null,
     requiresPrecommit: bodyRequiresPrecommit,
     workPhaseId: typeof workPhaseId === 'string' && workPhaseId.length > 0 ? workPhaseId : null,
+    expectedAppointmentId,
     recallTaskId: typeof recallTaskId === 'string' && recallTaskId.length > 0 ? recallTaskId : null,
   }, {
     email: auth.email,

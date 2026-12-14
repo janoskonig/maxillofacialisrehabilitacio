@@ -29,9 +29,10 @@ it('keeps the original order number and start when searching, then updates on re
   vi.stubGlobal('fetch', request);
   render(<IntakeWaitingList />);
   expect(await screen.findByText(/10–14 hét múlva/)).toBeVisible();
-  expect(screen.getAllByRole('link')).toHaveLength(4);
+  expect(screen.getAllByRole('link', { name: /Becsült kezdés/ })).toHaveLength(4);
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'béla' } });
-  const result = screen.getByRole('link');
+  const result = screen.getByRole('link', { name: /Becsült kezdés/ });
+  expect(screen.getByRole('link', { name: 'Tervező · Példa Béla' })).toHaveAttribute('href', '/patients/2/planner');
   expect(result).toHaveTextContent('3.');
   expect(result).toHaveTextContent('Akár most');
   expect(result).toHaveAttribute('href', '/patients/2/view');

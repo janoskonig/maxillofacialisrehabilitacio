@@ -910,6 +910,30 @@ describe('WP-4.1b/f — kézi foglalás (createAppointment) workPhaseId-vel, pat
     expect(ewpBAfter.rows[0].appointment_id).toBe(apptB.id);
   });
 
+  it('az összevont alkalom után foglalható a következő lépés, amint a fő fázisnak van időpontja', async () => {
+    const user = await authUser();
+    const { patientId, episodeId } = await pathwayEpisode(user);
+    const primary = await createTestWorkPhase(undefined, episodeId, { workPhaseCode: 'lenyomat', seq: 0 });
+    const child = await createTestWorkPhase(undefined, episodeId, { workPhaseCode: 'probaidomitas', seq: 1 });
+    const next = await createTestWorkPhase(undefined, episodeId, { workPhaseCode: 'atadas', seq: 2 });
+    await getDbPool().query(
+      'UPDATE episode_work_phases SET merged_into_episode_work_phase_id = $1 WHERE id = $2',
+      [primary.id, child.id],
+    );
+    const firstSlot = await createTestSlot(undefined, user.id, { durationMinutes: 60 });
+    const nextSlot = await createTestSlot(undefined, user.id, { startTime: new Date(Date.now() + 14 * MS_PER_DAY) });
+    const bookNext = () => bookWork(user, {
+      patientId, episodeId, timeSlotId: nextSlot.id, stepCode: next.work_phase_code, stepSeq: 1, workPhaseId: next.id,
+    });
+
+    expect(await bookNext()).toMatchObject({ ok: false, validationError: { code: 'STEP_PREREQUISITE_NOT_MET' } });
+    const first = await bookWork(user, {
+      patientId, episodeId, timeSlotId: firstSlot.id, stepCode: primary.work_phase_code, stepSeq: 0, workPhaseId: primary.id,
+    });
+    expect(first.ok).toBe(true);
+    expect((await bookNext()).ok).toBe(true);
+  });
+
   it('(f/c) hiányzó prereq: szabályos 409-es validationError, nem exception/500', async () => {
     const pool = getDbPool();
     const user = await authUser();
