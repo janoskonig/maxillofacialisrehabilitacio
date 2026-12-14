@@ -1,22 +1,29 @@
 'use client';
 import { useEffect, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckCircle2, XCircle } from 'lucide-react';
+import { CheckCircle2, Link2, XCircle } from 'lucide-react';
 import { useRemoteData } from '@/hooks/useRemoteData';
 import { budapestToday } from '@/lib/aftercare/model';
 import { APPOINTMENT_TYPE_OPTIONS } from '@/lib/appointment-constants';
 import { buildVisitGroups, mapVisitsResponse, mapWorkPhasesResponse, phaseScopeText } from './visit-plan/visit-plan-types';
-import { toPlannerVisit } from './visit-plan/planner/live';
+import { plannerGroups, toPlannerVisit } from './visit-plan/planner/live';
 import { dayKey, time } from './visit-plan/planner/model';
 import { PlannerDialog } from './visit-plan/planner/PlannerDialog';
 import { OutcomeDialog } from './visit-plan/planner/OutcomeDialog';
-import { appointmentInstant, type OutcomeInput, type OutcomeOptions } from './visit-plan/planner/outcome';
+import { LinkAppointmentDialog } from './visit-plan/planner/LinkAppointmentDialog';
+import {
+  appointmentInstant, linkTargets, unassignedAppointments, type LinkInput,
+  type OutcomeInput, type OutcomeOptions, type PreviousAppointment,
+} from './visit-plan/planner/outcome';
 import './visit-plan/planner/planner.css';
 
+type Saved = (id: string, outcome?: OutcomeInput['appointmentStatus']) => void | Promise<void>;
+type LinkAppointment = (input: LinkInput, appointment: PreviousAppointment) => Promise<void>;
 type Props = {
   patientId: string;
   episodeId?: string | null;
-  onSaved: (id: string, outcome?: OutcomeInput['appointmentStatus']) => void | Promise<void>;
+  onSaved: Saved;
+  onLinked?: Saved;
   onCancel: () => void;
 };
 type Options = OutcomeOptions & { episodes: { id: string; label: string; status: string }[] };
@@ -46,22 +53,21 @@ function useSteps(episodeId?: string) {
     phases.some(p => !p.customLabel && !p.treatmentLabel) ? '/api/step-catalog' : null,
   );
   const labels = new Map(catalog.data?.items?.map(item => [item.stepCode, item.labelHu]));
-  const { groups } = buildVisitGroups(phases, mapVisitsResponse(plan?.visits));
-  const visits = groups.flatMap((group, index) => {
-    const open = group.primaries.filter(p => p.status === 'pending' || p.status === 'scheduled');
-    if (!open.length) return [];
-    const visit = toPlannerVisit(group, p => {
-      const name = p.customLabel || p.treatmentLabel || labels.get(p.stepCode) || p.stepCode?.replace(/_/g, ' ') || 'Munkafázis';
-      return [name, phaseScopeText(p)].filter(Boolean).join(' · ');
-    }, new Map(), {
-      itemByWorkPhaseId: new Map(), rowStateFor: () => 'NEEDS_REVIEW', blockedItem: null, loading: false, convertAllBusy: false,
-    });
+  const groups = plannerGroups(buildVisitGroups(phases, mapVisitsResponse(plan?.visits)).groups);
+  const plannerVisits = groups.map(group => toPlannerVisit(group, p => {
+    const name = p.customLabel || p.treatmentLabel || labels.get(p.stepCode) || p.stepCode?.replace(/_/g, ' ') || 'Munkafázis';
+    return [name, phaseScopeText(p)].filter(Boolean).join(' · ');
+  }, new Map(), {
+    itemByWorkPhaseId: new Map(), rowStateFor: () => 'NEEDS_REVIEW', blockedItem: null, loading: false, convertAllBusy: false,
+  }));
+  const visits = plannerVisits.flatMap((visit, index) => {
+    if (!groups[index].primaries.some(p => p.status === 'pending' || p.status === 'scheduled')) return [];
     if (visit.status !== 'open' && visit.status !== 'booked') return [];
     const label = [index + 1 + '. alkalom', visit.title, visit.title !== visit.phase?.label && visit.phase?.label,
       visit.actual && dayKey(visit.actual)].filter(Boolean).join(' · ');
     return [{ visit, label }];
   });
-  return { visits, plan, retry: () => retry(n => n + 1) };
+  return { visits, plannerVisits, plan, retry: () => retry(n => n + 1) };
 }
 
 export function HistoricalAppointmentForm(props: Props) {
@@ -84,15 +90,21 @@ function HistoricalDialog(props: Props) {
   const active = options?.episodes.filter(ep => ep.status === 'open') ?? [];
   const episode = options?.episodes.find(ep => ep.id === (chosen ?? props.episodeId ?? (active.length === 1 ? active[0].id : '')));
 
-  async function save(body: GeneralInput | OutcomeInput) {
+  async function submit(body: GeneralInput | OutcomeInput | LinkInput, appointment?: PreviousAppointment) {
     setSaving(true);
     try {
-      const response = await fetch(url, {
+      const response = await fetch(appointment ? url + '/link' : url, {
         method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
       const result = await response.json().catch(() => null);
       if (!response.ok || !result?.appointmentId) throw new Error(result?.error || 'Az időpont nem rögzíthető.');
-      await props.onSaved(result.appointmentId, body.appointmentStatus);
+      if (appointment) {
+        if (result.appointmentId !== appointment.id) throw new Error('Az időpont megváltozott. Frissítsd az adatokat.');
+        const status = appointment.status === 'completed' || appointment.status === 'unsuccessful' ? appointment.status : undefined;
+        await (props.onLinked ?? props.onSaved)(appointment.id, status);
+      } else if ('appointmentStatus' in body) {
+        await props.onSaved(result.appointmentId, body.appointmentStatus);
+      }
     } finally { setSaving(false); }
   }
   if (!options) return <PlannerDialog title={title} onClose={props.onCancel}>
@@ -100,19 +112,24 @@ function HistoricalDialog(props: Props) {
       ? <p role="alert">Az időpontok nem tölthetők be. <button type="button" className="underline" onClick={records.retry}>Újrapróbálás</button></p>
       : <p role="status">Adatok betöltése…</p>}
   </PlannerDialog>;
-  return <Entry key={episode?.id ?? ''} episode={episode} choose={setChosen} options={options} onSave={save}
+  return <Entry key={episode?.id ?? ''} episode={episode} choose={setChosen} options={options} onSave={submit} onLink={submit}
     saving={saving} onClose={props.onCancel} reload={records.retry} />;
 }
 
-function Entry({ episode, choose, options, saving, onSave, onClose, reload }: {
+function Entry({ episode, choose, options, saving, onSave, onLink, onClose, reload }: {
   episode?: Options['episodes'][number]; choose: (value: string) => void; options: Options; saving: boolean;
-  onSave: (body: GeneralInput | OutcomeInput) => Promise<void>; onClose: () => void; reload: () => void;
+  onSave: (body: GeneralInput | OutcomeInput) => Promise<void>; onLink: LinkAppointment; onClose: () => void; reload: () => void;
 }) {
   const active = episode?.status === 'open';
-  const { plan, visits, retry } = useSteps(active ? episode.id : undefined);
+  const { plan, visits, plannerVisits, retry } = useSteps(active ? episode.id : undefined);
   const [choice, setChoice] = useState('');
   const selected = visits.find(({ visit }) => visit.phase?.id === choice)?.visit;
 
+  const linkable = active ? unassignedAppointments(options, episode.id)
+    .filter(appointment => linkTargets(plannerVisits, appointment).length > 0) : [];
+
+  if (active && choice === 'link') return <LinkAppointmentDialog episodeId={episode.id} patientName={episode.label || 'Aktív kezelés'}
+    visits={plannerVisits} options={{ ...options, appointments: linkable }} onSave={onLink} onClose={() => setChoice('')} />;
   if (selected && episode) return <OutcomeDialog visit={selected} patientName={episode.label || 'Aktív kezelés'} options={options} loading={false}
     documentation={{ episodeId: episode.id, onSaved: () => {} }} onRetry={reload} onClose={() => setChoice('')} onSave={onSave} />;
 
@@ -126,6 +143,9 @@ function Entry({ episode, choose, options, saving, onSave, onClose, reload }: {
           </select>
         </label>
         {active && <>
+          {linkable.length > 0 && !choice && <button type="button" className="vp-primary" style={{ whiteSpace: 'normal' }} onClick={() => setChoice('link')}>
+            <Link2 />Meglévő időpont hozzárendelése ({linkable.length})
+          </button>}
           <label>Kezelési lépés
             <select value={choice} onChange={e => setChoice(e.target.value)}>
               <option value="">Válassz lépést vagy önálló vizitet</option>
@@ -156,7 +176,7 @@ function GeneralVisit({ episodeId, options, onSave, busy }: {
   const [outcome, setOutcome] = useState<OutcomeInput['appointmentStatus']>(), [reason, setReason] = useState('');
   const [error, setError] = useState('');
   const choices = options.appointments.filter(a => a.day === date && !a.status && !a.documented &&
-    !a.workPhaseId && !a.visitId && (!a.episodeId || a.episodeId === episodeId));
+    a.unassigned !== false && !a.workPhaseId && !a.visitId && (!a.episodeId || a.episodeId === episodeId));
   const existing = choices.find(a => a.id === selected);
   const clinicianId = existing?.clinicianId || clinician;
   const occurredAt = existing ? (existing.timePrecision === 'day' ? null : existing.startTime)

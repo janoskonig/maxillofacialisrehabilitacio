@@ -64,7 +64,7 @@ import { PhasePill } from './visit-plan/PhasePill';
 import { VisitBookingButton } from './visit-plan/VisitBookingButton';
 import { Scope, type DentalStatus } from './visit-plan/planner/Scope';
 import { VisitPlanner } from './visit-plan/planner/VisitPlanner';
-import { fetchPlannerSlots, fetchMorePlannerSlots, toPlannerVisit } from './visit-plan/planner/live';
+import { fetchPlannerSlots, fetchMorePlannerSlots, plannerGroups, toPlannerVisit } from './visit-plan/planner/live';
 
 import { PlanVisitOverview } from './visit-plan/PlanVisitOverview';
 
@@ -631,10 +631,11 @@ export function EpisodeStepsManager({
     return [{label,t}];
   });
   const { itemByWorkPhaseId, rowStateFor, blockedItem, loading: fetchingWorklist, convertAllBusy } = booking;
+  const visibleGroups = useMemo(() => plannerGroups(board.groups), [board.groups]);
   const plannerVisits = useMemo(() => !planner ? [] :
-    board.groups.map(group => toPlannerVisit(group, getStepLabel, board.projectionByPhaseId, {
+    visibleGroups.map(group => toPlannerVisit(group, getStepLabel, board.projectionByPhaseId, {
       itemByWorkPhaseId, rowStateFor, blockedItem, loading: fetchingWorklist, convertAllBusy,
-    })), [planner, board.groups, board.projectionByPhaseId, getStepLabel,
+    })), [planner, visibleGroups, board.projectionByPhaseId, getStepLabel,
       itemByWorkPhaseId, rowStateFor, blockedItem, fetchingWorklist, convertAllBusy]);
   const canPlan = booking.enabled && plannerVisits.length > 0;
   const chart = dentalStatus && !board.loading && <Scope
@@ -656,16 +657,26 @@ export function EpisodeStepsManager({
       <>
         {bookingNotices}
         {plannerVisits.map((visit,i) => {
-          const group = board.groups[i];
+          const group = visibleGroups[i];
           const conflict = visitTimeConflict(group.visit, group.phases);
           return conflict && <p key={visit.id} role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{visit.title} · {conflict}</p>;
         })}
         <VisitPlanner
           visits={plannerVisits}
-          documentation={patientId ? { patientId, episodeId, clinicianId: assignedProviderId, onSaved: () => {
-            handleBookingChanged();
-            void booking.refresh();
-          } } : undefined}
+          documentation={patientId ? { patientId, episodeId, clinicianId: assignedProviderId,
+            onSaved: input => {
+              setReturnVisitId(input.visitId);
+              handleBookingChanged();
+              void booking.refresh();
+            },
+            onLinked: (input, appointment) => {
+              setReturnVisitId(input.visitId);
+              handleBookingChanged();
+              void booking.refresh();
+              showToast(appointment.status ? 'Az időpontot a rögzített eredménnyel együtt hozzárendeltük.'
+                : 'Időpont hozzárendelve. Most rögzítheted az eredményt.', 'success');
+            },
+          } : undefined}
           dentalStatus={dentalStatus}
           patientName={patientName || plannerVisits.find(v => v.item?.patientName)?.item?.patientName || 'Beteg'}
           treatment={caseTitle || pathwayDisplayName || 'Aktív kezelés'}

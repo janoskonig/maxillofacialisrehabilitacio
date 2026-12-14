@@ -5,6 +5,14 @@ import {
 } from '../visit-plan-types';
 import type { PlannerSlot, PlannerVisit } from './model';
 
+// Keep empty calendar placeholders in the editor (migration 094). A visit
+// left with no booking, label, duration or phases is not a treatment step.
+export function plannerGroups(groups: VisitGroup[]) {
+  const planned = groups.filter(({ visit, phases }) =>
+    phases.length || visit.appointmentId || visit.label?.trim() || visit.plannedDurationMinutes);
+  return planned.length ? planned : groups;
+}
+
 export function toPlannerVisit(
   group: VisitGroup,
   getLabel: (step: EpisodeStep) => string,

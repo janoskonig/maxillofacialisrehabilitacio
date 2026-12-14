@@ -393,3 +393,23 @@
   .vp-dialog .vp-history ol { max-height: clamp(140px, 92dvh - 535px, 285px); }
   .vp-dialog.vp-wide .vp-dialog-head { margin-bottom: 12px; }
 }
+
+.vp-unassigned, .vp-unassigned > span, .vp-link-summary strong { display: flex; align-items: center; gap: 9px; }
+.vp-unassigned { flex-wrap: wrap; justify-content: space-between; border: 1px solid var(--vp-line); background: var(--vp-light); margin-bottom: 14px; padding: 9px 14px; border-radius: 12px; color: var(--vp-sub); font-weight: 550; font-size: 13px; }
+.vp-unassigned .vp-secondary { white-space: normal; color: var(--vp-blue); }
+.vp-unassigned > span svg, .vp-link-summary strong { color: var(--vp-blue); }
+.vp-link-list { display: grid; gap: 6px; max-height: min(270px, 34dvh); overflow-y: auto; overscroll-behavior: contain; padding: 3px; margin: -3px; }
+.vp-link-list button { display: flex; gap: 9px; align-items: center; border: 1px solid var(--vp-line); background: var(--vp-surface); color: var(--vp-ink); padding: 11px; text-align: left; font-size: 13px; font-weight: 600; border-radius: 10px; }
+.vp-link-list button:hover { border-color: var(--vp-blue); }
+.vp-link-list button[aria-pressed=true] { border-color: var(--vp-blue); background: var(--vp-soft); color: var(--vp-blue); }
+.vp-link-list span { flex: 1; overflow-wrap: anywhere; }
+.vp-link-list small { display: block; color: var(--vp-sub); font-size: 12px; font-weight: 420; margin-top: 2px; }
+.vp-link-list b { background: var(--vp-grid); color: var(--vp-sub); font-size: 11px; font-weight: 560; padding: 4px 7px; border-radius: 6px; }
+.vp-link-list b[data-status=completed] { background: var(--vp-aqua); color: var(--vp-green); }
+.vp-link-list b[data-status=unsuccessful] { background: var(--vp-honey); color: var(--vp-gold); }
+.vp-link-notes, .vp-link-summary { border-radius: 9px; background: var(--vp-light); padding: 10px 12px; overflow-wrap: anywhere; }
+.vp-link-notes { white-space: pre-line; max-height: 120px; overflow-y: auto; }
+.vp-link-summary p { margin-top: 4px; }
+@container planner (max-width: 580px) {
+  .vp-unassigned button { width: 100%; }
+}

@@ -6,6 +6,8 @@ import { canonical, clinicalDay } from '@/lib/prosthesis-lifecycle/model';
 import { syncRecallTaskForAppointmentStatus } from '@/lib/recall-task-lifecycle';
 import { translateUniqueViolation } from '@/lib/appointment-constraint-errors';
 import { lockRetrospectiveVisit, saveRetrospectiveVisit } from '@/lib/retrospective-visit';
+import { UNASSIGNED_APPOINTMENT_SQL } from '@/lib/link-retrospective-appointment';
+export { linkRetrospectiveAppointment, retrospectiveLinkSchema } from '@/lib/link-retrospective-appointment';
 
 const budapestDay = (date: Date) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Budapest' }).format(date);
 export const retrospectiveAppointmentSchema = z.object({
@@ -42,7 +44,7 @@ export async function retrospectiveAppointmentOptions(patientId: string) {
     db.query(`SELECT id,email,COALESCE(doktor_neve,email)||CASE WHEN active THEN '' ELSE ' (korábbi ellátó)' END AS name
                 FROM users WHERE role IN ('admin','fogpótlástanász','beutalo_orvos') ORDER BY active DESC,doktor_neve,email`),
     db.query(`SELECT id,COALESCE(case_title,chief_complaint,reason) AS label,status FROM patient_episodes WHERE patient_id=$1 ORDER BY opened_at DESC`,[patientId]),
-    db.query(`SELECT a.id, a.xmin::text AS "rowVersion",
+    db.query(`SELECT a.id, a.xmin::text AS "rowVersion", a.xmin::text || ':' || s.xmin::text AS "linkVersion",
                      (COALESCE(s.start_time,a.start_time) AT TIME ZONE 'Europe/Budapest')::date::text AS day,
                      COALESCE(s.start_time,a.start_time) AS "startTime", COALESCE(r.time_precision,'exact') AS "timePrecision",
                      a.appointment_status AS status, a.appointment_type AS "appointmentType", a.completion_notes AS "completionNotes",
@@ -51,7 +53,8 @@ export async function retrospectiveAppointmentOptions(patientId: string) {
                      COALESCE((SELECT v.id FROM episode_visits v WHERE v.appointment_id=a.id LIMIT 1), w.visit_id) AS "visitId",
                      d.id AS "clinicianId", COALESCE(a.dentist_email,d.email) AS "dentistEmail",
                      r.recorded_at AS "recordedAt", r.clinical_minutes AS "clinicalMinutes", r.source,
-                     r.appointment_id IS NOT NULL AS documented
+                     r.appointment_id IS NOT NULL AS documented,
+                     ${UNASSIGNED_APPOINTMENT_SQL} AS unassigned
                 FROM appointments a
                 LEFT JOIN available_time_slots s ON s.id=a.time_slot_id
                 LEFT JOIN users d ON (d.email=a.dentist_email OR (a.dentist_email IS NULL AND d.id=s.user_id))
@@ -107,7 +110,8 @@ export async function recordRetrospectiveAppointment(
     if (c.existingAppointmentId) {
       const { rows: [a] } = await db.query(
         `SELECT a.*, a.xmin::text AS version, COALESCE(s.start_time,a.start_time) AS actual_start,
-                s.user_id AS slot_owner, r.appointment_id AS documented
+                s.user_id AS slot_owner, r.appointment_id AS documented,
+                ${UNASSIGNED_APPOINTMENT_SQL} AS unassigned
            FROM appointments a
            JOIN available_time_slots s ON s.id=a.time_slot_id
            LEFT JOIN retrospective_appointment_records r ON r.appointment_id=a.id
@@ -133,8 +137,24 @@ export async function recordRetrospectiveAppointment(
              OR (episode_id=$2 AND work_phase_code=$3 AND pathway_order_index=$4) LIMIT 1`,
           [a.id, a.episode_id, a.step_code, a.step_seq],
         );
-        if (a.work_phase_id || owner.rows.length) {
+        if (!a.unassigned || owner.rows.length) {
           throw new HttpError(409,'Ez az időpont kezelési lépéshez tartozik. Az eredményt a kezeléstervezőben rögzítsd.');
+        }
+      }
+      if (visit && !a.unassigned) {
+        // Direct documentation may resolve a real reservation on this phase.
+        // It must not bypass the link endpoint's protections for other owners.
+        const sameOwner = a.work_phase_id === visit.primary.id || visit.primary.appointment_id === a.id ||
+          visit.currentAppointmentId === a.id || (a.episode_id === c.episodeId &&
+            a.step_code === visit.primary.work_phase_code && a.step_seq === visit.primary.pathway_order_index);
+        if (!sameOwner) throw new HttpError(409,'Ez az időpont nem kapcsolható a kiválasztott lépéshez.');
+        if (a.slot_intent_id) {
+          const intent = await db.query(
+            `SELECT id FROM slot_intents WHERE id=$1 AND episode_id=$2
+               AND (work_phase_id=$3 OR (work_phase_id IS NULL AND step_code=$4 AND step_seq=$5)) FOR UPDATE`,
+            [a.slot_intent_id,c.episodeId,visit.primary.id,visit.primary.work_phase_code,visit.primary.pathway_order_index],
+          );
+          if (!intent.rows.length) throw new HttpError(409,'Az előjegyzés másik lépéshez tartozik.');
         }
       }
       if (visit && ((a.work_phase_id && a.work_phase_id !== visit.primary.id) ||
@@ -199,7 +219,9 @@ export async function recordRetrospectiveAppointment(
       [appointmentId,c.appointmentStatus,actor.email],
     );
     await syncRecallTaskForAppointmentStatus(db,{ appointmentId, oldStatus: null, newStatus: c.appointmentStatus });
-    if (visit) await saveRetrospectiveVisit(db,visit,appointmentId,actualStart,actor.email,failure);
+    if (visit) await saveRetrospectiveVisit(db,visit,appointmentId,actualStart,actor.email,{
+      status:c.appointmentStatus, reason:failure,
+    });
     await db.query('COMMIT');
     return { appointmentId, reused: !!c.existingAppointmentId };
   } catch (e) {

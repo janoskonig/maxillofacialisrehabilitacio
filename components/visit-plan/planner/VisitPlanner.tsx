@@ -3,11 +3,15 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle, ArrowRight, CalendarCheck2, CalendarClock, CalendarDays, Check, CheckCircle2,
-  ChevronDown, ChevronRight, Clock3, Flag, History, ListOrdered, Pencil, Printer, RotateCw, Stethoscope, X,
+  ChevronDown, ChevronRight, Clock3, Flag, History, Link2, ListOrdered, Pencil, Printer, RotateCw, Stethoscope, X,
 } from 'lucide-react';
 import { useRemoteData } from '@/hooks/useRemoteData';
 import { OutcomeDialog, Attempts } from './OutcomeDialog';
-import { needsOutcome, visitAttempts, type Documentation, type OutcomeOptions, type OutcomeInput } from './outcome';
+import { LinkAppointmentDialog } from './LinkAppointmentDialog';
+import {
+  needsOutcome, visitAttempts, unassignedAppointments, linkTargets, type LinkInput, type PreviousAppointment,
+  type Documentation, type OutcomeOptions, type OutcomeInput,
+} from './outcome';
 import { usePlannerSlots, type SlotSource } from './usePlannerSlots';
 import { SlotCalendar } from './SlotCalendar';
 import { Scope, type DentalStatus } from './Scope';
@@ -64,6 +68,7 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
   const [print, setPrint] = useState(false);
   const [gapEdit, setGapEdit] = useState<{ visit: PlannerVisit; value: string } | null>(null);
   const [recording, setRecording] = useState<PlannerVisit | null>(null);
+  const [linking, setLinking] = useState(false);
   const historyUrl = documentation?.patientId ? '/api/patients/' + encodeURIComponent(documentation.patientId) + '/historical-appointments' : null;
   const records = useRemoteData<OutcomeOptions>(historyUrl);
   const options = documentation?.sample ?? (Array.isArray(records.data?.appointments) && Array.isArray(records.data?.clinicians) ? records.data : undefined);
@@ -90,12 +95,35 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
   const moving = active.status === 'booked' && !past;
   const canRecord = documentation && active.phase && (active.status === 'open' || active.status === 'booked');
   const attempts = visitAttempts(options, active);
+  const unassigned = documentation ? unassignedAppointments(options, documentation.episodeId)
+    .filter(a => linkTargets(visits, a).length > 0) : [];
   const warning = selected && outsideWindow(selected, active);
   const doctor = selected?.dentistName || selected?.dentistEmail || provider;
   const isStale = review && (review.visit !== active || review.slot !== selected);
   const last = visits.filter(v => v.status !== 'skipped').pop();
   const conflict = preview.conflict && `A következő foglalásig nem marad meg a tervezett szünet. A fix időpont változatlan marad (${preview.conflict.title}, ${dateLabel(preview.conflict.actual!)}).`;
   const previous = visits.slice(0, index).reverse().find(v => v.status !== 'skipped');
+
+  async function link(input: LinkInput, appointment: PreviousAppointment) {
+    const target = visits.find(v => v.id === input.visitId);
+    if (!documentation || !target || target.phase?.id !== input.workPhaseId || input.episodeId !== documentation.episodeId) {
+      throw new Error('A terv megváltozott. Ellenőrizd a kiválasztott lépést.');
+    }
+    if (historyUrl) {
+      const result = await fetch(historyUrl + '/link', {
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+      });
+      const data = await result.json().catch(() => null);
+      if (!result.ok || data?.appointmentId !== appointment.id) throw new Error(data?.error || 'A hozzárendelés nem sikerült.');
+      records.retry();
+    }
+    setPicked(target.id);
+    setLinking(false);
+    setNotice({ error: false, message: target.title + ' · Időpont hozzárendelve. ' +
+      (appointment.status === 'completed' ? 'A lépés teljesült.' : appointment.status === 'unsuccessful'
+        ? 'A sikertelen próba megmaradt.' : 'Most rögzítheted az eredményt.') });
+    documentation.onLinked?.(input, appointment);
+  }
 
   async function record(input: OutcomeInput) {
     if (!documentation || !recording || active.id !== recording.id || active.phase?.id !== input.workPhaseId ||
@@ -154,6 +182,12 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
     {notice && <div className="vp-result" data-error={notice.error} role={notice.error ? 'alert' : 'status'}>
       {notice.error ? <AlertTriangle /> : <CheckCircle2 />}{notice.message}
       <button type="button" className="vp-icon" aria-label="Üzenet bezárása" onClick={() => setNotice(null)}><X /></button>
+    </div>}
+    {unassigned.length > 0 && <div className="vp-unassigned">
+      <span><CalendarClock />{unassigned.length} korábbi időpont kezelési lépés nélkül</span>
+      <button type="button" className="vp-secondary" onClick={() => setLinking(true)}>
+        <Link2 />Meglévő időpont hozzárendelése
+      </button>
     </div>}
     <div className="vp-columns">
       <div className="vp-plan vp-panel">
@@ -259,6 +293,9 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
       </div>
     </div>
     {actions?.(active)}
+    {linking && documentation && options && <LinkAppointmentDialog patientName={patientName} options={{ ...options, appointments: unassigned }}
+      episodeId={documentation.episodeId} visits={visits} initialVisitId={active.id} onSave={link}
+      onClose={() => { setLinking(false); if (historyUrl) records.retry(); }} />}
     {recording && documentation && <OutcomeDialog visit={recording} patientName={patientName}
       options={options} documentation={documentation} loading={!!historyUrl && records.status === 'loading'}
       onRetry={records.retry} onClose={() => setRecording(null)} onSave={record} />}

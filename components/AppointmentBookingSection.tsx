@@ -1190,7 +1190,9 @@ export function AppointmentBookingSection({
       )}
 
       {!isViewOnly&&patientId&&<div className="mb-4">
-        {showHistorical&&<HistoricalAppointmentForm patientId={patientId} episodeId={episodeId} onCancel={()=>setShowHistorical(false)} onSaved={async (id,status)=>{setShowHistorical(false);await refreshData();onBooked?.(status==='unsuccessful'?undefined:id);}}/>}
+        {showHistorical && <HistoricalAppointmentForm patientId={patientId} episodeId={episodeId} onCancel={() => setShowHistorical(false)}
+          onLinked={async () => { setShowHistorical(false); await refreshData(); onBooked?.(); }}
+          onSaved={async (id, status) => { setShowHistorical(false); await refreshData(); onBooked?.(status === 'unsuccessful' ? undefined : id); }} />}
       </div>}
       {!bookingOnly && appointmentGroups.map(group=>(
         <section className="mb-4" key={group.id} aria-label={group.title}>

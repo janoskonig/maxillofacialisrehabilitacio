@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { VisitPlanner } from '@/components/visit-plan/planner/VisitPlanner';
-import { toPlannerVisit } from '@/components/visit-plan/planner/live';
+import { plannerGroups, toPlannerVisit } from '@/components/visit-plan/planner/live';
 import { appointmentInstant, type OutcomeInput, type PreviousAppointment } from '@/components/visit-plan/planner/outcome';
 import type { PlannerVisit } from '@/components/visit-plan/planner/model';
 import { buildVisitGroups, mapWorkPhaseApiToEpisodeStep } from '@/components/visit-plan/visit-plan-types';
@@ -260,5 +260,89 @@ describe('Korábbi alkalmak a kezelési tervben', () => {
     expect(appointmentInstant('2026-03-29', '03:00')).toBe('2026-03-29T01:00:00.000Z');
     expect(appointmentInstant('2026-10-25', '03:00')).toBe('2026-10-25T02:00:00.000Z');
     expect(appointmentInstant('2026-07-14', '00:15')).toBe('2026-07-13T22:15:00.000Z');
+  });
+});
+
+describe('Meglévő időpont hozzárendelése', () => {
+  const available: PreviousAppointment = { ...prior, unassigned: true, linkVersion: '1292:42', workPhaseId: null, visitId: null, episodeId: null };
+  const failed: PreviousAppointment = { ...available, id: 'failed', episodeId, documented: true,
+    status: 'unsuccessful', unsuccessfulReason: 'Laborhiba', completionNotes: 'Második próba kell.' };
+  const linkButton = 'Meglévő időpont hozzárendelése';
+  const saveLink = 'Hozzárendelés';
+  async function renderList(appointments: PreviousAppointment[], visits: PlannerVisit[] = [open], conflict = false) {
+    const post = vi.fn(async (body: { existingAppointmentId: string }) => conflict
+      ? Response.json({ error: 'Az időpont megváltozott.' }, { status: 409 })
+      : Response.json({ appointmentId: body.existingAppointmentId }));
+    const get = vi.fn(async () => Response.json({ clinicians: [{ id: clinicianId, name: 'Dr. Minta' }], appointments }));
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === historyUrl + '/link' && init?.method === 'POST') return post(JSON.parse(String(init.body)));
+      if (url === historyUrl && !init?.method) return get();
+      throw new Error('Váratlan kérés ' + url);
+    }));
+    const onSaved = vi.fn(), onLinked = vi.fn();
+    render(<VisitPlanner visits={visits} patientName="Teszt" treatment="Pótlás"
+      documentation={{ patientId: 'patient', episodeId, onSaved, onLinked }}
+      loadSlots={async () => []} onEdit={vi.fn()} onBook={vi.fn()} />);
+    await act(async () => {});
+    return { post, get, onLinked, onSaved };
+  }
+
+  it('keeps the editor intact but excludes vacated placeholders from treatment progress', () => {
+    const empty = { id: 'empty', seq: 1, label: null, daysOffset: 7, plannedDurationMinutes: null,
+      appointmentId: null, appointmentStart: null, appointmentEnd: null, appointmentStatus: null };
+    const { groups } = buildVisitGroups([], [empty, { ...empty, id: 'named', label: 'Konzultáció' },
+      { ...empty, id: 'booked', appointmentId: prior.id }, { ...empty, id: 'planned', plannedDurationMinutes: 45 }]);
+    expect(plannerGroups(groups).map(g => g.visit.id)).toEqual(['named', 'booked', 'planned']);
+    expect(groups).toHaveLength(4);
+  });
+
+  it('only offers server-confirmed, unassigned appointments for this treatment', async () => {
+    await renderList([prior, { ...available, episodeId: 'other' }, { ...available, status: 'cancelled_by_patient' },
+      { ...available, status: 'no_show' }, { ...available, unassigned: false }, { ...available, linkVersion: undefined }]);
+    expect(screen.queryByRole('button', { name: linkButton })).toBeNull();
+  });
+
+  it('links an open booking from an empty visit without posting a result or creating a duplicate', async () => {
+    const placeholder = { ...available, visitId: 'empty-visit' };
+    const { post, get, onLinked, onSaved } = await renderList([placeholder]);
+    click(linkButton);
+    expect(screen.getByRole('dialog')).toHaveTextContent('Dr. Minta');
+    expect(screen.getByRole('dialog')).toHaveTextContent('Lezárandó');
+    expect(post).not.toHaveBeenCalled();
+    click(saveLink);
+    await waitFor(() => expect(onLinked).toHaveBeenCalledTimes(1));
+    expect(post.mock.calls[0][0]).toEqual({ episodeId, visitId, workPhaseId, existingAppointmentId: prior.id, expectedVersion: '1292:42' });
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows existing documentation, selects a different phase and preserves a booked retry', async () => {
+    const retry = { ...overdue, id: 'later', actual: '2027-01-05T10:00:00Z', phase: { ...open.phase!, id: 'repeat' } };
+    const { post, onLinked } = await renderList([available, failed], [open, retry]);
+    click(linkButton);
+    expect(button(saveLink)).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: /Sikertelen$/ }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Laborhiba');
+    expect(screen.getByRole('dialog')).toHaveTextContent('Második próba kell.');
+    enter('Kezelési lépés', retry.id);
+    expect(screen.getByRole('dialog')).toHaveTextContent('A későbbi foglalás változatlan');
+    click(saveLink);
+    await waitFor(() => expect(onLinked).toHaveBeenCalledTimes(1));
+    expect(post.mock.calls[0][0]).toEqual({ episodeId, visitId: retry.id, workPhaseId: 'repeat',
+      existingAppointmentId: failed.id, expectedVersion: '1292:42' });
+  });
+
+  it('never applies a completed outcome to an occupied step and surfaces a stale write', async () => {
+    const { onLinked } = await renderList([{ ...available, status: 'completed', documented: true, completionNotes: 'Elkészült.' }],
+      [overdue, { ...open, id: 'other', title: 'Másik' }], true);
+    click(linkButton);
+    expect(screen.getByRole('dialog')).toHaveTextContent('Elkészült.');
+    expect(button(saveLink)).toBeDisabled();
+    expect(screen.getAllByRole('option')).toHaveLength(2);
+    enter('Kezelési lépés', 'other');
+    click(saveLink);
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Az időpont megváltozott.'));
+    expect(onLinked).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 });

@@ -70,36 +70,48 @@ export async function lockRetrospectiveVisit(
     if (otherOwner.rows.length) throw new HttpError(409, 'Az időpont egy másik alkalomhoz vagy munkafázishoz tartozik.');
   }
   const attempt = await nextAttemptNumber(db, episodeId, primary.work_phase_code, primary.id);
-  return { episodeId, visitId, primary, members, attempt, keepBooking };
+  return { episodeId, visitId, primary, members, attempt, keepBooking, currentAppointmentId: visit.appointment_id };
 }
 
 export async function saveRetrospectiveVisit(
   db: PoolClient, visit: Awaited<ReturnType<typeof lockRetrospectiveVisit>>,
-  appointmentId: string, occurredAt: Date, changedBy: string, failureReason: string | null,
+  appointmentId: string, occurredAt: Date, changedBy: string,
+  outcome: { status: 'completed' | 'unsuccessful' | null; reason?: string | null; linkOnly?: boolean },
 ) {
   const { episodeId, visitId, members, primary, keepBooking } = visit;
+  const failed = outcome.status === 'unsuccessful';
+  const completed = outcome.status === 'completed';
+  const audit = [
+    outcome.linkOnly ? 'Korábbi időpont kapcsolása' : 'Korábbi alkalom rögzítése',
+    appointmentId,
+    completed ? 'Sikeres' : failed ? 'Sikertelen próba' : 'Eredmény még nincs rögzítve',
+    failed && (outcome.reason?.trim() || 'Korábbi indok nincs rögzítve'),
+    keepBooking && 'Az újabb foglalás megmaradt',
+  ].filter(Boolean).join(' · ');
   if (keepBooking) {
     await insertWorkPhaseAudit(db, {
       episodeWorkPhaseId: primary.id, episodeId, oldStatus: primary.status, newStatus: primary.status, changedBy,
-      reason: 'Korábbi sikertelen próba, az újabb foglalás megmaradt · ' + failureReason,
+      reason: audit,
     });
     return;
   }
-  const status = failureReason ? 'pending' : 'completed';
-  const appointmentLink = failureReason ? null : appointmentId;
+  const appointmentLink = failed ? null : appointmentId;
   await db.query('UPDATE episode_visits SET appointment_id=$1 WHERE id=$2', [appointmentLink, visitId]);
   for (const phase of members) {
+    // Only the primary owns a booking. Merged members stay pending until
+    // an outcome has actually been documented.
+    const status = completed ? 'completed' : !failed && phase.id === primary.id ? 'scheduled' : 'pending';
     await db.query(
       `UPDATE episode_work_phases SET status=$1, completed_at=$2, appointment_id=$3 WHERE id=$4`,
-      [status, failureReason ? null : occurredAt, phase.id === primary.id ? appointmentLink : null, phase.id],
+      [status, completed ? occurredAt : null, phase.id === primary.id ? appointmentLink : null, phase.id],
     );
     await insertWorkPhaseAudit(db, {
       episodeWorkPhaseId: phase.id, episodeId, oldStatus: phase.status, newStatus: status, changedBy,
-      reason: failureReason ? 'Sikertelen próba · ' + failureReason : 'Korábbi teljesítés · ' + appointmentId,
+      reason: audit,
     });
   }
 
-  if (!failureReason) {
+  if (!failed) {
     await db.query(
       `UPDATE slot_intents SET state='expired', updated_at=now()
         WHERE episode_id=$1 AND state='open' AND work_phase_id=ANY($2::uuid[])`,
@@ -109,7 +121,7 @@ export async function saveRetrospectiveVisit(
   // Internal scheduling outbox only. No bookings, email or patient push.
   await db.query(
     `INSERT INTO scheduling_events (entity_type, entity_id, event_type)
-     VALUES ('appointment',$1,'status_changed'), ('episode',$2,'REPROJECT_INTENTS')`,
-    [appointmentId, episodeId],
+     VALUES ('appointment',$1,$3), ('episode',$2,'REPROJECT_INTENTS')`,
+    [appointmentId, episodeId, outcome.linkOnly ? 'work_phase_linked' : 'status_changed'],
   );
 }
