@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { afterEach, describe, expect, it } from 'vitest';
-import { GET } from '@/app/api/recommendations/intake/route';
+import { GET, POST } from '@/app/api/recommendations/intake/route';
 import { getDbPool } from '@/lib/db';
 import { authedRequest, type TestAuthUser } from './helpers/auth';
 import {
@@ -10,7 +10,8 @@ import {
 
 const url = 'http://test.local/api/recommendations/intake';
 const details = 'scope=all&details=1';
-type QueueRow = { rank: number; patientId: string; patientName: string };
+type Entry = { patientId: string; version: string };
+type QueueRow = Entry & { rank: number; patientName: string };
 
 afterEach(cleanupCreated);
 
@@ -196,10 +197,133 @@ describe('GET /api/recommendations/intake', () => {
     for (const summary of summaries) {
       expect(summary.waitingCount).toBeGreaterThan(0);
       expect(summary).not.toHaveProperty('rows');
+      expect(summary).not.toHaveProperty('completedRows');
       expect(JSON.stringify(summary)).not.toContain(patientId);
       expect(JSON.stringify(summary)).not.toContain('Csak jogosultaknak');
     }
     expect((await GET(await authedRequest(`${url}?${details}`, { user: technician }))).status).toBe(403);
     expect((await GET(new NextRequest(url))).status).toBe(401);
+  });
+});
+
+describe('POST /api/recommendations/intake', () => {
+  const entries = (rows: Entry[], ...ids: string[]) => ids.map(id => {
+    const { patientId, version } = rows.find(row => row.patientId === id)!;
+    return { patientId, version };
+  });
+  async function change(user: TestAuthUser, action: string, entries: Entry[]) {
+    return (await POST(await authedRequest(url, { user, method: 'POST', body: { action, entries } }))).status;
+  }
+
+  it('marks a batch for the whole team and restores the original order without changing clinical records', async () => {
+    const doctor = await staff();
+    const admin = await staff('admin');
+    const quick = await register('Gyorsfelvétel', 60);
+    const multiple = await register('Két előkészítés', 40);
+    await open(multiple, 'STAGE_2');
+    await open(multiple, 'STAGE_4');
+    const next = await register('Utánuk vár', 5);
+    const clinicalState = async () => (await getDbPool().query(
+      `SELECT p.id, p.intake_status, e.id AS episode_id, e.status, e.closed_at, s.stage_code
+       FROM patients p LEFT JOIN patient_episodes e ON e.patient_id = p.id
+       LEFT JOIN stage_events s ON s.episode_id = e.id
+       WHERE p.id = ANY($1::uuid[]) ORDER BY p.id, e.id, s.id`, [[quick, multiple]],
+    )).rows;
+    const original = await clinicalState();
+    const before = await read(doctor);
+    const batch = entries(before.rows, quick, multiple);
+    expect(await change(doctor, 'complete', batch)).toBe(200);
+    const after = await read(admin);
+    expect(after).toMatchObject({
+      waitingCount: before.waitingCount - 2, activeCount: before.activeCount,
+      blockedCount: before.blockedCount, bookedCount: before.bookedCount,
+    });
+    expect(after.rows.find((r: QueueRow) => r.patientId === next).rank)
+      .toBe(before.rows.find((r: QueueRow) => r.patientId === next).rank - 2);
+    for (const patientId of [quick, multiple]) {
+      expect(after.rows).not.toContainEqual(expect.objectContaining({ patientId }));
+      expect(after.completedRows).toContainEqual(expect.objectContaining({
+        patientId, patientName: expect.any(String), markedAt: expect.any(String), version: expect.any(String),
+      }));
+    }
+    const summary = await read(doctor, 'scope=all');
+    expect(summary).toMatchObject({ waitingCount: after.waitingCount, estimate: after.estimate });
+    expect(summary).not.toHaveProperty('completedRows');
+    expect(await clinicalState()).toEqual(original);
+    expect(await change(admin, 'restore', entries(after.completedRows, quick, multiple))).toBe(200);
+    const restored = await read(doctor);
+    expect(restored.rows.map((r: QueueRow) => r.patientId)).toEqual(before.rows.map((r: QueueRow) => r.patientId));
+    expect(restored.completedRows).toEqual(before.completedRows);
+    expect(await clinicalState()).toEqual(original);
+  });
+
+  it('rejects the entire stale batch and never hides a new episode behind an earlier mark', async () => {
+    const doctor = await staff();
+    const quick = await register('Visszatérő');
+    const started = await register('Időközben elkezdte');
+    const episode = await open(started);
+    const batch = entries((await read(doctor)).rows, quick, started);
+    await stage(started, episode, 'STAGE_5');
+    expect(await change(doctor, 'complete', batch)).toBe(409);
+    expect((await read(doctor)).rows).toContainEqual(expect.objectContaining({ patientId: quick }));
+    expect(await change(doctor, 'complete', [batch[0]])).toBe(200);
+    const undo = entries((await read(doctor)).completedRows, quick);
+    await open(quick);
+    expect((await read(doctor)).rows).toContainEqual(expect.objectContaining({ patientId: quick }));
+    expect(await change(doctor, 'complete', [batch[0]])).toBe(409);
+    expect(await change(doctor, 'restore', undo)).toBe(409);
+  });
+
+  it('undoes only the last mark when the patient returns with another open episode', async () => {
+    const doctor = await staff();
+    const patientId = await register('Újabb kezelés');
+    const first = await open(patientId);
+    const original = entries((await read(doctor)).rows, patientId);
+    expect(await change(doctor, 'complete', original)).toBe(200);
+    const second = await open(patientId);
+    const returned = entries((await read(doctor)).rows, patientId);
+    expect(await change(doctor, 'complete', returned)).toBe(200);
+    expect(await change(doctor, 'restore', entries((await read(doctor)).completedRows, patientId))).toBe(200);
+    const marks = await getDbPool().query(
+      `SELECT episode_id, restored_at IS NOT NULL AS restored FROM intake_completions
+       WHERE patient_id = $1 ORDER BY restored_at NULLS FIRST`, [patientId],
+    );
+    expect(marks.rows).toEqual([
+      { episode_id: first, restored: false }, { episode_id: second, restored: true },
+    ]);
+    expect((await read(doctor)).rows).toContainEqual(expect.objectContaining({ patientId }));
+    expect(await change(doctor, 'complete', original)).toBe(409);
+    expect(await change(doctor, 'complete', returned)).toBe(409);
+  });
+
+  it('leaves a blocked episode untouched while marking and restoring the eligible one', async () => {
+    const doctor = await staff();
+    const patientId = await register('Részben akadályozott');
+    const blocked = await open(patientId);
+    const eligible = await open(patientId);
+    await getDbPool().query(
+      `INSERT INTO episode_blocks (episode_id, key, active, expected_unblock_date)
+       VALUES ($1, 'WAIT_QUOTE', true, now() + interval '1 day')`, [blocked],
+    );
+    expect(await change(doctor, 'complete', entries((await read(doctor)).rows, patientId))).toBe(200);
+    const marks = await getDbPool().query('SELECT episode_id FROM intake_completions WHERE patient_id = $1', [patientId]);
+    expect(marks.rows).toEqual([{ episode_id: eligible }]);
+    expect(await change(doctor, 'restore', entries((await read(doctor)).completedRows, patientId))).toBe(200);
+    expect((await read(doctor)).rows).toContainEqual(expect.objectContaining({ patientId }));
+  });
+
+  it('denies unauthorized writes and rejects malformed or duplicate selections', async () => {
+    const doctor = await staff();
+    const patientId = await register('Védett bejegyzés');
+    const batch = entries((await read(doctor)).rows, patientId);
+    expect((await POST(new NextRequest(url, { method: 'POST' }))).status).toBe(401);
+    for (const user of [await staff('technikus'), await staff('beutalo_orvos'), { ...doctor, restrictedView: true }]) {
+      expect(await change(user, 'complete', batch)).toBe(403);
+      expect(await change(user, 'restore', batch)).toBe(403);
+    }
+    expect(await change(doctor, 'delete', batch)).toBe(400);
+    expect(await change(doctor, 'complete', [])).toBe(400);
+    expect(await change(doctor, 'complete', [...batch, ...batch])).toBe(400);
+    expect((await read(doctor)).rows).toContainEqual(expect.objectContaining({ patientId }));
   });
 });

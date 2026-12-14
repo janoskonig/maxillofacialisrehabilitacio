@@ -1,13 +1,13 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { IntakeRecommendationBadge, IntakeWaitingList } from '@/components/widgets/IntakeRecommendationBadge';
 import { projectIntake } from '@/lib/intake/queue';
 
 const projection = projectIntake({
   today: '2026-03-01', userId: 'doctor', doctorIds: ['doctor'], personal: false, details: true,
   patients: ['Minta Pál', 'Teszt Anna', 'Példa Béla', 'Próba Éva'].map((patientName, index) => ({
-    patientId: String(index), patientName, providerId: null, providerName: null,
+    patientId: String(index), version: 'v' + index, markedAt: null, patientName, providerId: null, providerName: null,
     waitingSince: '2026-02-01', startedOn: null, bookedOn: null, lastBooking: null, blocked: false,
   })),
 });
@@ -57,4 +57,60 @@ it('offers a retry instead of displaying a stale recommendation during rollout',
   render(<IntakeRecommendationBadge scope="all" refreshKey={0} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Újrapróbálás' }));
   expect(await screen.findByRole('link', { name: /10–14 hét múlva/ })).toBeVisible();
+});
+
+it('confirms the entire selection across searches, persists only patient IDs and versions, and restores a row', async () => {
+  const { rows = [] } = projection;
+  const completedRows = rows.slice(0, 2).map(({ patientName, patientId, waitingSince, providerName }) => ({
+    patientId, patientName, waitingSince, providerName, version: 'done' + patientId, markedAt: '2026-03-01T10:00:00Z',
+  }));
+  const after = { ...projection, rows: rows.slice(2), completedRows, waitingCount: 2 };
+  const request = vi.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => projection })
+    .mockResolvedValueOnce({ ok: true })
+    .mockResolvedValueOnce({ ok: true, json: async () => after })
+    .mockResolvedValueOnce({ ok: true })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ ...after, completedRows: completedRows.slice(1) }) });
+  vi.stubGlobal('fetch', request);
+  render(<IntakeWaitingList />);
+  fireEvent.click(await screen.findByRole('checkbox', { name: /Minta Pál/ }));
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Anna' } });
+  fireEvent.click(screen.getByRole('checkbox', { name: /Teszt Anna/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Késznek jelölés' }));
+  expect(screen.getByRole('dialog')).toHaveTextContent('Minta Pál');
+  expect(screen.getByRole('dialog')).toHaveTextContent('Teszt Anna');
+  expect(request).toHaveBeenCalledTimes(1);
+  fireEvent.click(within(screen.getByRole('dialog')).getByText('Késznek jelölés'));
+  await screen.findByRole('button', { name: 'Kész · 2' });
+  expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({
+    action: 'complete', entries: [{ patientId: '0', version: 'v0' }, { patientId: '1', version: 'v1' }],
+  });
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Kész · 2' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Visszaállítás · Minta Pál' }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByText('Visszaállítás'));
+  await screen.findByRole('button', { name: 'Kész · 1' });
+  expect(JSON.parse(request.mock.calls[3][1].body)).toEqual({
+    action: 'restore', entries: [{ patientId: '0', version: 'done0' }],
+  });
+  expect(screen.queryByText('Minta Pál')).not.toBeInTheDocument();
+});
+
+it('cancels without writing and reloads a changed queue after a conflict', async () => {
+  const request = vi.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => projection })
+    .mockResolvedValueOnce({ ok: false, status: 409 })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ ...projection, rows: [] }) });
+  vi.stubGlobal('fetch', request);
+  render(<IntakeWaitingList />);
+  const button = await screen.findByRole('button', { name: 'Késznek jelölés · Teszt Anna' });
+  fireEvent.click(button);
+  fireEvent.click(screen.getByText('Mégse'));
+  expect(request).toHaveBeenCalledTimes(1);
+  fireEvent.click(button);
+  fireEvent.click(within(screen.getByRole('dialog')).getByText('Késznek jelölés'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('megváltozott');
+  expect(await screen.findByText(/Jelenleg senki/)).toBeVisible();
+  expect(request.mock.calls[1][1].method).toBe('POST');
+  expect(request).toHaveBeenCalledTimes(3);
 });

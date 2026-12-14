@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, CalendarClock, RefreshCw, Search } from 'lucide-react';
-import type { IntakeEstimate, IntakeRecommendationResponse } from '@/lib/forecast-types';
+import { ArrowRight, CalendarClock, Check, RefreshCw, Search, Undo2 } from 'lucide-react';
+import { IntakeSelectionDialog } from './IntakeSelectionDialog';
+import { MAX_INTAKE_SELECTION, type IntakeCompletedRow, type IntakeQueueRow, type IntakeEstimate, type IntakeRecommendationResponse } from '@/lib/forecast-types';
 import type { PatientScope } from '@/lib/patient-list-filters';
 import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 
@@ -32,13 +33,15 @@ function waitLabel(estimate: IntakeEstimate | null) {
 
 function useIntake(scope: PatientScope, details: boolean, refreshKey = 0) {
   const [data, setData] = useState<IntakeRecommendationResponse | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     setFailed(false);
-    setData(null);
+    setRefreshing(true);
+    if (!details) setData(null);
     async function load() {
       try {
         const response = await fetch(`/api/recommendations/intake?scope=${scope}${details ? '&details=1' : ''}`, {
@@ -49,13 +52,15 @@ function useIntake(scope: PatientScope, details: boolean, refreshKey = 0) {
         if (typeof result?.waitingCount !== 'number' || !('estimate' in result)) throw new Error();
         if (!signal.aborted) setData(result);
       } catch {
-        if (!signal.aborted) setFailed(true);
+        if (!signal.aborted) { setFailed(true); setData(null); }
+      } finally {
+        if (!signal.aborted) setRefreshing(false);
       }
     }
     void load();
     return () => controller.abort();
   }, [scope, details, refreshKey, revision]);
-  return { data, failed, reload: () => setRevision(v => v + 1) };
+  return { data, failed, refreshing, reload: () => setRevision(v => v + 1) };
 }
 
 function Retry({ reload }: { reload: () => void }) {
@@ -88,13 +93,10 @@ export function IntakeRecommendationBadge({ scope, refreshKey }: { scope: Patien
 export function IntakeWaitingList() {
   const [scope, setScope] = useState<PatientScope>(() =>
     typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('scope') === 'mine' ? 'mine' : 'all');
-  const [search, setSearch] = useState('');
-  const { data, failed, reload } = useIntake(scope, true);
+  const { data, failed, reload, refreshing } = useIntake(scope, true);
   if (failed) return <Retry reload={reload} />;
   if (!data) return <p role="status" className="text-sm">Várólista betöltése…</p>;
 
-  const term = search.trim().toLocaleLowerCase('hu');
-  const rows = data.rows?.filter(row => row.patientName.toLocaleLowerCase('hu').includes(term));
   const personal = data.viewMode === 'PERSONAL';
   return (
     <section className="space-y-3" aria-label="Kezdésre váró betegek">
@@ -141,48 +143,149 @@ export function IntakeWaitingList() {
           </div>
         </details>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold">Közös várólista</h2>
-        <button type="button" onClick={reload} className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-medical-primary dark:text-teal-300">
-          <RefreshCw className="h-4 w-4" aria-hidden /> Frissítés
-        </button>
-      </div>
-      {!rows ? <p className="text-sm">Ebben a nézetben csak az összesítés érhető el.</p> : <>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="max-w-lg text-xs text-gray-600 dark:text-gray-400 sm:text-sm">A sorrendet a regisztráció ideje adja. A várható kezdés a kijelölt orvos szabad helyeitől is függ.</p>
-          <label className="relative w-full sm:max-w-xs">
-            <Search className="absolute left-3 top-3 h-4 w-4 text-gray-500" aria-hidden />
-            <input type="search" className="form-input min-h-11 pl-10 text-base" aria-label="Keresés a várólistán" placeholder="Beteg neve" value={search} onChange={event => setSearch(event.target.value)} />
-          </label>
-        </div>
-        {!rows.length ? <p className="py-4 text-center text-sm text-gray-500">{term ? 'Nincs ilyen nevű beteg a várólistán.' : 'Jelenleg senki sem vár kezeléskezdésre.'}</p> :
-          <ol className="divide-y divide-gray-100 overflow-hidden rounded-xl border border-gray-200 bg-white dark:divide-gray-800 dark:border-gray-800 dark:bg-gray-900">
-            {rows.map(row => (
-              <li key={row.patientId} value={row.rank} className="flex items-center pr-2">
-                <Link prefetch={false} href={`/patients/${row.patientId}/view`} className="grid min-w-0 flex-1 grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 p-3 text-sm hover:bg-gray-50 dark:hover:bg-gray-800 sm:grid-cols-[3rem_minmax(0,1fr)_minmax(0,1fr)_auto] sm:p-4">
-                  <span className="self-start font-semibold tabular-nums text-gray-500">{row.rank}.</span>
-                  <span className="min-w-0 break-words">
-                    <strong className="text-medical-primary dark:text-teal-300">{row.patientName}</strong>
-                    <span className="mt-0.5 block text-xs text-gray-600 dark:text-gray-400">
-                      {row.waitingSince ? `Sorban áll ${dateFormat.format(new Date(row.waitingSince))} óta` : 'Ismeretlen felvételi dátum'}
-                    </span>
-                    <span className="block text-xs text-gray-600 dark:text-gray-400">{row.providerName ?? 'Nincs kijelölt orvos'}</span>
-                  </span>
-                  <span className="col-start-2 sm:col-start-3">
-                    <span className="sr-only">Becsült kezdés </span>
-                    <span className="font-medium">{waitLabel(row.estimate)}</span>
-                    {row.estimate && <span className="block text-xs text-gray-600 dark:text-gray-400">{dates(row.estimate)}</span>}
-                  </span>
-                  <ArrowRight className="col-start-3 row-start-1 h-4 w-4 text-gray-400 sm:col-start-4" aria-hidden />
-                </Link>
-                <Link prefetch={false} href={treatmentPlannerHref(row.patientId)} aria-label={`Tervező · ${row.patientName}`}
-                  className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 text-sm font-medium text-medical-primary hover:bg-teal-50 dark:text-teal-300 dark:hover:bg-teal-950">
-                  <CalendarClock className="h-4 w-4" aria-hidden /><span className="hidden sm:inline">Tervező</span>
-                </Link>
-              </li>
-            ))}
-          </ol>}
-      </>}
+      {!data.rows ? <>
+        <ListHeader refreshing={refreshing} onRefresh={reload} />
+        <p className="text-sm">Ebben a nézetben csak az összesítés érhető el.</p>
+      </> :
+        <PatientRows rows={data.rows} completed={data.completedRows} reload={reload} refreshing={refreshing} />}
     </section>
   );
+}
+
+const markedDate = new Intl.DateTimeFormat('hu-HU', {
+  year: 'numeric', month: 'short', day: 'numeric', timeZone: 'Europe/Budapest',
+});
+type PatientRow = IntakeQueueRow | IntakeCompletedRow;
+
+function ListHeader({ refreshing, onRefresh }: { refreshing: boolean; onRefresh: () => void }) {
+  return <div className="flex flex-wrap items-center justify-between gap-2">
+    <h2 className="text-lg font-semibold">Közös várólista</h2>
+    <button type="button" disabled={refreshing} onClick={onRefresh}
+      className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-medical-primary dark:text-teal-300">
+      <RefreshCw className={refreshing ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} aria-hidden /> Frissítés
+    </button>
+  </div>;
+}
+
+function PatientRows({ rows, completed, reload, refreshing }: {
+  rows: IntakeQueueRow[];
+  completed?: IntakeCompletedRow[];
+  reload: () => void;
+  refreshing: boolean;
+}) {
+  const [restore, setRestore] = useState(false);
+  const [search, setSearch] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
+  const [confirm, setConfirm] = useState<PatientRow[]>([]);
+  const [notice, setNotice] = useState('');
+  const [conflict, setConflict] = useState(false);
+  const all: PatientRow[] = restore ? completed ?? [] : rows;
+  const term = search.trim().toLocaleLowerCase('hu');
+  const visible = all.filter(p => p.patientName.toLocaleLowerCase('hu').includes(term));
+  const checked = all.filter(p => selected.includes(p.patientId));
+  const editable = completed !== undefined;
+  const Icon = restore ? Undo2 : Check;
+  const action = restore ? 'Visszaállítás' : 'Késznek jelölés';
+
+  useEffect(() => { setSelected([]); }, [rows]);
+
+  function reset() {
+    setSelected([]);
+    setNotice('');
+    setConflict(false);
+  }
+
+  function saved(stale: boolean) {
+    setConflict(stale);
+    setNotice(stale ? 'A lista közben megváltozott. Nem mentettünk módosítást. Ellenőrizd a friss listát.' :
+      restore ? `${confirm.length} beteg visszakerült a várólistára.` :
+        `${confirm.length} beteg átkerült a Kész listára.`);
+    setConfirm([]);
+    setSelected([]);
+    reload();
+  }
+
+  return <>
+    <ListHeader refreshing={refreshing} onRefresh={() => { reset(); reload(); }} />
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      {editable && <div role="group" aria-label="Várólista állapota" className="inline-flex rounded-lg bg-gray-200/70 p-1 text-sm dark:bg-gray-800">
+        {[false, true].map(done => <button key={String(done)} type="button" aria-pressed={restore === done}
+          onClick={() => { if (restore !== done) { reset(); setRestore(done); } }}
+          className={`min-h-10 rounded-md px-3 font-medium ${restore === done ? 'bg-white text-medical-primary shadow-sm dark:bg-gray-700 dark:text-teal-300' : 'text-gray-600 dark:text-gray-300'}`}>
+          {done ? 'Kész' : 'Várakozók'} · {done ? completed.length : rows.length}
+        </button>)}
+      </div>}
+      <label className="relative w-full sm:max-w-xs">
+        <Search className="absolute left-3 top-3 h-4 w-4 text-gray-500" aria-hidden />
+        <input type="search" className="form-input min-h-11 pl-10 text-base" aria-label="Keresés a várólistán" placeholder="Beteg neve"
+          value={search} onChange={event => setSearch(event.target.value)} />
+      </label>
+    </div>
+    <p className="text-xs text-gray-600 dark:text-gray-400 sm:text-sm">
+      {restore ? 'Itt a várólistán késznek jelölt betegek láthatók. A dátum a jelölés napja.' :
+        'A sorrendet a regisztráció ideje adja. A várható kezdés a kijelölt orvos szabad helyeitől is függ.'}
+      {editable && all.length > 1 && ' Több beteget is kijelölhetsz.'}
+    </p>
+    {notice && <p role={conflict ? 'alert' : 'status'} className={`rounded-lg p-3 text-sm ${conflict
+      ? 'bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-100'
+      : 'bg-teal-50 text-teal-900 dark:bg-teal-950 dark:text-teal-100'}`}>{notice}</p>}
+    {!visible.length ? <p className="py-4 text-center text-sm text-gray-500">
+      {term ? 'Nincs ilyen nevű beteg ezen a listán.' : restore ? 'Még senkit sem jelöltetek késznek.' : 'Jelenleg senki sem vár kezeléskezdésre.'}
+    </p> :
+      <ol aria-busy={refreshing} className="divide-y divide-gray-100 overflow-hidden rounded-xl border border-gray-200 bg-white dark:divide-gray-800 dark:border-gray-800 dark:bg-gray-900">
+        {visible.map(row => {
+          const picked = selected.includes(row.patientId);
+          const waiting = 'rank' in row;
+          return <li key={row.patientId} value={waiting ? row.rank : undefined}
+            className={`flex items-center pr-2 text-sm ${picked ? 'bg-teal-50 dark:bg-teal-950' : ''}`}>
+            {editable && <label className="flex min-h-11 w-10 shrink-0 cursor-pointer items-center justify-center sm:w-12">
+              <input type="checkbox" className="h-5 w-5 accent-teal-700" checked={picked}
+                disabled={refreshing || (!picked && selected.length >= MAX_INTAKE_SELECTION)}
+                aria-label={`Kijelölés · ${row.patientName}`}
+                onChange={() => {
+                  setNotice('');
+                  setSelected(prev => picked ? prev.filter(id => id !== row.patientId) : [...prev, row.patientId]);
+                }} />
+            </label>}
+            <Link prefetch={false} href={`/patients/${row.patientId}/view`}
+              className="grid min-w-0 flex-1 grid-cols-1 items-center gap-x-2 gap-y-1 px-1 py-3 hover:bg-gray-50 dark:hover:bg-gray-800 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_auto] sm:py-4">
+              <span className="min-w-0 break-words">
+                {waiting && <span className="mr-1.5 font-semibold tabular-nums text-gray-500">{row.rank}.</span>}
+                <strong className="text-medical-primary dark:text-teal-300">{row.patientName}</strong>
+                <span className="mt-0.5 block text-xs text-gray-600 dark:text-gray-400">
+                  {row.waitingSince ? `${waiting ? 'Sorban áll' : 'Jelentkezett'} ${dateFormat.format(new Date(row.waitingSince))}${waiting ? ' óta' : ''}` : 'Ismeretlen felvételi dátum'}
+                </span>
+                <span className="block text-xs text-gray-600 dark:text-gray-400">{row.providerName ?? 'Nincs kijelölt orvos'}</span>
+              </span>
+              {waiting ? <span>
+                <span className="sr-only">Becsült kezdés </span>
+                <span className="font-medium">{waitLabel(row.estimate)}</span>
+                {row.estimate && <span className="block text-xs text-gray-600 dark:text-gray-400">{dates(row.estimate)}</span>}
+              </span> : <span className="text-sm font-medium text-teal-800 dark:text-teal-300">Kész · {markedDate.format(new Date(row.markedAt))}</span>}
+              <ArrowRight className="hidden h-4 w-4 text-gray-400 sm:block" aria-hidden />
+            </Link>
+            <div className="ml-1 flex shrink-0 flex-col items-center gap-1 lg:flex-row-reverse lg:gap-3">
+              {editable && <button type="button" disabled={refreshing || checked.length > 0}
+                aria-label={`${action} · ${row.patientName}`} onClick={() => setConfirm([row])}
+                className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-teal-200 px-2 font-medium text-teal-800 hover:bg-teal-50 disabled:opacity-40 dark:border-teal-800 dark:text-teal-300 dark:hover:bg-teal-950 sm:px-3">
+                <Icon className="h-4 w-4" aria-hidden />{restore ? 'Vissza' : 'Kész'}
+              </button>}
+              {waiting && <Link prefetch={false} href={treatmentPlannerHref(row.patientId)} aria-label={`Tervező · ${row.patientName}`}
+                className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-lg text-sm font-medium text-medical-primary hover:bg-teal-50 dark:text-teal-300 dark:hover:bg-teal-950">
+                <CalendarClock className="h-4 w-4" aria-hidden /><span className="hidden sm:inline">Tervező</span>
+              </Link>}
+            </div>
+          </li>;
+        })}
+      </ol>}
+    {checked.length > 0 && <div className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] z-20 flex flex-wrap items-center justify-between gap-1 rounded-xl border border-teal-400 bg-white p-2 text-sm shadow-lg dark:bg-gray-900 md:bottom-3">
+      <span className="pl-1 font-medium" role="status">{checked.length} fő{checked.length === MAX_INTAKE_SELECTION && ' (maximum)'}</span>
+      <div className="flex gap-1">
+        <button type="button" className="min-h-11 px-2" onClick={reset}>Mégse</button>
+        <button type="button" disabled={refreshing} className="inline-flex min-h-11 items-center gap-1 rounded-lg bg-medical-primary px-3 font-medium text-white"
+          onClick={() => setConfirm(checked)}><Icon className="h-4 w-4" aria-hidden />{action}</button>
+      </div>
+    </div>}
+    {confirm.length > 0 && <div><IntakeSelectionDialog patients={confirm} restore={restore} onClose={() => setConfirm([])} onSaved={saved} /></div>}
+  </>;
 }

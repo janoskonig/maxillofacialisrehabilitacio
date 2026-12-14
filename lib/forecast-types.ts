@@ -65,14 +65,27 @@ export interface IntakeEstimate {
   latest: string;
 }
 
-export interface IntakeQueueRow {
-  rank: number;
+export interface IntakeEntry {
   patientId: string;
+  version: string;
+}
+
+export interface IntakeListPatient extends IntakeEntry {
   patientName: string;
   waitingSince: string | null;
   providerName: string | null;
+}
+
+export interface IntakeQueueRow extends IntakeListPatient {
+  rank: number;
   estimate: IntakeEstimate | null;
 }
+
+export interface IntakeCompletedRow extends IntakeListPatient {
+  markedAt: string;
+}
+
+export const MAX_INTAKE_SELECTION = 100;
 
 export type IntakeViewMode = 'PERSONAL' | 'TEAM';
 
@@ -93,4 +106,5 @@ export interface IntakeRecommendationResponse {
   estimate: IntakeEstimate | null;
   /** Present only on an explicit, authorized detail request. */
   rows?: IntakeQueueRow[];
+  completedRows?: IntakeCompletedRow[];
 }

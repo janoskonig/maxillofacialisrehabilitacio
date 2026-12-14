@@ -9,6 +9,8 @@ const DAY = 86_400_000;
 /** One row per patient, ordered by entry timestamp and patient ID in PostgreSQL. */
 export interface IntakePatient {
   patientId: string;
+  version: string;
+  markedAt: string | null;
   patientName: string | null;
   providerId: string | null;
   providerName: string | null;
@@ -17,6 +19,18 @@ export interface IntakePatient {
   bookedOn: string | null;
   lastBooking: string | null;
   blocked: boolean;
+}
+
+export function isWaiting(patient: IntakePatient) {
+  return !patient.startedOn && !patient.bookedOn && !patient.blocked && !patient.markedAt;
+}
+
+function listPatient(patient: IntakePatient) {
+  return {
+    patientId: patient.patientId, version: patient.version,
+    patientName: patient.patientName?.trim() || 'Névtelen beteg',
+    waitingSince: patient.waitingSince, providerName: patient.providerName,
+  };
 }
 
 interface Capacity {
@@ -126,10 +140,11 @@ export function projectIntake(input: {
   personal: boolean;
   details: boolean;
 }): IntakeRecommendationResponse {
-  const { today, doctorIds, patients, userId, personal, details } = input;
+  const { today, doctorIds, userId, personal, details } = input;
   const canUsePersonal = doctorIds.includes(userId);
   const personalId = personal && canUsePersonal ? userId : null;
-  const waiting = patients.filter(p => !p.startedOn && !p.bookedOn && !p.blocked);
+  const patients = input.patients.filter(p => !p.markedAt);
+  const waiting = patients.filter(isWaiting);
   const active = patients.filter(p => p.startedOn);
   const bookedCount = patients.filter(p => !p.startedOn && p.bookedOn).length;
   const run = (weeks: number) => doctorIds.length
@@ -157,11 +172,10 @@ export function projectIntake(input: {
     waitingCount: waiting.length,
     blockedCount: patients.length - waiting.length - active.length - bookedCount,
     estimate: estimate(),
-    ...(details && { rows: waiting.map((patient, i) => ({
-      rank: i + 1, patientId: patient.patientId,
-      patientName: patient.patientName?.trim() || 'Névtelen beteg',
-      waitingSince: patient.waitingSince, providerName: patient.providerName,
-      estimate: estimate(i),
-    })) }),
+    ...(details && {
+      rows: waiting.map((patient, i) => ({ ...listPatient(patient), rank: i + 1, estimate: estimate(i) })),
+      completedRows: input.patients.flatMap(p => p.markedAt ? [{ ...listPatient(p), markedAt: p.markedAt }] : [])
+        .sort((a, b) => b.markedAt.localeCompare(a.markedAt)),
+    }),
   };
 }

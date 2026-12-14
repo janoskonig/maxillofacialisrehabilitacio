@@ -4,7 +4,7 @@ import { projectIntake, type IntakePatient } from '@/lib/intake/queue';
 const today = '2026-03-01';
 const day = (delta: number) => new Date(Date.parse(today) + delta * 86400000).toISOString().slice(0, 10);
 const patient = (id: number, extra: Partial<IntakePatient> = {}): IntakePatient => ({
-  patientId: String(id), patientName: 'Teszt ' + id, waitingSince: day(id - 100),
+  patientId: String(id), version: String(id), markedAt: null, patientName: 'Teszt ' + id, waitingSince: day(id - 100),
   startedOn: null, bookedOn: null, lastBooking: null, blocked: false,
   providerId: null, providerName: null, ...extra,
 });
@@ -13,6 +13,16 @@ const project = (patients: IntakePatient[], doctorIds = ['a'], personal = false)
   projectIntake({ patients, doctorIds, userId: 'a', personal, today, details: true });
 
 describe('Registration queue and date of treatment start', () => {
+  it('removes marked registrations from capacity, ranks and obstacle counts', () => {
+    const patients = group(4);
+    expect(project(patients).estimate?.minDays).toBe(70);
+    patients[0].markedAt = '2026-03-01T10:00:00.000Z';
+    const result = project(patients);
+    expect(result).toMatchObject({ waitingCount: 3, blockedCount: 0, estimate: { maxDays: 0 } });
+    expect(result.rows?.[0]).toMatchObject({ patientId: '1', rank: 1 });
+    expect(result.completedRows).toEqual([expect.objectContaining({ patientId: '0' })]);
+  });
+
   it('distinguishes no staff from an immediately available place', () => {
     expect(project(group(1), []).estimate).toBeNull();
     expect(project(group(1), []).rows![0].estimate).toBeNull();

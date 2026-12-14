@@ -29,6 +29,7 @@ if (process.env.AUTO_MIGRATE_ON_START !== 'true') {
       '118_staff_appointment_notifications.sql',
       '119_appointment_previous_start.sql',
       '120_chat_notifications.sql',
+      '126_intake_completions.sql',
     ]) {
       const result = spawnSync(process.execPath, [
         path.join(__dirname, 'run-all-migrations.js'), migration,
