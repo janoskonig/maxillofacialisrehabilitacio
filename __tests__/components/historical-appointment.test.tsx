@@ -1,25 +1,148 @@
 import '@testing-library/jest-dom/vitest';
-import { afterEach,describe,expect,it,vi } from 'vitest';
-import { cleanup,fireEvent,render,screen,waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { HistoricalAppointmentForm } from '@/components/HistoricalAppointmentForm';
 import { CalendarEvent } from '@/components/CalendarEvent';
-const clinician='11111111-1111-4111-8111-111111111111';
-afterEach(()=>{cleanup();vi.unstubAllGlobals();});
-describe('retrospective appointment entry',()=>{
-  it('saves a real day-only appointment with a source and links to its returned identifier',async()=>{
-    const onSaved=vi.fn();
-    const fetch=vi.fn().mockResolvedValueOnce({ok:true,json:async()=>({clinicians:[{id:clinician,name:'Dr. Teszt',email:'test@example.test'}],episodes:[],appointments:[]})})
-      .mockResolvedValueOnce({ok:true,json:async()=>({appointmentId:'past-appointment'})});vi.stubGlobal('fetch',fetch);
-    render(<HistoricalAppointmentForm patientId="patient" onSaved={onSaved} onCancel={()=>{}}/>);
-    await screen.findByRole('button',{name:'Korábbi időpont mentése'});
-    fireEvent.change(screen.getByLabelText('Mikor történt?'),{target:{value:'2026-09-10'}});
-    fireEvent.click(screen.getByRole('button',{name:'Korábbi időpont mentése'}));
-    await waitFor(()=>expect(onSaved).toHaveBeenCalledWith('past-appointment'));
-    const input=JSON.parse(fetch.mock.calls[1][1].body);
-    expect(input).toMatchObject({occurredOn:'2026-09-10',occurredAt:null,precision:'day',clinicianId:clinician,source:'Korabeli karton'});
+
+const clinician = '11111111-1111-4111-8111-111111111111';
+const history = '/api/patients/patient/historical-appointments';
+const phases = '/api/episodes/episode/work-phases';
+const episode = { id: 'episode', label: 'Fogpótlás', status: 'open' };
+const appointment = {
+  id: 'past', day: '2026-09-10', startTime: '2026-09-10T08:30:00Z', timePrecision: 'exact', rowVersion: '21',
+  episodeId: episode.id, visitId: 'visit', workPhaseId: 'phase', clinicianId: clinician, appointmentType: 'kontroll',
+  status: null, documented: false,
+};
+const step = { id: 'phase', episodeId: episode.id, visitId: 'visit', status: 'scheduled', customLabel: 'Vázpróba',
+  pool: 'work', appointmentId: appointment.id };
+const plan = {
+  visits: [{ id: 'visit', appointmentId: appointment.id, appointmentStart: appointment.startTime },
+    { id: 'next' }, { id: 'finished' }],
+  workPhases: [step,
+    { ...step, id: 'merged', customLabel: 'Színválasztás', mergedIntoWorkPhaseId: step.id },
+    { ...step, id: 'open', visitId: 'next', customLabel: 'Átadás', status: 'pending', appointmentId: null },
+    { ...step, id: 'done', visitId: 'finished', customLabel: 'Elkészült', status: 'completed' }],
+};
+const button = (name: string) => screen.getByRole('button', { name });
+const enter = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const save = 'Korábbi időpont mentése';
+
+function setup(active = false, appointments: object[] = []) {
+  const post = vi.fn(), onSaved = vi.fn(), patientSubmit = vi.fn();
+  const request = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === phases) return Response.json(plan);
+    if (url !== history) throw new Error('Váratlan kérés ' + url);
+    if (init?.method !== 'POST') return Response.json({
+      clinicians: [{ id: clinician, name: 'Dr. Teszt' }], episodes: active ? [episode] : [], appointments,
+    });
+    post(JSON.parse(String(init.body)));
+    return Response.json({ appointmentId: 'past-appointment' }, { status: 201 });
   });
-  it('shows unknown time explicitly on the calendar instead of displaying the technical storage time',()=>{
-    render(<CalendarEvent appointment={{id:'a',startTime:'2026-09-09T22:00:00Z',timePrecision:'day',patientName:'Teszt Elek',patientTaj:null,dentistEmail:'doctor@example.test',appointmentStatus:'completed'}}/>);
-    expect(screen.getByText('Pontos idő nem ismert')).toBeInTheDocument();expect(screen.queryByText('00:00')).not.toBeInTheDocument();
+  vi.stubGlobal('fetch', request);
+  render(<form onSubmit={patientSubmit}><HistoricalAppointmentForm patientId="patient" onSaved={onSaved} onCancel={vi.fn()} /></form>);
+  return { request, post, onSaved, patientSubmit };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-14T11:00:00Z'));
+});
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe('retrospective appointment entry', () => {
+  it('only saves a day-only visit after explicit success and never submits the parent patient form', async () => {
+    const { post, onSaved, patientSubmit } = setup();
+    expect(await screen.findByRole('button', { name: save })).toBeDisabled();
+    enter('Mikor történt?', appointment.day);
+    fireEvent.submit(screen.getByRole('form', { name: 'Önálló vizit' }));
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(button('Sikeres'));
+    fireEvent.click(button(save));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('past-appointment', 'completed'));
+    expect(patientSubmit).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ occurredOn: appointment.day, occurredAt: null, precision: 'day',
+      appointmentStatus: 'completed', clinicianId: clinician, source: 'Korabeli karton', episodeId: null }));
+  });
+
+  it('requires a substantive failure reason and rejects ambiguous and future Budapest times', async () => {
+    const { post, onSaved } = setup();
+    fireEvent.click(await screen.findByRole('button', { name: 'Sikertelen' }));
+    enter('Miért nem sikerült?', ' négy ');
+    expect(button(save)).toBeDisabled();
+    enter('Miért nem sikerült?', '  Laborhiba  ');
+    fireEvent.click(screen.getByRole('checkbox'));
+    enter('Mikor történt?', '2026-10-25');
+    enter('Tényleges kezdés', '02:30');
+    expect(screen.getByRole('alert')).toHaveTextContent('óraátállítás');
+    expect(button(save)).toBeDisabled();
+    enter('Mikor történt?', '2026-12-14');
+    enter('Tényleges kezdés', '12:01');
+    expect(button(save)).toBeDisabled();
+    expect(post).not.toHaveBeenCalled();
+    enter('Mikor történt?', '2026-07-14');
+    enter('Tényleges kezdés', '00:15');
+    fireEvent.click(button(save));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('past-appointment', 'unsuccessful'));
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ appointmentStatus: 'unsuccessful', reason: 'Laborhiba',
+      occurredAt: '2026-07-13T22:15:00.000Z', occurredOn: '2026-07-14', precision: 'exact' }));
+  });
+
+  it('reads the active plan without reconciliation, then documents a booked primary and its merged work', async () => {
+    const { request, onSaved, post, patientSubmit } = setup(true, [appointment]);
+    await screen.findByRole('option', { name: /Vázpróba.*Színválasztás/ });
+    expect(request).toHaveBeenCalledWith(phases, expect.objectContaining({ headers: { 'X-Plan-Read-Only': '1' } }));
+    expect(screen.queryByRole('option', { name: /Elkészült/ })).toBeNull();
+    enter('Kezelési lépés', step.id);
+    expect(screen.getByRole('dialog')).toHaveTextContent('10:30');
+    fireEvent.click(button('Sikeres'));
+    expect(button('Eredmény mentése')).toBeDisabled();
+    enter('Mi történt az alkalmon?', 'Próba rendben.');
+    fireEvent.click(button('Eredmény mentése'));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('past-appointment', 'completed'));
+    expect(patientSubmit).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ visitId: 'visit', workPhaseId: 'phase', episodeId: episode.id,
+      existingAppointmentId: 'past', expectedVersion: '21', appointmentStatus: 'completed', notes: 'Próba rendben.' }));
+  });
+
+  it('records a failed trial against an open phase without borrowing a different appointment', async () => {
+    const { onSaved, post } = setup(true, [appointment]);
+    await screen.findByRole('option', { name: /Átadás/ });
+    enter('Kezelési lépés', 'open');
+    expect(screen.queryByLabelText('Időpont')).toBeNull();
+    enter('Ellátás napja', '2026-09-12');
+    fireEvent.click(button('Sikertelen'));
+    expect(button('Eredmény mentése')).toBeDisabled();
+    enter('Miért nem sikerült?', 'Anyaghiba');
+    fireEvent.click(button('Eredmény mentése'));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('past-appointment', 'unsuccessful'));
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ visitId: 'next', workPhaseId: 'open', episodeId: episode.id,
+      existingAppointmentId: null, appointmentStatus: 'unsuccessful', reason: 'Anyaghiba' }));
+  });
+
+  it('excludes linked and documented appointments from independent visits and preserves the actual time and version', async () => {
+    const free = { ...appointment, visitId: null, workPhaseId: null, id: 'free' };
+    const { post, onSaved } = setup(true, [appointment, free, { ...free, id: 'other', episodeId: 'other' },
+      { ...free, id: 'phase', workPhaseId: 'phase' }, { ...free, id: 'visit', visitId: 'visit' },
+      { ...free, id: 'closed', status: 'completed' }, { ...free, id: 'documented', documented: true }]);
+    await screen.findByRole('option', { name: /Átadás/ });
+    enter('Kezelési lépés', 'general');
+    enter('Mikor történt?', appointment.day);
+    const picker = screen.getByLabelText('Már meglévő időponthoz kapcsolás');
+    expect(within(picker).getAllByRole('option')).toHaveLength(2);
+    fireEvent.change(picker, { target: { value: free.id } });
+    expect(screen.getByLabelText('Ellátó orvos')).toBeDisabled();
+    fireEvent.click(button('Sikeres'));
+    fireEvent.click(button(save));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(post.mock.calls[0][0]).toMatchObject({ existingAppointmentId: free.id, expectedVersion: free.rowVersion,
+      episodeId: episode.id, occurredAt: free.startTime, precision: 'exact', appointmentType: 'kontroll' });
+    expect(post.mock.calls[0][0]).not.toHaveProperty('workPhaseId');
+  });
+
+  it('shows unknown time explicitly on the calendar instead of displaying the technical storage time', () => {
+    render(<CalendarEvent appointment={{ id: 'a', startTime: '2026-09-09T22:00:00Z', timePrecision: 'day', patientName: 'Teszt Elek',
+      patientTaj: null, dentistEmail: 'doctor@example.test', appointmentStatus: 'completed' }} />);
+    expect(screen.getByText('Pontos idő nem ismert')).toBeInTheDocument();
+    expect(screen.queryByText('00:00')).not.toBeInTheDocument();
   });
 });

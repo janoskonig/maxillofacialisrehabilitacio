@@ -10,6 +10,8 @@ import {
   BASE_LABELS, LOWER_ROW, UPPER_ROW, readConditions, surfacesOf,
 } from '@/components/patient-form/odontogram/tooth-conditions';
 import { describeSurfaces } from '@/components/patient-form/odontogram/tooth-surfaces';
+import type { ToothEvent } from '@/lib/tooth-history/model';
+import { ToothHistory, useToothHistory } from './ToothHistory';
 import { PlannerDialog } from './PlannerDialog';
 import type { PlannerVisit } from './model';
 
@@ -17,6 +19,8 @@ export type DentalStatus = Pick<Patient, 'meglevoFogak' | 'meglevoImplantatumok'
   nemIsmertPoziciokbanImplantatum?: boolean;
   nemIsmertPoziciokbanImplantatumRészletek?: string | null;
   chartHref?: string;
+  patientId?: string;
+  history?: ToothEvent[];
   recordedOn?: string;
   layers?: ClinicalLayers;
   loading?: boolean;
@@ -60,10 +64,12 @@ export function Scope({ visit = { title: '', jaws: [], teeth: [] }, status, pati
   patientName: string;
 }) {
   const [detail, setDetail] = useState<number | null>(null);
+  const history = useToothHistory(detail !== null ? status?.patientId : undefined, status?.history);
+  const active = detail === 0 ? history.events[0]?.teeth[0] ?? 0 : detail;
   const selectedButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     selectedButton.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-  }, [detail]);
+  }, [active]);
   const upper = visit.jaws.includes('felso') || visit.jaws.includes('mindketto');
   const lower = visit.jaws.includes('also') || visit.jaws.includes('mindketto');
   const included = (fdi: number) => (fdi < 30 ? upper : lower) || visit.teeth.includes(String(fdi));
@@ -72,8 +78,8 @@ export function Scope({ visit = { title: '', jaws: [], teeth: [] }, status, pati
 
   const rows = arches.map(row => row.map(fdi => toothAt(status, fdi)));
   const marked = rows.flat().filter(t => t.marked);
-  const selected = rows.flat().find(t => t.fdi === detail);
-  const first = marked.find(t => included(t.fdi)) ?? marked[0];
+  const selected = rows.flat().find(t => t.fdi === active);
+  const first = rows.flat().find(t => visit.teeth.includes(String(t.fdi))) ?? marked.find(t => included(t.fdi)) ?? marked[0];
   const source = status.recordedOn ? 'Dokumentált státusz · ' + status.recordedOn : 'Korábban rögzített kartonadatok';
   const unavailable = status.loading ? 'Státusz betöltése…' : status.retry ? 'Státusz nem elérhető' : '';
 
@@ -98,12 +104,12 @@ export function Scope({ visit = { title: '', jaws: [], teeth: [] }, status, pati
       {unavailable ? <p role="status">{unavailable} {status.retry && <button className="underline" onClick={status.retry} type="button">Újrapróbálás</button>}</p>
         : marked.length > 0 && <p>{source}</p>}
       {scope && <p className="vp-scope-label">Az alkalomhoz tartozik · {scope}</p>}
-      {marked.length > 0 ? <>
+      {marked.length > 0 || history.events.length > 0 ? <>
         <div className="vp-arches">
           {rows.map((row, i) => <div key={i} className="vp-arch" role="group" aria-label={i ? 'Alsó állcsont' : 'Felső állcsont'}>
             {row.map(({ fdi, conditions, label, implant, drawTooth, prosthetic }) => (
               <button type="button" key={fdi} title={label} aria-label={fdi + ' · ' + label} data-scope={included(fdi)}
-                ref={detail === fdi ? selectedButton : null} aria-pressed={detail === fdi} onClick={() => setDetail(fdi)}>
+                ref={active === fdi ? selectedButton : null} aria-pressed={active === fdi} onClick={() => setDetail(fdi)}>
                 <svg className="vp-dentition" viewBox="0 0 28 40" aria-hidden="true">
                   {drawTooth ? <ToothShapeChart fdi={fdi} conditions={conditions} />
               : <text x="14" y="25" textAnchor="middle" fontSize="16" fill="var(--vp-muted)">?</text>}
@@ -119,8 +125,13 @@ export function Scope({ visit = { title: '', jaws: [], teeth: [] }, status, pati
           {selected.conditions.description && <p>{selected.conditions.description}</p>}
           {selected.implant && <p>{selected.implant}</p>}
         </div>}
-        <p>Válassz fogat a részletekhez.{scope && ' A kék sáv az alkalom területét mutatja.'}{marked.some(t => t.implant != null) && ' A zöld pont az implantátum helye.'}{marked.some(t => t.prosthetic.length) && ' A lila jelölés fogpótlást jelez.'}</p>
+        {selected && <ToothHistory key={(status.patientId ?? '') + selected.fdi} {...history} fdi={selected.fdi} />}
+        <p className="vp-tooth-hint">Válassz fogat az előzményekhez.{scope && ' A kék sáv az alkalom területét mutatja.'}{marked.some(t => t.implant != null) && ' A zöld pont az implantátum helye.'}{marked.some(t => t.prosthetic.length) && ' A lila jelölés fogpótlást jelez.'}</p>
       </> : !unavailable && <p className="vp-notice">A betegkartonon nincs fogankénti jelölés.</p>}
+      {!marked.length && !history.events.length && <>
+        {history.loading && <p role="status">Előzmények betöltése…</p>}
+        {history.error && <p role="alert">{history.error} <button type="button" className="vp-gap" onClick={history.retry}>Újrapróbálás</button></p>}
+      </>}
       {status.nemIsmertPoziciokbanImplantatum && <p className="vp-notice">
         A kartonon ismeretlen helyzetű implantátum szerepel. {status.nemIsmertPoziciokbanImplantatumRészletek}
       </p>}

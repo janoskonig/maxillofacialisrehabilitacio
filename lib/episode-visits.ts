@@ -120,8 +120,13 @@ export async function listEpisodeVisits(
   const hasAppointment = probe.rows.length > 0;
   const apptCols = hasAppointment
     ? `, v.appointment_id AS "appointmentId",
-         COALESCE(a.start_time, ats.start_time) AS "appointmentStart",
-         COALESCE(a.end_time, ats.start_time + (COALESCE(ats.duration_minutes, 30) || ' minutes')::interval) AS "appointmentEnd",
+         CASE WHEN a.appointment_status IN ('cancelled_by_doctor', 'cancelled_by_patient')
+              THEN COALESCE(a.start_time, ats.start_time) ELSE COALESCE(ats.start_time, a.start_time) END AS "appointmentStart",
+         CASE WHEN ats.start_time IS NOT NULL AND ats.start_time IS DISTINCT FROM a.start_time
+                   AND a.appointment_status IS NULL
+              THEN ats.start_time + (COALESCE(ats.duration_minutes, 30) || ' minutes')::interval
+              ELSE COALESCE(a.end_time, ats.start_time + (COALESCE(ats.duration_minutes, 30) || ' minutes')::interval)
+         END AS "appointmentEnd",
          a.appointment_status AS "appointmentStatus"`
     : `, NULL::uuid AS "appointmentId", NULL::timestamptz AS "appointmentStart",
          NULL::timestamptz AS "appointmentEnd", NULL::text AS "appointmentStatus"`;

@@ -3,8 +3,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle, ArrowRight, CalendarCheck2, CalendarClock, CalendarDays, Check, CheckCircle2,
-  ChevronDown, ChevronRight, Clock3, Flag, ListOrdered, Pencil, Printer, RotateCw, Stethoscope, X,
+  ChevronDown, ChevronRight, Clock3, Flag, History, ListOrdered, Pencil, Printer, RotateCw, Stethoscope, X,
 } from 'lucide-react';
+import { useRemoteData } from '@/hooks/useRemoteData';
+import { OutcomeDialog, Attempts } from './OutcomeDialog';
+import { needsOutcome, visitAttempts, type Documentation, type OutcomeOptions, type OutcomeInput } from './outcome';
 import { usePlannerSlots, type SlotSource } from './usePlannerSlots';
 import { SlotCalendar } from './SlotCalendar';
 import { Scope, type DentalStatus } from './Scope';
@@ -28,13 +31,14 @@ export interface PlannerProps extends SlotSource {
   onChangeGap?: (visit: PlannerVisit, days: number) => Promise<void>;
   actions?: (visit: PlannerVisit) => ReactNode;
   dentalStatus?: DentalStatus;
+  documentation?: Documentation;
   demo?: boolean;
 }
 
 const statusLabel = { booked: 'Lefoglalva', open: 'Tervezett', skipped: 'Kihagyva', done: 'Teljesült' };
 
 function ScheduledVisits({ patientName, treatment, visits, onClose, demo }: Pick<PlannerProps, 'patientName' | 'treatment' | 'visits' | 'demo'> & { onClose: () => void }) {
-  const booked = visits.filter(v => v.status === 'booked' && v.actual)
+  const booked = visits.filter(v => v.status === 'booked' && v.actual && !needsOutcome(v))
     .sort((a, b) => Date.parse(a.actual!) - Date.parse(b.actual!));
   return <PlannerDialog title="Időpontjaim" onClose={onClose} printable>
     <p className="vp-kicker">{demo ? 'MaxRehab · Mintaadatok' : 'MaxRehab'}</p>
@@ -51,7 +55,7 @@ function ScheduledVisits({ patientName, treatment, visits, onClose, demo }: Pick
   </PlannerDialog>;
 }
 
-export function VisitPlanner({ patientName, treatment, visits, provider, initialVisitId, loadSlots, loadMoreSlots, onBook, onEdit, onPrepare, onChangeGap, actions, dentalStatus, demo }: PlannerProps) {
+export function VisitPlanner({ patientName, treatment, visits, provider, initialVisitId, loadSlots, loadMoreSlots, onBook, onEdit, onPrepare, onChangeGap, actions, dentalStatus, documentation, demo }: PlannerProps) {
   const [picked, setPicked] = useState(initialVisitId ?? '');
   const [notice, setNotice] = useState<{ error: boolean; message: string } | null>(null);
   const [review, setReview] = useState<{ visit: PlannerVisit; slot: PlannerSlot } | null>(null);
@@ -59,8 +63,12 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
   const [expanded, setExpanded] = useState(false);
   const [print, setPrint] = useState(false);
   const [gapEdit, setGapEdit] = useState<{ visit: PlannerVisit; value: string } | null>(null);
+  const [recording, setRecording] = useState<PlannerVisit | null>(null);
+  const historyUrl = documentation?.patientId ? '/api/patients/' + encodeURIComponent(documentation.patientId) + '/historical-appointments' : null;
+  const records = useRemoteData<OutcomeOptions>(historyUrl);
+  const options = documentation?.sample ?? (Array.isArray(records.data?.appointments) && Array.isArray(records.data?.clinicians) ? records.data : undefined);
   const listRef = useRef<HTMLOListElement>(null);
-  const active = visits.find(v => v.id === picked) ?? visits.find(v => v.status === 'open' && !v.unavailable)
+  const active = visits.find(v => v.id === picked) ?? visits.find(needsOutcome) ?? visits.find(v => v.status === 'open' && !v.unavailable)
     ?? visits.find(v => v.status === 'open' || v.status === 'booked') ?? visits[visits.length - 1];
   const index = visits.indexOf(active);
   const count = visits.filter(v => v.status !== 'skipped').length;
@@ -78,13 +86,37 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
     usePlannerSlots(visits, index, { loadSlots, loadMoreSlots });
   const overlap = selected && overlappingBooking(visits, active, selected);
   const preview = previewPlan(visits, index, selected);
-  const moving = active.status === 'booked';
+  const past = needsOutcome(active);
+  const moving = active.status === 'booked' && !past;
+  const canRecord = documentation && active.phase && (active.status === 'open' || active.status === 'booked');
+  const attempts = visitAttempts(options, active);
   const warning = selected && outsideWindow(selected, active);
   const doctor = selected?.dentistName || selected?.dentistEmail || provider;
   const isStale = review && (review.visit !== active || review.slot !== selected);
   const last = visits.filter(v => v.status !== 'skipped').pop();
   const conflict = preview.conflict && `A következő foglalásig nem marad meg a tervezett szünet. A fix időpont változatlan marad (${preview.conflict.title}, ${dateLabel(preview.conflict.actual!)}).`;
   const previous = visits.slice(0, index).reverse().find(v => v.status !== 'skipped');
+
+  async function record(input: OutcomeInput) {
+    if (!documentation || !recording || active.id !== recording.id || active.phase?.id !== input.workPhaseId ||
+        active.appointmentId !== recording.appointmentId || active.status !== recording.status) {
+      throw new Error('Az alkalom közben megváltozott. Ellenőrizd a tervet.');
+    }
+    if (historyUrl) {
+      const result = await fetch(historyUrl, {
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+      });
+      const data = await result.json().catch(() => null);
+      if (!result.ok || !data?.appointmentId) throw new Error(data?.error || 'A mentés nem sikerült. Próbáld újra.');
+      records.retry();
+    }
+    setPicked(active.id);
+    setRecording(null);
+    const message = input.appointmentStatus === 'completed' ? 'Sikeres · A lépés lezárva.'
+      : moving ? 'Sikertelen próba rögzítve. A következő foglalás megmaradt.' : 'Sikertelen próba rögzítve. Választhatsz új időpontot.';
+    setNotice({ error: false, message: active.title + ' · ' + message });
+    documentation.onSaved(input);
+  }
 
   const confirmBooking = async () => {
     if (!review || isStale || busy || overlap) return;
@@ -137,7 +169,9 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
             const focused = visit.id === active.id;
             const estimate = preview.estimates.get(visit.id);
             const booked = visit.status === 'booked';
+            const pending = needsOutcome(visit);
             const open = visit.status === 'open';
+            const retry = open && visitAttempts(options, visit).some(a => a.status === 'unsuccessful');
             const label = visit.actual ? dateLabel(visit.actual) + (booked ? ' ' + time(visit.actual) : '')
               : focused && selected ? dateLabel(selected.startTime) + ' ' + time(selected.startTime)
               : estimate ? dateLabel(estimate) : visit.start && visit.end ? dateRange(visit.start, visit.end) : null;
@@ -147,7 +181,7 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
                 <span className="vp-row-info"><strong>{visit.title}</strong>
                   <span>{[visit.minutes && visit.minutes + ' perc', label].filter(Boolean).join(' · ')}</span>
                 </span>
-                {focused && open ? <span className="vp-current">{selected && 'Előnézet'}<ChevronRight /></span> : <span className="vp-badge">{estimate ? 'Becsült' : statusLabel[visit.status]}</span>}
+                {pending || retry ? <span className="vp-pending">{pending ? 'Lezárandó' : 'Ismétlés'}</span> : focused && open ? <span className="vp-current">{selected && 'Előnézet'}<ChevronRight /></span> : <span className="vp-badge">{estimate ? 'Becsült' : statusLabel[visit.status]}</span>}
               </button>
             </li>;
           })}
@@ -165,7 +199,7 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
       <div className="vp-panel vp-schedule">
         <div className="vp-panel-head">
           <div>
-            <h3><CalendarDays />{moving ? 'Átfoglalás' : 'Időponttervező'}</h3>
+            <h3><CalendarDays />{past ? 'Eredményre vár' : active.status === 'done' ? 'Teljesült alkalom' : moving ? 'Átfoglalás' : 'Időponttervező'}</h3>
             <p><span>{active.title}{active.minutes ? ' · ' + active.minutes + ' perc' : ''}</span>
               {onChangeGap && previous && active.status === 'open' && available &&
                 <button type="button" className="vp-gap" onClick={() => setGapEdit({ visit: active, value: String(active.gap) })}>
@@ -173,12 +207,25 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
                 </button>}
             </p>
           </div>
-          {active.start && active.end && available && <div className="vp-window">
-            <span>Tervezett időablak</span><strong>{dateRange(active.start, active.end)}</strong>
-          </div>}
+          <div className="vp-window">
+            {active.start && active.end && available && <>
+              <span>Tervezett időablak</span><strong>{dateRange(active.start, active.end)}</strong>
+            </>}
+            {canRecord && !past && <button type="button" className="vp-gap vp-retro" onClick={() => setRecording(active)}>
+              <History />{moving ? 'Korábbi próba' : 'Korábbi alkalom rögzítése'}
+            </button>}
+          </div>
         </div>
+        {records.status === 'error' && <p className="vp-notice" role="alert">Az előző próbák nem tölthetők be. <button className="vp-gap" type="button" onClick={records.retry}>Újrapróbálás</button></p>}
+        <Attempts items={attempts} />
         {moving && active.actual && <div className="vp-notice">Jelenlegi időpont · {dateLabel(active.actual, true)} {time(active.actual)}</div>}
-        {available && current && selected ? <>
+        {past ? <div className="vp-empty vp-awaiting">
+          <CalendarClock />
+          <strong>{active.actual && <>{dateLabel(active.actual, true)} · {time(active.actual)}</>}</strong>
+          <p>Az időpont elmúlt. A kezelés eredményét még nem rögzítették.</p>
+          {canRecord ? <button type="button" className="vp-primary" onClick={() => setRecording(active)}>Eredmény rögzítése <ArrowRight /></button>
+            : <button type="button" className="vp-secondary" onClick={() => onEdit(active)}>Kezelési lépés ellenőrzése</button>}
+        </div> : available && current && selected ? <>
           <SlotCalendar key={active.id} visit={active} slots={slots} selected={selected} onSelect={selectSlot}
             onLoadMore={loadMore} loadingMore={current.loadingMore} moreError={current.moreError} />
           {warning && <p className="vp-notice" role="status">A kiválasztott időpont a tervezett időablakon kívül esik.</p>}
@@ -212,6 +259,9 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
       </div>
     </div>
     {actions?.(active)}
+    {recording && documentation && <OutcomeDialog visit={recording} patientName={patientName}
+      options={options} documentation={documentation} loading={!!historyUrl && records.status === 'loading'}
+      onRetry={records.retry} onClose={() => setRecording(null)} onSave={record} />}
     {review && <PlannerDialog title={review.visit.status === 'booked' ? 'Átfoglalás megerősítése' : 'Foglalás megerősítése'} busy={busy} onClose={() => setReview(null)}>
       <p className="vp-kicker">{demo ? 'Mintaadatok · próba' : treatment}</p>
       <h3>{patientName}</h3>

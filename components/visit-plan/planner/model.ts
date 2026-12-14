@@ -10,6 +10,8 @@ export type PlannerVisit = {
   actual: string | null;
   actualEnd?: string | null;
   needsMerge?: boolean;
+  appointmentId?: string | null;
+  phase?: { id: string; label: string; pool: string };
   start: string | null;
   end: string | null;
   teeth: string[];

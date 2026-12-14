@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { needsOutcome } from './outcome';
 import { daysBetween, outsideWindow, targetDay, type PlannerSlot, type PlannerVisit } from './model';
 
 export interface SlotSource {
@@ -17,7 +18,7 @@ interface Results {
 
 export function usePlannerSlots(visits: PlannerVisit[], index: number, { loadSlots, loadMoreSlots }: SlotSource) {
   const active = visits[index];
-  const available = !active.unavailable && (active.status === 'open' || active.status === 'booked');
+  const available = !needsOutcome(active) && !active.unavailable && (active.status === 'open' || active.status === 'booked');
   const [results, setResults] = useState<Results | null>(null);
   const [slotId, setSlotId] = useState('');
   const [revision, setRevision] = useState(0);

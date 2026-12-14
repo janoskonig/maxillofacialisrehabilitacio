@@ -48,7 +48,13 @@ export function toPlannerVisit(
     }
   }
 
+  const primary = open.length === 1 ? open[0] : !open.length ? primaries[0] : undefined;
+  const phase = primary && !isTempId(primary.id) && !isTempId(visit.id) ? {
+    id: primary.id, pool: primary.pool,
+    label: phases.filter(p => p.id === primary.id || p.mergedIntoStepId === primary.id).map(getLabel).join(' + '),
+  } : undefined;
   return {
+    phase, appointmentId: visit.appointmentId,
     id: visit.id, title: visitDisplayLabel(visit, phases.length ? phases : group.phases, getLabel),
     minutes: needsMerge ? visitTotalMinutes(visit, phases) : item?.durationMinutes || visitTotalMinutes(visit, phases),
     actualEnd: status === 'booked' ? visit.appointmentEnd : null, needsMerge,

@@ -662,6 +662,10 @@ export function EpisodeStepsManager({
         })}
         <VisitPlanner
           visits={plannerVisits}
+          documentation={patientId ? { patientId, episodeId, clinicianId: assignedProviderId, onSaved: () => {
+            handleBookingChanged();
+            void booking.refresh();
+          } } : undefined}
           dentalStatus={dentalStatus}
           patientName={patientName || plannerVisits.find(v => v.item?.patientName)?.item?.patientName || 'Beteg'}
           treatment={caseTitle || pathwayDisplayName || 'Aktív kezelés'}

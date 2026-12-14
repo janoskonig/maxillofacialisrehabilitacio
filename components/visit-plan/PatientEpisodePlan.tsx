@@ -44,6 +44,7 @@ export function PatientEpisodePlan({
     patientName={patient.nev ?? undefined}
     clinicalTreatments={plan?.clinicalPlan?.treatments}
     dentalStatus={{
+      patientId,
       ...(legacy && {
         meglevoFogak: patient.meglevoFogak,
         meglevoImplantatumok: patient.meglevoImplantatumok,
