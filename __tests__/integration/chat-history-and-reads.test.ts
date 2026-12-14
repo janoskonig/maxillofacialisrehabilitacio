@@ -18,6 +18,7 @@ import { cleanupCreated, createTestPatient, createTestUser } from './helpers/fac
 let portalId: string | null;
 vi.mock('@/lib/patient-portal-server', () => ({
   verifyPatientPortalSession: async () => portalId,
+  getPatientPortalSessionInfo: async () => portalId ? { patientId: portalId } : null,
 }));
 vi.mock('@/lib/socket-server', () => ({
   emitDoctorMessageRead: vi.fn(),

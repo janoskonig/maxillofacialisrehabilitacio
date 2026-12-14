@@ -8,6 +8,7 @@ export const dynamic = 'force-dynamic';
 
 const ALL_CHILD_TABLES = [
   'appointments',
+  'appointment_offers',
   'patient_documents',
   'patient_changes',
   'patient_snapshots',
@@ -62,6 +63,20 @@ async function safeReassign(client: PoolClient, table: string, primaryId: string
   const sp = `sp_${table}_${Date.now()}`;
   await client.query(`SAVEPOINT ${sp}`);
   try {
+    if (table === 'messages' && await tableHasColumn(client, table, 'interaction_key')) {
+      // Both records can have a consent or profile reminder. Keep both
+      // histories, with only the primary patient's request still actionable.
+      await client.query(
+        `UPDATE messages m SET interaction_key='history:'||m.id,
+           interaction=CASE WHEN m.interaction->>'status'='pending'
+             THEN (m.interaction-'action'-'actionLabel'-'href') || '{"status":"closed"}'::jsonb
+             ELSE m.interaction END
+         WHERE m.patient_id=$2 AND m.interaction_key IS NOT NULL AND EXISTS (
+           SELECT 1 FROM messages original WHERE original.patient_id=$1
+             AND original.interaction_key=m.interaction_key)`,
+        [primaryId, secondaryId],
+      );
+    }
     await client.query(
       `UPDATE ${table} SET patient_id = $1 WHERE patient_id = $2`,
       [primaryId, secondaryId],
@@ -69,7 +84,7 @@ async function safeReassign(client: PoolClient, table: string, primaryId: string
     await client.query(`RELEASE SAVEPOINT ${sp}`);
   } catch (err: any) {
     await client.query(`ROLLBACK TO SAVEPOINT ${sp}`);
-    if (err?.code === '23505') {
+    if (err?.code === '23505' && table !== 'messages' && table !== 'appointment_offers') {
       logger.warn(`[merge] Unique conflict in ${table}, removing secondary duplicates and retrying`);
       await client.query(`DELETE FROM ${table} WHERE patient_id = $1`, [secondaryId]);
     } else {

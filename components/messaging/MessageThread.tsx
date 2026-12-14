@@ -18,10 +18,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Loader2 } from 'lucide-react';
 import { ChatMessageBubble, type ChatBubbleMessage } from './ChatMessageBubble';
+import { PatientInteractionCard } from './PatientInteractionCard';
 import { decorateMessages } from '@/lib/messaging/group-messages';
 
 interface MessageThreadProps {
   messages: ChatBubbleMessage[];
+  onInteractionRefresh?: () => Promise<void>;
   loading?: boolean;
   /** Tartalom üres listánál (a hívó adja a kontextus-specifikus szöveget). */
   emptyState?: ReactNode;
@@ -84,6 +86,7 @@ export function MessageThread({
   loading = false,
   emptyState,
   currentUserId,
+  onInteractionRefresh,
   renderText,
   onReply,
   onQuoteClick,
@@ -191,27 +194,32 @@ export function MessageThread({
               </span>
             </div>
           )}
-          <ChatMessageBubble
-            message={message}
-            currentUserId={currentUserId}
-            renderText={renderText}
-            onReply={onReply ? (...args) => actions.current.onReply?.(...args) : undefined}
-            onQuoteClick={onQuoteClick ? (...args) => actions.current.onQuoteClick?.(...args) : undefined}
-            onRetry={onRetry ? (...args) => actions.current.onRetry?.(...args) : undefined}
-            onReplyThreadToggle={onReplyThreadToggle ? (...args) => actions.current.onReplyThreadToggle?.(...args) : undefined}
-            replyThreadCollapsed={isThreadCollapsed ? isThreadCollapsed(message.id) : false}
-            showSenderLabel={showSenderName}
-            ownTone={ownTone}
-            canRemoveContextLinks={
-              canRemoveContextLinks && message.isFromMe && message.deliveryStatus !== 'pending'
-            }
-            onRemoveContextLink={onRemoveContextLink ? (...args) => actions.current.onRemoveContextLink?.(...args) : undefined}
-            onResolveMention={onResolveMention ? (...args) => actions.current.onResolveMention?.(...args) : undefined}
-            isFirstInGroup={isFirstInGroup}
-            isLastInGroup={isLastInGroup}
-            avatarSlot={!message.isFromMe && renderAvatar ? renderAvatar(message) : undefined}
-            bubbleFooter={renderBubbleFooter ? renderBubbleFooter(message) : undefined}
-          />
+          {message.interaction ? (
+            <PatientInteractionCard id={message.id} interaction={message.interaction}
+              createdAt={message.createdAt} onRefresh={onInteractionRefresh} />
+          ) : (
+            <ChatMessageBubble
+              message={message}
+              currentUserId={currentUserId}
+              renderText={renderText}
+              onReply={onReply ? (...args) => actions.current.onReply?.(...args) : undefined}
+              onQuoteClick={onQuoteClick ? (...args) => actions.current.onQuoteClick?.(...args) : undefined}
+              onRetry={onRetry ? (...args) => actions.current.onRetry?.(...args) : undefined}
+              onReplyThreadToggle={onReplyThreadToggle ? (...args) => actions.current.onReplyThreadToggle?.(...args) : undefined}
+              replyThreadCollapsed={isThreadCollapsed ? isThreadCollapsed(message.id) : false}
+              showSenderLabel={showSenderName}
+              ownTone={ownTone}
+              canRemoveContextLinks={
+                canRemoveContextLinks && message.isFromMe && message.deliveryStatus !== 'pending'
+              }
+              onRemoveContextLink={onRemoveContextLink ? (...args) => actions.current.onRemoveContextLink?.(...args) : undefined}
+              onResolveMention={onResolveMention ? (...args) => actions.current.onResolveMention?.(...args) : undefined}
+              isFirstInGroup={isFirstInGroup}
+              isLastInGroup={isLastInGroup}
+              avatarSlot={!message.isFromMe && renderAvatar ? renderAvatar(message) : undefined}
+              bubbleFooter={renderBubbleFooter ? renderBubbleFooter(message) : undefined}
+            />
+          )}
           {message.id === gapAfter && (
             <button type="button" className="block mx-auto min-h-11 text-sm text-medical-primary underline"
               disabled={loadingOlder} onClick={() => actions.current.onFillGap?.()}>
@@ -223,7 +231,7 @@ export function MessageThread({
     // A renderelők a szál adatait olvassák. Új üzenet, jogosultság vagy
     // szálváltás új sorokat eredményez, a piszkozat gépelése nem.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [decorated, currentUserId, canRemoveContextLinks, showSenderName, ownTone, scrollAnchorKey, gapAfter, loadingOlder]);
+    [decorated, currentUserId, onInteractionRefresh, canRemoveContextLinks, showSenderName, ownTone, scrollAnchorKey, gapAfter, loadingOlder]);
 
   return (
     <div className="relative min-h-0 min-w-0 flex-1 flex flex-col">

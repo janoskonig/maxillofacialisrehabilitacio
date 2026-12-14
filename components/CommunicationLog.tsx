@@ -46,12 +46,22 @@ export function CommunicationLog({ patientId, patientName }: CommunicationLogPro
   const [filterType, setFilterType] = useState<CommunicationType | 'all'>('all');
   const [showAddForm, setShowAddForm] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [patientSummary, setPatientSummary] = useState('');
+  const [share, setShare] = useState(false);
   const [formData, setFormData] = useState({
     communicationType: 'phone' as CommunicationType,
     direction: 'doctor_to_patient' as CommunicationDirection,
     subject: '',
     content: '',
   });
+  const sharing = share && formData.communicationType !== 'message';
+
+  useEffect(() => {
+    setShare(false);
+    setPatientSummary('');
+    setShowAddForm(false);
+    setFormData({ communicationType: 'phone', direction: 'doctor_to_patient', subject: '', content: '' });
+  }, [patientId]);
 
   const fetchLogs = useCallback(async () => {
     try {
@@ -116,6 +126,7 @@ export function CommunicationLog({ patientId, patientName }: CommunicationLogPro
           direction: formData.direction,
           subject: formData.subject.trim() || null,
           content: formData.content.trim(),
+          ...(sharing && { patientSummary: patientSummary.trim() }),
         }),
       });
 
@@ -133,6 +144,8 @@ export function CommunicationLog({ patientId, patientName }: CommunicationLogPro
         content: '',
       });
       setShowAddForm(false);
+      setShare(false);
+      setPatientSummary('');
       showToast('Érintkezési bejegyzés sikeresen létrehozva', 'success');
     } catch (error: any) {
       console.error('Hiba az érintkezési bejegyzés létrehozásakor:', error);
@@ -176,7 +189,10 @@ export function CommunicationLog({ patientId, patientName }: CommunicationLogPro
           </h3>
         </div>
         <button
-          onClick={() => setShowAddForm(!showAddForm)}
+          onClick={() => {
+            setShare(false);
+            setShowAddForm(!showAddForm);
+          }}
           className="btn-primary flex items-center gap-2"
         >
           <Plus className="w-4 h-4" />
@@ -247,7 +263,7 @@ export function CommunicationLog({ patientId, patientName }: CommunicationLogPro
             />
           </div>
           <div>
-            <label className="form-label">Tartalom</label>
+            <label className="form-label">Belső feljegyzés</label>
             <textarea
               value={formData.content}
               onChange={(e) => setFormData({ ...formData, content: e.target.value })}
@@ -256,18 +272,36 @@ export function CommunicationLog({ patientId, patientName }: CommunicationLogPro
               placeholder="Érintkezés részletei..."
             />
           </div>
-          <div className="flex gap-2">
+          {formData.communicationType !== 'message' && (
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={share} onChange={event => setShare(event.target.checked)} />
+                Külön összefoglalót küldök a páciensnek a chatben
+              </label>
+              {sharing && (
+                <label className="form-label">
+                  A páciensnek küldött szöveg{patientName ? ' · ' + patientName : ''}
+                  <textarea className="form-input mt-1" rows={3} maxLength={2000}
+                    value={patientSummary} onChange={event => setPatientSummary(event.target.value)}
+                    placeholder="Csak az itt megadott szöveg jelenik meg a chatben." />
+                </label>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
             <button
               onClick={handleAddLog}
-              disabled={adding || !formData.content.trim()}
+              disabled={adding || !formData.content.trim() || (sharing && !patientSummary.trim())}
               className="btn-primary flex items-center gap-2"
             >
               <Plus className="w-4 h-4" />
-              {adding ? 'Hozzáadás...' : 'Hozzáadás'}
+              {adding ? 'Mentés…' : sharing ? 'Mentés és összefoglaló küldése' : 'Hozzáadás'}
             </button>
             <button
               onClick={() => {
                 setShowAddForm(false);
+                setShare(false);
+                setPatientSummary('');
                 setFormData({
                   communicationType: 'phone',
                   direction: 'doctor_to_patient',

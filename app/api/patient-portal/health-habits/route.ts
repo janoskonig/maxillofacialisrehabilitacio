@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
-import { verifyPatientPortalSession } from '@/lib/patient-portal-server';
+import { getPatientPortalSessionInfo, verifyPatientPortalSession } from '@/lib/patient-portal-server';
 import { apiHandler } from '@/lib/api/route-handler';
 import { closeOpenSelfFillTasks } from '@/lib/patient-selffill-reminders';
 
@@ -44,10 +44,11 @@ export const GET = apiHandler(async (req) => {
 });
 
 export const PUT = apiHandler(async (req) => {
-  const patientId = await verifyPatientPortalSession(req);
-  if (!patientId) {
+  const session = await getPatientPortalSessionInfo(req);
+  if (!session?.patientId) {
     return NextResponse.json({ error: 'Bejelentkezés szükséges' }, { status: 401 });
   }
+  const { patientId } = session;
 
   const body = await req.json().catch(() => null);
   if (!body || typeof body !== 'object') {
@@ -109,7 +110,7 @@ export const PUT = apiHandler(async (req) => {
     (r.felso_fogpotlas_van === true && (r.felso_fogpotlas_elegedett === null || r.felso_fogpotlas_elegedett === undefined)) ||
     (r.also_fogpotlas_van === true && (r.also_fogpotlas_elegedett === null || r.also_fogpotlas_elegedett === undefined));
   if (!stillMissing) {
-    await closeOpenSelfFillTasks(patientId);
+    await closeOpenSelfFillTasks(patientId, !session.impersonatedBy);
   }
 
   return NextResponse.json({ success: true, complete: !stillMissing });

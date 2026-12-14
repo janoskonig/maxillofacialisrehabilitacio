@@ -29,6 +29,11 @@ if (process.env.AUTO_MIGRATE_ON_START !== 'true') {
       '118_staff_appointment_notifications.sql',
       '119_appointment_previous_start.sql',
       '120_chat_notifications.sql',
+      '121_appointment_offer_identity.sql',
+      '122_patient_interactions.sql',
+      '123_appointment_chat.sql',
+      '124_document_request_chat.sql',
+      '125_questionnaire_chat_optout.sql',
     ]) {
       const result = spawnSync(process.execPath, [
         path.join(__dirname, 'run-all-migrations.js'), migration,

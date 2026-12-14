@@ -134,15 +134,15 @@ export async function getOhipFunnelReport(): Promise<OhipFunnelReport> {
     completedRes.rows.map((r: any) => `${r.patient_id}|${r.episode_id}|${r.timepoint}`)
   );
 
-  // Emlékeztető-darabszám betegenként/időpontonként.
+  // Emlékeztető-darabszám betegenként/epizódonként/időpontonként.
   const remindersRes = await pool.query(
-    `SELECT patient_id, timepoint, count(*)::int AS c FROM ohip_reminder_log
+    `SELECT patient_id, episode_id, timepoint, count(*)::int AS c FROM ohip_reminder_log
      WHERE patient_id = ANY($1)
-     GROUP BY patient_id, timepoint`,
+     GROUP BY patient_id, episode_id, timepoint`,
     [patientIds]
   );
   const reminderCount = new Map<string, number>(
-    remindersRes.rows.map((r: any) => [`${r.patient_id}|${r.timepoint}`, r.c])
+    remindersRes.rows.map((r: any) => [`${r.patient_id}|${r.episode_id}|${r.timepoint}`, r.c])
   );
 
   const tpRowByCode = new Map(report.timepoints.map(row => [row.timepoint, row]));
@@ -171,7 +171,7 @@ export async function getOhipFunnelReport(): Promise<OhipFunnelReport> {
       } else if (status === 'pending_open') {
         tpRow.pendingOpen++;
         doctorRow.pendingOpen++;
-        const reminders = reminderCount.get(`${patient_id}|${tp}`) ?? 0;
+        const reminders = reminderCount.get(`${patient_id}|${episodeId}|${tp}`) ?? 0;
         if (reminders > 0) tpRow.reminded++;
         if (reminders >= OHIP_ESCALATION_AFTER) tpRow.escalated++;
       } else if (status === 'missed') {

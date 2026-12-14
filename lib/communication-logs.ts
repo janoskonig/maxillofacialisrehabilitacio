@@ -1,4 +1,5 @@
 import { getDbPool } from './db';
+import type { PoolClient } from 'pg';
 
 export type CommunicationType = 'message' | 'phone' | 'in_person' | 'other';
 export type CommunicationDirection = 'doctor_to_patient' | 'patient_to_doctor';
@@ -30,8 +31,8 @@ export interface CreateCommunicationLogInput {
 /**
  * Érintkezési napló létrehozása
  */
-export async function logCommunication(input: CreateCommunicationLogInput): Promise<CommunicationLog> {
-  const pool = getDbPool();
+export async function logCommunication(input: CreateCommunicationLogInput, client?: PoolClient): Promise<CommunicationLog> {
+  const pool = client ?? getDbPool();
 
   const result = await pool.query(
     `INSERT INTO communication_logs (patient_id, doctor_id, communication_type, direction, subject, content, metadata, created_by)

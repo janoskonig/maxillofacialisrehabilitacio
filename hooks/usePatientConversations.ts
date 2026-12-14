@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useChatRefresh } from '@/hooks/useChatState';
+import { usePatientInteractionRefresh } from '@/hooks/usePatientInteractionRefresh';
 import { useSocket } from '@/contexts/SocketContext';
 import { useToast } from '@/contexts/ToastContext';
 import type { PatientThreadMessage } from './usePatientThread';
@@ -27,7 +27,7 @@ interface Options {
 }
 
 export function usePatientConversations({ portal = false, viewerId, isAdmin }: Options) {
-  const { socket, isConnected } = useSocket();
+  const { socket } = useSocket();
   const { showToast } = useToast();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [loading, setLoading] = useState(true);
@@ -67,7 +67,7 @@ export function usePatientConversations({ portal = false, viewerId, isAdmin }: O
     void refresh();
     return () => request.current?.abort();
   }, [refresh]);
-  useChatRefresh(isConnected, refresh);
+  usePatientInteractionRefresh(refresh);
 
   const updatePreview = useCallback((message: PatientThreadMessage, name?: string | null) => {
     const incoming = message.senderType === (portal ? 'doctor' : 'patient');
@@ -111,5 +111,5 @@ export function usePatientConversations({ portal = false, viewerId, isAdmin }: O
     return () => { socket.off('new-message', incoming); };
   }, [socket, viewerId, portal, isAdmin, loading, updatePreview]);
 
-  return { conversations, loading, updatePreview, reduceUnread };
+  return { conversations, loading, updatePreview, reduceUnread, refresh };
 }

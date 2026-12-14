@@ -88,6 +88,7 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
 
     // Presence (staff-only): belépés a `staff` szobába + online broadcast.
     if (auth.userType === 'doctor') {
+      if (auth.role === 'admin') socket.join('staff:admin');
       socket.join('staff');
       const prev = connectedDoctors.get(auth.userId) ?? 0;
       connectedDoctors.set(auth.userId, prev + 1);

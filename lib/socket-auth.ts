@@ -1,10 +1,6 @@
 import { jwtVerify } from 'jose';
 import { getDbPool } from './db';
 
-const JWT_SECRET = new TextEncoder().encode(
-  process.env.JWT_SECRET || 'change-this-to-a-random-secret-in-production'
-);
-
 export interface SocketAuthPayload {
   userId: string;
   email: string;
@@ -21,6 +17,10 @@ export async function verifySocketAuth(
   cookies: Record<string, string>, mode?: string
 ): Promise<SocketAuthPayload | null> {
   try {
+    // Next loads local environment settings after importing the custom server.
+    const JWT_SECRET = new TextEncoder().encode(
+      process.env.JWT_SECRET || 'change-this-to-a-random-secret-in-production'
+    );
     // Próbáljuk meg az orvos token-t
     const authToken = cookies['auth-token'];
     if (authToken && mode !== 'patient') {

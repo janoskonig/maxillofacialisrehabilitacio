@@ -4,7 +4,7 @@ import { historyPage } from '@/lib/messaging/history-page';
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyAuth } from '@/lib/auth-server';
 import { verifyPatientPortalSession, getPatientPortalSessionInfo } from '@/lib/patient-portal-server';
-import { sendMessage, getPatientMessages } from '@/lib/communication';
+import { sendMessage, getPatientMessages, type Message } from '@/lib/communication';
 import { sendNewMessageNotification } from '@/lib/email';
 import { getPatientForNotification, getDoctorForNotification } from '@/lib/communication';
 import { logActivityWithAuth, logActivity } from '@/lib/activity';
@@ -368,7 +368,8 @@ export const GET = apiHandler(async (req) => {
   }
 
   const auth = req.headers.get('X-Chat-Portal') === '1' ? null : await verifyAuth(req);
-  const patientSessionId = req.headers.get('X-Chat-Portal') === '0' ? null : await verifyPatientPortalSession(req);
+  const portal = auth || req.headers.get('X-Chat-Portal') === '0' ? null : await getPatientPortalSessionInfo(req);
+  const patientSessionId = portal?.patientId;
 
   if (!auth && !patientSessionId) {
     return NextResponse.json(
@@ -431,7 +432,10 @@ export const GET = apiHandler(async (req) => {
     }
   }
 
-  const contextLinkViewer = await resolveContextLinkViewer(req);
+  const contextLinkViewer = patientSessionId
+    ? { kind: 'patient_portal' as const, patientId: patientSessionId }
+    : await resolveContextLinkViewer(req);
+  const interactions: Message[] | undefined = page?.mode === 'latest' ? [] : undefined;
 
   const messages = await getPatientMessages(validatedPatientId, {
     unreadOnly,
@@ -441,6 +445,8 @@ export const GET = apiHandler(async (req) => {
     doctorId: filterDoctorId,
     isAdmin: isAdmin,
     isPatientPortal: !!patientSessionId && !auth,
+    canActAsPatient: !!portal && !portal.impersonatedBy,
+    interactionUpdates: interactions,
     contextLinkViewer: contextLinkViewer ?? undefined,
   });
 
@@ -448,5 +454,6 @@ export const GET = apiHandler(async (req) => {
     success: true,
     messages,
     hasMore: page?.hasMore,
+    interactions,
   }, { headers: { 'Cache-Control': 'private, no-store', Vary: 'X-Chat-Page, X-Chat-Portal, Cookie' } });
 });

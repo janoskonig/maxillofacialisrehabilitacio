@@ -51,6 +51,7 @@ export interface ConsentEventRow {
 }
 
 export interface ConsentRequestContext {
+  portalImpersonated?: boolean;
   ipAddress?: string | null;
   userAgent?: string | null;
   /** Guardian declaring on behalf of a minor, recorded for demonstrability. */
@@ -354,8 +355,9 @@ export async function grantResearchConsent(
   });
 
   // A nyilatkozat megszületett → a beteg consent-nudge feladata (ha minden
-  // nyilatkozat rendezett) lezárul. Fire-and-forget.
-  closeConsentNudgeTasksIfSettledSilent(patientId);
+  // nyilatkozat rendezett) lezárul.
+  const byPatient = input.captureMethod === 'patient_portal' && !input.context?.portalImpersonated;
+  await closeConsentNudgeTasksIfSettledSilent(patientId, byPatient, db);
 
   return (await getPatientConsentState(patientId, db))!;
 }
@@ -411,9 +413,10 @@ export async function declineResearchConsent(
   });
 
   // Önjáró consent-modell: a megtagadás KONFLIKTUS → admin-feladat + azonnali
-  // e-mail; a beteg nudge-feladata (ha rendezett) lezárul. Fire-and-forget.
+  // e-mail; a beteg nudge-feladata (ha rendezett) lezárul.
   escalateConsentConflictSilent(patientId, 'declined', input.reason ?? null);
-  closeConsentNudgeTasksIfSettledSilent(patientId);
+  const byPatient = input.captureMethod === 'patient_portal' && !input.context?.portalImpersonated;
+  await closeConsentNudgeTasksIfSettledSilent(patientId, byPatient, db);
 
   return (await getPatientConsentState(patientId, db))!;
 }
@@ -462,9 +465,10 @@ export async function withdrawResearchConsent(
   });
 
   // Önjáró consent-modell: a visszavonás KONFLIKTUS → admin-feladat + azonnali
-  // e-mail; a beteg nudge-feladata (ha rendezett) lezárul. Fire-and-forget.
+  // e-mail; a beteg nudge-feladata (ha rendezett) lezárul.
   escalateConsentConflictSilent(patientId, 'withdrawn', input.reason ?? null);
-  closeConsentNudgeTasksIfSettledSilent(patientId);
+  const byPatient = input.captureMethod === 'patient_portal' && !input.context?.portalImpersonated;
+  await closeConsentNudgeTasksIfSettledSilent(patientId, byPatient, db);
 
   return (await getPatientConsentState(patientId, db))!;
 }

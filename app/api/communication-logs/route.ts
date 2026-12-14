@@ -1,6 +1,6 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { verifyAuth } from '@/lib/auth-server';
-import { verifyPatientPortalSession } from '@/lib/patient-portal-server';
+import { NextResponse } from 'next/server';
+import { verifyAuth, HttpError } from '@/lib/auth-server';
+import { publishPatientInteraction } from '@/lib/messaging/patient-interactions';
 import { getPatientCommunicationLogs, logCommunication, CommunicationType, CommunicationDirection } from '@/lib/communication-logs';
 import { logActivityWithAuth } from '@/lib/activity';
 import { getDbPool } from '@/lib/db';
@@ -24,44 +24,35 @@ export const GET = apiHandler(async (req) => {
   }
 
   const auth = await verifyAuth(req);
-  const patientSessionId = await verifyPatientPortalSession(req);
-
-  if (!auth && !patientSessionId) {
+  // The log holds private notes. Patients only receive an explicitly shared
+  // summary through their scoped chat, never the underlying staff log.
+  if (!auth) {
     return NextResponse.json(
       { error: 'Nincs jogosultsága az érintkezési napló megtekintéséhez' },
       { status: 401 }
     );
   }
 
-  if (patientSessionId && !auth && patientSessionId !== patientId) {
+  const pool = getDbPool();
+  const patientResult = await pool.query(
+    `SELECT id FROM patients WHERE id = $1`,
+    [patientId]
+  );
+
+  if (patientResult.rows.length === 0) {
     return NextResponse.json(
-      { error: 'Csak saját érintkezési naplóját tekintheti meg' },
-      { status: 403 }
+      { error: 'Beteg nem található' },
+      { status: 404 }
     );
   }
 
-  if (auth) {
-    const pool = getDbPool();
-    const patientResult = await pool.query(
-      `SELECT id FROM patients WHERE id = $1`,
-      [patientId]
-    );
-
-    if (patientResult.rows.length === 0) {
+  if (auth.role !== 'admin') {
+    const allowed = await hasEverTreatedPatient(auth.userId, patientId);
+    if (!allowed) {
       return NextResponse.json(
-        { error: 'Beteg nem található' },
-        { status: 404 }
+        { error: 'Nincs jogosultsága az érintkezési napló megtekintéséhez' },
+        { status: 403 }
       );
-    }
-
-    if (auth.role !== 'admin') {
-      const allowed = await hasEverTreatedPatient(auth.userId, patientId);
-      if (!allowed) {
-        return NextResponse.json(
-          { error: 'Nincs jogosultsága az érintkezési napló megtekintéséhez' },
-          { status: 403 }
-        );
-      }
     }
   }
 
@@ -80,6 +71,10 @@ export const GET = apiHandler(async (req) => {
 export const POST = authedHandler(async (req, { auth }) => {
   const body = await req.json();
   const { patientId, communicationType, direction, subject, content, metadata } = body;
+  const summary = typeof body.patientSummary === 'string' ? body.patientSummary.trim() : '';
+  if (summary && (summary.length > 2000 || !['phone', 'in_person', 'other'].includes(communicationType))) {
+    return NextResponse.json({ error: 'Érvénytelen összefoglaló.' }, { status: 400 });
+  }
 
   if (!patientId || !communicationType || !direction || !content) {
     return NextResponse.json(
@@ -113,7 +108,7 @@ export const POST = authedHandler(async (req, { auth }) => {
 
   const doctorId = auth.userId;
 
-  const log = await logCommunication({
+  const entry = {
     patientId,
     doctorId,
     communicationType: communicationType as CommunicationType,
@@ -122,7 +117,32 @@ export const POST = authedHandler(async (req, { auth }) => {
     content: content.trim(),
     metadata: metadata || null,
     createdBy: auth.email,
-  });
+  };
+  let log;
+  if (summary) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      log = await logCommunication(entry, client);
+      const id = await publishPatientInteraction(client, {
+        patientId, doctorId, key: 'summary:' + log.id,
+        interaction: {
+          kind: 'summary',
+          title: communicationType === 'phone' ? 'Telefonos egyeztetés' : 'Egyeztetés összefoglalója',
+          description: summary,
+        },
+      });
+      if (!id) throw new HttpError(409, 'Az összefoglaló nem küldhető el. A bejegyzést nem mentettük.');
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  } else {
+    log = await logCommunication(entry);
+  }
 
   await logActivityWithAuth(
     req,

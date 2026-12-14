@@ -12,7 +12,8 @@ import type { MessageDeliveryStatusEvent } from '@/lib/types/messaging';
 import { uploadChatImage } from '@/lib/messaging/chat-image-upload';
 import { insertDocumentLinkIntoMessage, isUuid } from '@/lib/messaging/document-link-marker';
 import { applyDeliveryStatusUpdate, isPatientChannelDeliveryEvent } from '@/components/messaging/delivery-status-socket';
-import { useChatRows, useChatDraft, markChatRead, useChatRefresh } from '@/hooks/useChatState';
+import { usePatientInteractionRefresh } from '@/hooks/usePatientInteractionRefresh';
+import { useChatRows, useChatDraft, markChatRead } from '@/hooks/useChatState';
 
 export interface PatientThreadMessage extends Message {
   recipientDoctorId?: string | null;
@@ -75,7 +76,7 @@ export function usePatientThread({
   const jobs = useRef(new Map<string, SendJob>()).current;
   useLayoutEffect(() => { jobs.clear(); }, [jobs, viewerId]);
   // A fresh completion re-arms skipped reads when a hidden tab becomes visible.
-  const [loaded, setLoaded] = useState<{ key: string } | null>(null);
+  const [loaded, setLoaded] = useState<{ key: string; interactions?: PatientThreadMessage[] } | null>(null);
   const loading = !!key && key !== loaded?.key;
   useLayoutEffect(() => { setLoaded(null); }, [key]);
 
@@ -96,7 +97,20 @@ export function usePatientThread({
       : !row.recipientDoctorId || row.recipientDoctorId === viewerId;
   }, [key, patientId, portal, portalDoctorId, isAdmin, viewerId]);
 
-  const messages = useMemo(() => loadedRows.filter(belongsHere), [loadedRows, belongsHere]);
+  // Older tasks remain discoverable without inserting them into an unrelated
+  // history page. Overlay server updates on a row only once its page is loaded.
+  const cards = useMemo(() => {
+    const current = loaded && loaded.key === key ? loaded.interactions : undefined;
+    return current && new Map(current.map(item => [item.id, item]));
+  }, [loaded, key]);
+  const messages = useMemo(() => loadedRows.filter(belongsHere).map(row => {
+    const latest = cards?.get(row.id);
+    if (!latest) return row;
+    return { ...row, interaction: latest.interaction, message: latest.message,
+      readAt: latest.readAt ?? row.readAt };
+  }), [loadedRows, belongsHere, cards]);
+  const interactions = useMemo(() => cards ? Array.from(cards.values()) : messages.filter(m => m.interaction),
+    [cards, messages]);
   const unreadIds = useMemo(() => messages.filter(row =>
     row.senderType !== senderType && !row.pending && !row.readAt && row.deliveryStatus !== 'read' && isUuid(row.id),
   ).map(row => row.id), [messages, senderType]);
@@ -112,19 +126,21 @@ export function usePatientThread({
       if (!load.isCurrent()) return;
       if (res.status === 401) callbacks.current.onSessionExpired?.();
       if (!res.ok) throw new Error();
-      const data: { messages?: PatientThreadMessage[]; hasMore?: boolean } = await res.json();
+      const data: { messages?: PatientThreadMessage[]; interactions?: PatientThreadMessage[]; hasMore?: boolean } = await res.json();
       if (!load.isCurrent()) return;
       const rows = (data.messages ?? []).filter(belongsHere).map(normalize).reverse();
       replaceLoaded(rows, data.hasMore ?? false);
+      setLoaded({ key, interactions: data.interactions?.filter(row => row.interaction && belongsHere(row)).map(normalize) });
     } catch {
-      if (load.isCurrent()) callbacks.current.showToast('Hiba az üzenetek betöltésekor', 'error');
-    } finally {
-      if (load.isCurrent()) setLoaded({ key });
+      if (load.isCurrent()) {
+        callbacks.current.showToast('Hiba az üzenetek betöltésekor', 'error');
+        setLoaded(prev => prev?.key === key ? prev : { key });
+      }
     }
   }, [key, patientId, portal, url, belongsHere, startLoad, isActive, replaceLoaded]);
 
   useEffect(() => { void refresh(); }, [refresh]);
-  useChatRefresh(isConnected, refresh);
+  usePatientInteractionRefresh(refresh);
 
   useEffect(() => {
     // Patients auto-join their own room on connect. Only staff can rejoin it.
@@ -348,7 +364,7 @@ export function usePatientThread({
   }, [isActive, removeLink, updateRows]);
 
   return {
-    key, messages, loading, unreadCount: unreadIds.length, refresh, history, loadTarget,
+    key, messages, interactions, loading, unreadCount: unreadIds.length, refresh, history, loadTarget,
     newMessage, setNewMessage, replyState, pendingImages, handleImagesSelected,
     pendingContextLinks, setPendingContextLinks, handleRemoveContextLink,
     sending: messages.some(row => row.pending), handleSendMessage, retryFailedMessage,

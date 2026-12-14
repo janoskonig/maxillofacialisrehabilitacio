@@ -10,7 +10,13 @@ coverage
 .idea
 __tests__
 docs
-database
-scripts
+database/*
+!database/migrations/
+scripts/*
+!scripts/verify-production-build.mjs
+!scripts/migrate-on-start.js
+!scripts/run-all-migrations.js
+!scripts/render-cutover.cjs
+!scripts/render-snapshot.cjs
 *.log
 .DS_Store

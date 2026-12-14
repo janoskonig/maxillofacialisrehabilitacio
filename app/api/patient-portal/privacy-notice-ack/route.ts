@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
 import { apiHandler } from '@/lib/api/route-handler';
-import { verifyPatientPortalSession } from '@/lib/patient-portal-server';
+import { getPatientPortalSessionInfo } from '@/lib/patient-portal-server';
+import { closeConsentNudgeTasksIfSettledSilent } from '@/lib/consent-reminders';
 import { getPatientConsentObligations } from '@/lib/consent-obligations';
 import { CURRENT_PRIVACY_POLICY_VERSION } from '@/lib/legal/policy-version';
 import { requiresGuardian } from '@/lib/legal/legal-capacity';
@@ -17,10 +18,11 @@ export const dynamic = 'force-dynamic';
  * For minors, the declaration is made by the stored legal guardian.
  */
 export const POST = apiHandler(async (req) => {
-  const patientId = await verifyPatientPortalSession(req);
-  if (!patientId) {
+  const session = await getPatientPortalSessionInfo(req);
+  if (!session?.patientId) {
     return NextResponse.json({ error: 'Bejelentkezés szükséges' }, { status: 401 });
   }
+  const { patientId } = session;
 
   const pool = getDbPool();
   const patientRes = await pool.query(
@@ -70,5 +72,8 @@ export const POST = apiHandler(async (req) => {
   logger.info(`Privacy notice acknowledged: patient=${patientId} version=${CURRENT_PRIVACY_POLICY_VERSION}`);
 
   const obligations = await getPatientConsentObligations(patientId);
+  if (obligations && !obligations.needsAction) {
+    await closeConsentNudgeTasksIfSettledSilent(patientId, !session.impersonatedBy, pool);
+  }
   return NextResponse.json({ success: true, obligations });
 });

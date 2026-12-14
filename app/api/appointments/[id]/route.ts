@@ -57,6 +57,7 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
         a.dentist_email,
         a.google_calendar_event_id,
         a.appointment_type,
+        a.approval_status,
         EXISTS (
           SELECT 1 FROM episode_tasks et
            WHERE et.appointment_id = a.id AND et.task_type = 'recall_due'
@@ -96,6 +97,15 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
       return NextResponse.json(
         { error: 'Nincs jogosultsága ezt az időpontot módosítani' },
         { status: 403 }
+      );
+    }
+
+    if (appointment.approval_status === 'pending') {
+      // The ordinary move sends a confirmed booking and a calendar event.
+      // A replacement proposal must instead use cancel-and-offer.
+      return NextResponse.json(
+        { error: 'A páciens még nem fogadta el az időpontot. Módosításhoz vonja vissza az ajánlatot, és ajánljon fel új időpontot.', code: 'OFFER_PENDING' },
+        { status: 409 }
       );
     }
 
@@ -455,7 +465,7 @@ export const DELETE = authedHandler(async (req, { auth, params }) => {
         a.dentist_email,
         a.google_calendar_event_id,
         a.approval_status,
-        a.alternative_time_slot_ids,
+        a.offer_id,
         a.step_code,
         a.work_phase_id,
         ats.start_time,
@@ -500,6 +510,15 @@ export const DELETE = authedHandler(async (req, { auth, params }) => {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const locked = await client.query(
+        `SELECT id FROM appointments WHERE id=$1 AND time_slot_id=$2 AND patient_id=$3
+          AND offer_id IS NOT DISTINCT FROM $4::uuid FOR UPDATE`,
+        [id, appointment.time_slot_id, appointment.patient_id, appointment.offer_id],
+      );
+      if (!locked.rowCount) {
+        await client.query('ROLLBACK');
+        return NextResponse.json({ error: 'Az időpont megváltozott. Frissítse a listát.' }, { status: 409 });
+      }
       // A lemondott/törölt recall-időpont feladata újra foglalhatóvá válik.
       await client.query(
         `UPDATE episode_tasks
@@ -541,23 +560,6 @@ export const DELETE = authedHandler(async (req, { auth, params }) => {
         `UPDATE available_time_slots SET status = 'available', state = 'free' WHERE id = $1`,
         [appointment.time_slot_id]
       );
-
-      // If this was a conditional appointment (pending), also free any alternative time slots
-      if (appointment.approval_status === 'pending' && appointment.alternative_time_slot_ids) {
-        const alternativeIds = Array.isArray(appointment.alternative_time_slot_ids) 
-          ? appointment.alternative_time_slot_ids 
-          : (appointment.alternative_time_slot_ids ? [appointment.alternative_time_slot_ids] : []);
-        
-        if (alternativeIds.length > 0) {
-          const validIds = alternativeIds.filter((id: any) => id && typeof id === 'string');
-          if (validIds.length > 0) {
-            await client.query(
-              `UPDATE available_time_slots SET status = 'available', state = 'free' WHERE id = ANY($1::uuid[])`,
-              [validIds]
-            );
-          }
-        }
-      }
 
       // Expire linked slot_intent so "Összes szükséges időpont lefoglalása" can recreate it
       if (appointment.slot_intent_id) {

@@ -7,8 +7,9 @@ import { WeekView } from '@/components/WeekView';
 import { PortalDashboard } from '@/components/patient-portal/PortalDashboard';
 import { PatientAppointmentsList } from '@/components/patient-portal/PatientAppointmentsList';
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
-vi.mock('@/contexts/ToastContext', () => ({ useToast: () => ({ showToast: vi.fn() }) }));
+const { push, showToast } = vi.hoisted(() => ({ push: vi.fn(), showToast: vi.fn() }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
+vi.mock('@/contexts/ToastContext', () => ({ useToast: () => ({ showToast }) }));
 
 afterEach(() => {
   cleanup();
@@ -17,6 +18,7 @@ afterEach(() => {
 
 const appointment = {
   id: 'test',
+  canCancel: true,
   startTime: '2099-07-14T07:30:00Z',
   previousStartTime: '2099-07-13T23:15:00Z',
   patientName: 'Teszt',

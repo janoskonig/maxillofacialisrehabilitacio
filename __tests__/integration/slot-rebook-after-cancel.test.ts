@@ -11,13 +11,14 @@
  * Mind a négy most eltakarítja a halott sort (purgeCancelledAppointmentsOnSlot).
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { getDbPool } from '@/lib/db';
 import { POST as cancelAndOffer } from '@/app/api/appointments/[id]/cancel-and-offer/route';
 import { POST as createPending } from '@/app/api/appointments/pending/route';
 import { PUT as modifyAppointment } from '@/app/api/appointments/[id]/route';
-import { GET as rejectOffer } from '@/app/api/appointments/reject/route';
+import { POST as rejectOffer } from '@/app/api/appointments/reject/route';
+import { decideAppointmentOffer } from '@/lib/appointment-offer-decision';
 import {
   cleanupCreated,
   createTestAppointment,
@@ -26,6 +27,10 @@ import {
   createTestUser,
 } from './helpers/factories';
 import { authedRequest, type TestAuthUser } from './helpers/auth';
+
+vi.mock('@/lib/appointment-offer-notifications', () => ({
+  notifyOfferDecision: vi.fn().mockResolvedValue(undefined),
+}));
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const createdPatientIds: string[] = [];
@@ -65,6 +70,36 @@ async function freeSlotWithDeadRow(user: TestAuthUser, patientId: string, days: 
 }
 
 describe('lemondott időpont újrafoglalása', () => {
+  it('a chaten végleg elutasított feltételes ajánlat után a slot másik páciensnek felajánlható', async () => {
+    const pool = getDbPool();
+    const user = await adminUser();
+    const patient = await createTestPatient();
+    const other = await createTestPatient();
+    createdPatientIds.push(patient.id, other.id);
+    const slot = await createTestSlot(undefined, user.id);
+    async function offerTo(patientId: string) {
+      return createPending(await authedRequest('http://test.local/api/appointments/pending', {
+        user, method: 'POST', body: { patientId, timeSlotId: slot.id },
+      }));
+    }
+    const first = await offerTo(patient.id);
+    expect(first.status).toBe(201);
+    const appointmentId: string = (await first.json()).appointment.id;
+    const { rows } = await pool.query('SELECT offer_id FROM appointments WHERE id = $1', [appointmentId]);
+    const offerId = rows[0].offer_id;
+    const response = await decideAppointmentOffer({
+      decision: 'reject', patientId: patient.id, appointmentId, offerId, channel: 'chat',
+    });
+    expect(response.hasMoreAlternatives).toBe(false);
+    const second = await offerTo(other.id);
+    expect(second.status).toBe(201);
+    const current = await pool.query('SELECT offer_id, patient_id FROM appointments WHERE time_slot_id = $1', [slot.id]);
+    expect(current.rows).toEqual([{ offer_id: expect.any(String), patient_id: other.id }]);
+    expect(current.rows[0].offer_id).not.toBe(offerId);
+    const old = await pool.query('SELECT status, patient_id FROM appointment_offers WHERE id = $1', [offerId]);
+    expect(old.rows).toEqual([{ status: 'rejected', patient_id: patient.id }]);
+  });
+
   it('(a) feltételes ajánlat a felszabadult slotra: a halott sor eltűnik, az ajánlat létrejön', async () => {
     const pool = getDbPool();
     const user = await adminUser();
@@ -123,7 +158,9 @@ describe('lemondott időpont újrafoglalása', () => {
     const patient = await createTestPatient();
     createdPatientIds.push(patient.id);
     const bookedSlot = await createTestSlot(undefined, user.id, { startTime: new Date(Date.now() + 3 * MS_PER_DAY), state: 'booked', status: 'booked' });
-    const booked = await createTestAppointment(undefined, { patientId: patient.id, timeSlotId: bookedSlot.id, startTime: new Date(Date.now() + 3 * MS_PER_DAY) });
+    const booked = await createTestAppointment(undefined, {
+      patientId: patient.id, timeSlotId: bookedSlot.id, startTime: new Date(Date.now() + 3 * MS_PER_DAY), createdBy: 'patient-portal',
+    });
     const { slot: target, dead } = await freeSlotWithDeadRow(user, patient.id, 8);
 
     const res = await modifyAppointment(
@@ -141,6 +178,10 @@ describe('lemondott időpont újrafoglalása', () => {
     const slots = await pool.query(`SELECT id, state, status FROM available_time_slots WHERE id = ANY($1::uuid[])`, [[bookedSlot.id, target.id]]);
     expect(slots.rows.find((r) => r.id === bookedSlot.id)).toMatchObject({ state: 'free', status: 'available' });
     expect(slots.rows.find((r) => r.id === target.id)).toMatchObject({ state: 'booked', status: 'booked' });
+    const messages = await pool.query('SELECT interaction FROM messages WHERE patient_id=$1', [patient.id]);
+    expect(messages.rows).toMatchObject([{ interaction: {
+      kind: 'appointment', appointmentId: booked.id, title: 'Időpont módosítva', action: 'appointments',
+    } }]);
   });
 
   it('(d) elutasítás → alternatívára lépés, ahol az alternatíva halott sort hordoz', async () => {
@@ -149,7 +190,9 @@ describe('lemondott időpont újrafoglalása', () => {
     const patient = await createTestPatient();
     createdPatientIds.push(patient.id);
     const bookedSlot = await createTestSlot(undefined, user.id, { startTime: new Date(Date.now() + 3 * MS_PER_DAY), state: 'booked', status: 'booked' });
-    const booked = await createTestAppointment(undefined, { patientId: patient.id, timeSlotId: bookedSlot.id, startTime: new Date(Date.now() + 3 * MS_PER_DAY) });
+    const booked = await createTestAppointment(undefined, {
+      patientId: patient.id, timeSlotId: bookedSlot.id, startTime: new Date(Date.now() + 3 * MS_PER_DAY), createdBy: 'patient-portal',
+    });
     const primary = await createTestSlot(undefined, user.id, { startTime: new Date(Date.now() + 6 * MS_PER_DAY) });
     const { slot: alt, dead } = await freeSlotWithDeadRow(user, patient.id, 9);
 
@@ -162,14 +205,26 @@ describe('lemondott időpont újrafoglalása', () => {
       { params: { id: booked.id } }
     );
     expect(res.status).toBe(201);
-    const offerId: string = (await res.json()).offer.id;
-    const token: string = (await pool.query(`SELECT approval_token FROM appointments WHERE id = $1`, [offerId])).rows[0].approval_token;
-
-    const rejectRes = await rejectOffer(new NextRequest(`http://test.local/api/appointments/reject?token=${token}`), { params: {} });
+    const appointmentId: string = (await res.json()).offer.id;
+    const keys = await pool.query(
+      'SELECT approval_token AS token, offer_id AS "offerId" FROM appointments WHERE id = $1',
+      [appointmentId],
+    );
+    const rejectRes = await rejectOffer(new NextRequest('http://test.local/api/appointments/reject', {
+      method: 'POST',
+      body: new URLSearchParams(keys.rows[0]),
+    }));
     expect(rejectRes.status).toBe(200);
     expect(await rejectRes.text()).toContain('Alternatív időpont');
     expect((await pool.query(`SELECT 1 FROM appointments WHERE id = $1`, [dead.id])).rows).toHaveLength(0);
-    const offer = await pool.query(`SELECT time_slot_id, approval_status FROM appointments WHERE id = $1`, [offerId]);
+    const offer = await pool.query(`SELECT time_slot_id, approval_status FROM appointments WHERE id = $1`, [appointmentId]);
     expect(offer.rows[0]).toEqual({ time_slot_id: alt.id, approval_status: 'pending' });
+    const messages = await pool.query('SELECT interaction FROM messages WHERE patient_id=$1 ORDER BY created_at', [patient.id]);
+    expect(messages.rows).toMatchObject([
+      { interaction: { kind: 'appointment', appointmentId: booked.id, status: 'cancelled' } },
+      { interaction: { kind: 'offer', status: 'rejected', offerId: keys.rows[0].offerId } },
+      { interaction: { kind: 'activity', channel: 'email', title: 'Időpont elutasítva' } },
+      { interaction: { kind: 'offer', status: 'pending', appointmentId } },
+    ]);
   });
 });

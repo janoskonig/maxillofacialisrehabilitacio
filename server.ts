@@ -2,6 +2,7 @@ import { startDatabaseBackups } from './lib/database-backup-schedule';
 import { createServer } from 'http';
 import { parse } from 'url';
 import next from 'next';
+import { listenForPatientInteractions } from './lib/messaging/interaction-listener';
 import { initSocketIO } from './lib/socket-server';
 
 const dev = process.env.NODE_ENV !== 'production';
@@ -47,6 +48,7 @@ app.prepare().then(async () => {
 
   // Initialize Socket.io
   const socketIO = initSocketIO(httpServer);
+  httpServer.once('close', listenForPatientInteractions(socketIO));
   console.log('[Server] Socket.io initialized:', socketIO ? '✓' : '✗');
 
   if (['true', 'drain'].includes(process.env.CHAT_NOTIFICATION_OUTBOX ?? '')) {

@@ -4,7 +4,7 @@
  * - triggerConsentRequest(): best-effort single-patient send at registration.
  * - sendConsentReminders(): heti nudge minden NYITOTT EPIZÓDÚ betegnek, aki
  *   még tartozik nyilatkozattal (adatkezelési tudomásulvétel és/vagy kutatási
- *   döntés): e-mail + portál-feladat + Web Push. Határidő nincs — a nudge
+ *   döntés): e-mail + portál-feladat + chatüzenet. Határidő nincs — a nudge
  *   addig ismétlődik hetente, amíg a beteg nem nyilatkozik. Az admin csak a
  *   konfliktussal találkozik (lib/consent-conflict).
  *
@@ -15,14 +15,13 @@
 import type { Pool, PoolClient } from 'pg';
 import { getDbPool } from '@/lib/db';
 import { sendConsentRequestEmail } from '@/lib/email';
-import { noticeAcknowledgedSql } from '@/lib/consent-obligations';
+import { completeReminderCard, publishReminderCard, recordRepeatReminder } from '@/lib/patient-reminder-chat';
+import { getPatientConsentObligations, noticeAcknowledgedSql } from '@/lib/consent-obligations';
 import { CURRENT_PRIVACY_POLICY_VERSION } from '@/lib/legal/policy-version';
 import { insertUserTask } from '@/lib/user-tasks';
 import {
-  resolvePatientPortalUserId,
   resolveTaskCreator,
 } from '@/lib/ohip14-patient-tasks';
-import { sendPushNotification } from '@/lib/push-notifications';
 import { logger } from '@/lib/logger';
 
 type Db = Pool | PoolClient;
@@ -60,9 +59,10 @@ export async function triggerConsentRequest(
   needs: { needsNoticeAck: boolean; needsResearch: boolean },
   pool?: Db
 ): Promise<void> {
-  if (!patient.email) return;
   if (!needs.needsNoticeAck && !needs.needsResearch) return;
   const db = pool ?? getDbPool();
+  await publishReminderCard(db, patient.id, 'consent');
+  if (!patient.email) return;
   try {
     await sendConsentRequestEmail(patient.email, patient.nev, patient.nem, needs, {
       patientId: patient.id,
@@ -77,7 +77,7 @@ export async function triggerConsentRequest(
 
 /**
  * Heti cron: minden nyitott epizódú, nyilatkozattal tartozó beteg nudge-olása
- * (e-mail + portál-feladat + push). Idempotent via consent_reminder_log
+ * (e-mail + portál-feladat + chatüzenet). Idempotent via consent_reminder_log
  * (7 napos cooldown → hetente legfeljebb egy e-mail betegenként; a cron
  * továbbra is naponta hívható, a cooldown véd).
  */
@@ -124,12 +124,10 @@ export async function sendConsentReminders(): Promise<ReminderResult> {
         continue;
       }
 
-      // Portál-feladat + push a heti e-mail mellé (a portálra belépő beteg
+      // Portál-feladat + chatüzenet a heti e-mail mellé (a portálra belépő beteg
       // e-mail nélkül is látja a teendőt).
-      const taskCreated = await ensureConsentNudgeTask(pool as Pool, row.patient_id as string);
-      if (taskCreated) {
-        await pushConsentReminder(pool as Pool, row.patient_id as string);
-      }
+      const cardCreated = await publishReminderCard(pool, row.patient_id, 'consent');
+      await ensureConsentNudgeTask(pool as Pool, row.patient_id as string);
 
       await sendConsentRequestEmail(
         row.email as string,
@@ -140,6 +138,7 @@ export async function sendConsentReminders(): Promise<ReminderResult> {
       );
 
       await logConsentReminder(pool, row.patient_id as string, row.email as string, needsNoticeAck, needsResearch);
+      if (!cardCreated) await recordRepeatReminder(pool, row.patient_id, 'consent');
       result.sent++;
     } catch (err) {
       console.error(`[consent-reminders] Error for patient ${row.patient_id}:`, err);
@@ -198,23 +197,6 @@ async function ensureConsentNudgeTask(pool: Pool, patientId: string): Promise<bo
   return true;
 }
 
-/** Web Push a betegnek (best-effort). */
-async function pushConsentReminder(pool: Pool, patientId: string): Promise<void> {
-  try {
-    const uid = await resolvePatientPortalUserId(pool, patientId);
-    if (!uid) return;
-    await sendPushNotification(uid, {
-      title: 'Nyilatkozat szükséges',
-      body: 'Kérjük, tegye meg adatkezelési / kutatási nyilatkozatát a betegportálon.',
-      icon: '/icon-192x192.png',
-      tag: 'consent-nudge',
-      data: { url: '/patient-portal/profile', type: 'reminder' },
-    }, { patientId });
-  } catch (err) {
-    logger.error(`[consent-reminders] push hiba (${patientId}):`, err);
-  }
-}
-
 /**
  * A beteg consent-nudge feladatának lezárása, ha MINDKÉT nyilatkozat rendezett
  * (tudomásulvétel megvan ÉS a kutatási státusz nem unknown/pending). A consent-
@@ -222,23 +204,14 @@ async function pushConsentReminder(pool: Pool, patientId: string): Promise<void>
  */
 export async function closeConsentNudgeTasksIfSettled(
   patientId: string,
-  pool?: Db
+  pool?: Db,
+  byPatient = false,
 ): Promise<number> {
   const db = pool ?? getDbPool();
-  const ack = noticeAcknowledgedSql('p', '$2');
-  const state = await db.query(
-    `SELECT ${ack} AS notice_acknowledged,
-            COALESCE(p.consent_status, 'unknown') AS research_status
-       FROM patients p WHERE p.id = $1`,
-    [patientId, CURRENT_PRIVACY_POLICY_VERSION]
-  );
-  const row = state.rows[0];
-  if (!row) return 0;
-  const settled =
-    row.notice_acknowledged === true &&
-    !['unknown', 'pending'].includes(row.research_status as string);
-  if (!settled) return 0;
+  const obligations = await getPatientConsentObligations(patientId, db);
+  if (!obligations || obligations.needsAction) return 0;
 
+  await completeReminderCard(db, patientId, 'consent', byPatient);
   const closed = await db.query(
     `UPDATE user_tasks
         SET status = 'done', completed_at = NOW()
@@ -252,9 +225,9 @@ export async function closeConsentNudgeTasksIfSettled(
   return closed.rowCount ?? 0;
 }
 
-/** Fire-and-forget burkoló a consent-mutációs útvonalakhoz. */
-export function closeConsentNudgeTasksIfSettledSilent(patientId: string): void {
-  closeConsentNudgeTasksIfSettled(patientId).catch((err) => {
+/** A teendő esetleges hibája nem változtathatja meg a nyilatkozat eredményét. */
+export async function closeConsentNudgeTasksIfSettledSilent(patientId: string, byPatient = false, db?: Db): Promise<void> {
+  await closeConsentNudgeTasksIfSettled(patientId, db, byPatient).catch((err) => {
     logger.error(`[consent-reminders] feladat-lezárás hiba (${patientId}):`, err);
   });
 }

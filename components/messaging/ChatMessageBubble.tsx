@@ -17,6 +17,7 @@ import { format } from 'date-fns';
 import { hu } from 'date-fns/locale';
 import { Check, CheckCheck, Loader2, AlertTriangle, RotateCcw, CornerUpLeft, HelpCircle } from 'lucide-react';
 import type { ReactNode } from 'react';
+import type { PatientInteraction } from '@/lib/types/patient-interaction';
 import type { MessageContextLink, QuotedMessagePreview } from '@/lib/types/messaging';
 import { MessageQuoteBlock } from './MessageQuoteBlock';
 import { MessageContextLinksStrip } from './MessageContextLinksStrip';
@@ -26,6 +27,7 @@ import { replyThreadToggleLabel } from './reply-thread-label';
 export type DeliveryStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'failed';
 
 export interface ChatBubbleMessage {
+  interaction?: PatientInteraction;
   id: string;
   message: string;
   createdAt: Date | string;

@@ -8,7 +8,7 @@ import { createTestEpisode,createTestPatient,createTestUser,cleanupCreated } fro
 import { createOpenEpisodeWithInitialStageZero } from '@/lib/patient-episode-create';
 import { syncAutoCreatedIntakeEpisode } from '@/lib/patient-intake-episode';
 vi.mock('@/lib/recompute-kezeleoorvos',()=>({recomputeKezeleoorvosSilent:vi.fn()}));
-vi.mock('@/lib/ohip14-patient-tasks',()=>({closeOpenOhipPatientTasksSilent:vi.fn(),closeOpenOhipEscalationTasksSilent:vi.fn()}));
+vi.mock('@/lib/ohip14-patient-tasks',()=>({closePreviousOhipEpisode:vi.fn()}));
 const patients:string[]=[];
 afterEach(async()=>{for(const patientId of patients){await getDbPool().query('DELETE FROM prosthesis_clinical_events WHERE patient_id=$1',[patientId]);await getDbPool().query('DELETE FROM patient_episodes WHERE patient_id=$1',[patientId]);}patients.length=0;await cleanupCreated();});
 async function setup(){const user=await createTestUser(undefined,{role:'admin'}),patient=await createTestPatient(),episode=await createTestEpisode(undefined,patient.id);patients.push(patient.id);const row=(await getDbPool().query('SELECT chief_complaint AS "chiefComplaint",case_title AS "caseTitle",trigger_type AS "triggerType",reason,status FROM patient_episodes WHERE id=$1',[episode.id])).rows[0];return{user,patient,episode,row,command:()=>episodeContextSchema.parse({requestKey:crypto.randomUUID(),expected:{chiefComplaint:row.chiefComplaint,caseTitle:row.caseTitle,triggerType:row.triggerType},chiefComplaint:'Felső foghiány rehabilitációja',caseTitle:'Felső végleges',triggerType:'fogelvesztes'})};}

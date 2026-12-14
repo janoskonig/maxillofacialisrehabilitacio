@@ -24,6 +24,10 @@ COPY --from=builder /app/package.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/public ./public
+# npm prestart checks the build and applies the managed migrations.
+COPY --from=builder /app/scripts ./scripts
+COPY --from=builder /app/database/migrations ./database/migrations
+COPY --from=builder /app/tsconfig.json ./
 COPY --from=builder /app/server.ts ./
 COPY --from=builder /app/next.config.js ./
 COPY --from=builder /app/middleware.ts ./

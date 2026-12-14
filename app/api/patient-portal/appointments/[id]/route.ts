@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
-import { verifyPatientPortalSession } from '@/lib/patient-portal-server';
+import { getPatientPortalSessionInfo } from '@/lib/patient-portal-server';
+import { isCrossOriginPortalPost } from '@/lib/patient-portal-session';
 import { sendAppointmentCancellationNotification, sendEmail } from '@/lib/email';
 import { deleteGoogleCalendarEvent, createGoogleCalendarEvent } from '@/lib/google-calendar';
 import { apiHandler } from '@/lib/api/route-handler';
@@ -26,17 +27,24 @@ export const PUT = apiHandler(async (req, { correlationId, params }) => {
  * DELETE /api/patient-portal/appointments/[id]
  */
 export const DELETE = apiHandler(async (req, { correlationId, params }) => {
-  const patientId = await verifyPatientPortalSession(req);
+  if (isCrossOriginPortalPost(req)) {
+    return NextResponse.json({ error: 'Érvénytelen kérés' }, { status: 403 });
+  }
+  const session = await getPatientPortalSessionInfo(req);
 
-  if (!patientId) {
+  if (!session) {
     return NextResponse.json(
       { error: 'Bejelentkezés szükséges' },
       { status: 401 }
     );
   }
+  if (session.impersonatedBy) {
+    return NextResponse.json({ error: 'Csak a páciens mondhatja le az időpontot.' }, { status: 403 });
+  }
+  const { patientId } = session;
 
   const body = await req.json().catch(() => ({}));
-  const { cancellationReason } = body;
+  const { cancellationReason, timeSlotId } = body ?? {};
 
   if (!cancellationReason || typeof cancellationReason !== 'string' || cancellationReason.trim().length === 0) {
     return NextResponse.json(
@@ -56,6 +64,7 @@ export const DELETE = apiHandler(async (req, { correlationId, params }) => {
       a.dentist_email,
       a.google_calendar_event_id,
       a.appointment_status,
+      a.approval_status,
       ats.start_time,
       ats.user_id as time_slot_user_id,
       ats.source as time_slot_source,
@@ -81,6 +90,15 @@ export const DELETE = apiHandler(async (req, { correlationId, params }) => {
 
   const appointment = appointmentResult.rows[0];
 
+  if (appointment.approval_status === 'pending' || appointment.approval_status === 'rejected') {
+    return NextResponse.json(
+      { error: 'Az időpontajánlatot nem lehet foglalásként lemondani.' },
+      { status: 409 }
+    );
+  }
+  if (timeSlotId !== undefined && timeSlotId !== appointment.time_slot_id) {
+    return NextResponse.json({ error: 'Az időpont időközben megváltozott.' }, { status: 409 });
+  }
   if (appointment.appointment_status === 'cancelled_by_patient' || appointment.appointment_status === 'cancelled_by_doctor') {
     return NextResponse.json(
       { error: 'Ez az időpont már le van mondva' },
@@ -99,12 +117,19 @@ export const DELETE = apiHandler(async (req, { correlationId, params }) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query(
+    const cancelled = await client.query(
       `UPDATE appointments
        SET appointment_status = $1, completion_notes = $2
-       WHERE id = $3`,
-      ['cancelled_by_patient', cancellationReason.trim(), params.id]
+       WHERE id = $3 AND patient_id = $4 AND time_slot_id = $5
+         AND appointment_status IS NULL
+         AND (approval_status IS NULL OR approval_status = 'approved')
+         AND EXISTS (SELECT 1 FROM available_time_slots WHERE id = $5 AND start_time > clock_timestamp())`,
+      ['cancelled_by_patient', cancellationReason.trim(), params.id, patientId, appointment.time_slot_id]
     );
+    if (cancelled.rowCount !== 1) {
+      await client.query('ROLLBACK');
+      return NextResponse.json({ error: 'Az időpont már nem mondható le.' }, { status: 409 });
+    }
 
     // WP-0.8 kiegészítés (a WP-0.4 review-jából): a lemondott appointmenthez
     // kötött 'converted' slot_intent lejáratása + a link elengedése, a

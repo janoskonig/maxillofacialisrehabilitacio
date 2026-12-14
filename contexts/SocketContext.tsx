@@ -72,6 +72,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       if (mode === 'doctor') {
         // A rögtön elolvasott üzenet nyugtája kiváltja a külön frissítést.
         client.on('new-message', scheduleRefresh);
+        client.on('patient-interactions-changed', scheduleRefresh);
         client.on('new-doctor-message', scheduleRefresh);
         client.io.on('reconnect', scheduleRefresh);
       }

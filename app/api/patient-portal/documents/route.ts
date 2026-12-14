@@ -3,6 +3,8 @@ import { getDbPool } from '@/lib/db';
 import { verifyPatientPortalSession } from '@/lib/patient-portal-server';
 import { isFtpConfigured, uploadFile, getMaxFileSize } from '@/lib/ftp-client';
 import { apiHandler } from '@/lib/api/route-handler';
+import { CHAT_IMAGE_DOCUMENT_TAG } from '@/lib/messaging/chat-image-marker';
+import { isValidUUID } from '@/lib/validation';
 
 export const dynamic = 'force-dynamic';
 
@@ -132,9 +134,12 @@ export const POST = apiHandler(async (req, { correlationId }) => {
   const filePath = await uploadFile(patientId, fileBuffer, newFilename);
 
   const tagsJsonb = JSON.stringify(tags);
+  const source = formData.get('sourceMessageId');
+  const sourceId = typeof source === 'string' && isValidUUID(source) ? source : null;
+  const fromChat = formData.get('fromChat') === 'true' || tags.includes(CHAT_IMAGE_DOCUMENT_TAG);
 
   const result = await pool.query(
-    `INSERT INTO patient_documents (
+    `WITH uploaded AS (INSERT INTO patient_documents (
       patient_id, filename, file_path, file_size, mime_type,
       description, tags, uploaded_by
     ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
@@ -150,7 +155,19 @@ export const POST = apiHandler(async (req, { correlationId }) => {
       uploaded_by as "uploadedBy",
       uploaded_at as "uploadedAt",
       created_at as "createdAt",
-      updated_at as "updatedAt"`,
+      updated_at as "updatedAt"),
+    fulfilled AS (
+      UPDATE user_tasks SET status='done', completed_at=now()
+        WHERE source_message_id=$9 AND task_type='document_upload' AND status='open'
+          AND assignee_kind='patient' AND assignee_patient_id=$1 AND patient_id=$1
+    )
+    SELECT uploaded.*,
+      CASE WHEN NOT $10::boolean THEN publish_patient_interaction(
+        $1,'upload:'||uploaded.id,NULL,
+        jsonb_build_object('kind','document','title','Dokumentum feltöltve',
+          'action','documents','actionLabel','Dokumentumok megnyitása','href','/patient-portal/documents'),
+        true) END AS receipt
+    FROM uploaded`,
     [
       patientId,
       newFilename,
@@ -160,10 +177,12 @@ export const POST = apiHandler(async (req, { correlationId }) => {
       description || null,
       tagsJsonb,
       patientEmail,
+      sourceId,
+      fromChat,
     ]
   );
 
-  const document = result.rows[0];
+  const { receipt: _receipt, ...document } = result.rows[0];
 
   return NextResponse.json({
     success: true,

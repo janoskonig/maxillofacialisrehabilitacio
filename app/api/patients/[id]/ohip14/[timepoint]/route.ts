@@ -4,6 +4,7 @@ import { authedHandler } from '@/lib/api/route-handler';
 import { OHIP14Response, isOhip14Timepoint } from '@/lib/types';
 import { calculateOHIP14Scores } from '@/lib/ohip14-questions';
 import { getCurrentStageCodeForOhip, getCurrentEpisodeAndStage, getOhipPatientContext, isTimepointAllowedForStage } from '@/lib/ohip14-stage';
+import { completeOhipPatientTask } from '@/lib/ohip14-patient-tasks';
 import { logActivity } from '@/lib/activity';
 
 /**
@@ -255,6 +256,7 @@ export const POST = authedHandler(async (req, { auth, params }) => {
       ]
     );
 
+    await completeOhipPatientTask(patientId, finalEpisodeId, timepoint, false);
     await logActivity(
       req,
       auth.email,
@@ -334,6 +336,7 @@ export const POST = authedHandler(async (req, { auth, params }) => {
       ]
     );
 
+    await completeOhipPatientTask(patientId, finalEpisodeId, timepoint, false);
     await logActivity(
       req,
       auth.email,

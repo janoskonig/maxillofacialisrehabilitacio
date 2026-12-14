@@ -1,6 +1,7 @@
 import type { Pool } from 'pg';
-import type { OHIP14Timepoint } from './types';
+import { OHIP14_TIMEPOINTS, type OHIP14Timepoint } from './types/ohip14';
 import {
+  getTimepointAvailability,
   isTimepointAllowedForStage as isTimepointAllowedForStagePure,
   OHIP_TIMEPOINT_STAGE_CODES,
   LEGACY_OHIP_TIMEPOINT_STAGES,
@@ -17,6 +18,41 @@ export interface CurrentEpisodeAndStage {
   stage: string | null;
   useNewModel: boolean;
   deliveryDate: Date | null;
+}
+
+export interface OhipInteractionState {
+  episodeId: string;
+  timepoint: OHIP14Timepoint;
+  closesAt?: Date;
+}
+
+/** Match the portal's actual submission rules. A historical episode is read-only. */
+export async function getOhipInteractionState(
+  pool: Pool,
+  patientId: string,
+): Promise<OhipInteractionState | null> {
+  const current = await getCurrentEpisodeAndStage(pool, patientId);
+  if (!current.episodeId) return null;
+  const { rows } = await pool.query<{ timepoint: string }>(
+    'SELECT timepoint FROM ohip14_responses WHERE patient_id = $1 AND episode_id = $2',
+    [patientId, current.episodeId],
+  );
+  return pendingOhipQuestionnaire(current, rows.map(row => row.timepoint));
+}
+
+export function pendingOhipQuestionnaire(
+  { episodeId, stageCode, deliveryDate }: CurrentEpisodeAndStage,
+  completedTimepoints: string[],
+  now = new Date(),
+): OhipInteractionState | null {
+  if (!episodeId) return null;
+  const completed = new Set(completedTimepoints);
+  for (const timepoint of OHIP14_TIMEPOINTS) {
+    if (completed.has(timepoint)) continue;
+    const window = getTimepointAvailability(timepoint, stageCode, deliveryDate, now);
+    if (window.allowed) return { episodeId, timepoint, closesAt: window.closesAt };
+  }
+  return null;
 }
 
 /**

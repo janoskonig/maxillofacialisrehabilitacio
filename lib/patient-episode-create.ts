@@ -3,10 +3,7 @@ import type { PatientEpisode } from '@/lib/types';
 import { logger } from '@/lib/logger';
 import { probeColumnExists } from '@/lib/schema-probe';
 import { recomputeKezeleoorvosSilent } from '@/lib/recompute-kezeleoorvos';
-import {
-  closeOpenOhipPatientTasksSilent,
-  closeOpenOhipEscalationTasksSilent,
-} from '@/lib/ohip14-patient-tasks';
+import { closePreviousOhipEpisode } from '@/lib/ohip14-patient-tasks';
 import { DeceasedPatientEpisodeError } from '@/lib/patient-death-care';
 
 export const EPISODE_REASON_VALUES = [
@@ -170,6 +167,8 @@ export async function createOpenEpisodeWithInitialStageZero(
       );
     }
 
+    // The portal uses the most recently opened episode, even when other episodes remain open.
+    await closePreviousOhipEpisode(client, input.patientId, newId);
     await client.query('COMMIT');
 
     // Az érintetlen felvételi helyőrző lezárása után a `kezeleoorvos`
@@ -178,17 +177,6 @@ export async function createOpenEpisodeWithInitialStageZero(
     // be később), úgyhogy a recompute jó eséllyel A-esetre vagy „ne vonja
     // vissza" no-opra fut. Fire-and-forget — a hiba ne ölje meg a fő flow-t.
     recomputeKezeleoorvosSilent(input.patientId);
-
-    // Új epizód → a korábbi epizód OHIP-utánkövetése (T1..T5) okafogyottá
-    // válik: az új epizódban új kezelés indul, az emlékeztetők az új epizód
-    // átadása után indulnak újra. A nyitott in-app OHIP-feladatot és a
-    // kezelőorvosi eszkalációt azonnal lezárjuk; az e-mail emlékeztetők
-    // maguktól elhalnak, mert az ablakok az (átadás nélküli) új epizódhoz
-    // képest számítódnak. Tudatos következmény: ha egy beteg kezelése két
-    // párhuzamos epizódban fut (pl. felső és alsó állcsont külön epizódban —
-    // kerülendő!), a régebbi epizód utánkövetése itt megszakad.
-    closeOpenOhipPatientTasksSilent(input.patientId);
-    closeOpenOhipEscalationTasksSilent(input.patientId);
 
     return episode;
   } catch (e) {

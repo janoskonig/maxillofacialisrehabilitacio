@@ -1,7 +1,12 @@
 import type { Pool } from 'pg';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAppointment, sendAppointmentNotifications, type CreateAppointmentParams } from '@/lib/appointment-service';
-import { sendAppointmentBookingNotification } from '@/lib/email';
+import {
+  sendAppointmentBookingNotification,
+  sendAppointmentBookingNotificationToPatient,
+  sendAppointmentBookingNotificationToAdmins,
+} from '@/lib/email';
+import { sendPushNotification } from '@/lib/push-notifications';
 import { createGoogleCalendarEvent } from '@/lib/google-calendar';
 import { _resetSchemaProbeCacheForTests } from '@/lib/schema-probe';
 
@@ -180,6 +185,28 @@ describe('phase-linked appointment duration', () => {
     if (input.slot != null) {
       expect(query.mock.calls.some(([sql]) => sql.includes('information_schema.columns'))).toBe(false);
     }
+  });
+
+  it('sends one confirmation per recipient without matching patients to staff push by email', async () => {
+    const { result } = await book({ slot: 30 });
+    const db = { query: vi.fn(async (sql: string) => {
+      if (sql.includes('SELECT email FROM users')) return { rows: [{ email: 'admin@example.test' }] };
+      if (sql.includes('SELECT doktor_neve')) return { rows: [{ doktor_neve: 'Dr. Példa' }] };
+      if (sql.includes('SELECT id FROM users')) return { rows: [{ id: 'patient-user' }] };
+      return { rows: [] };
+    }) } as unknown as Pool;
+    await sendAppointmentNotifications(db, {
+      ...result, offerApproved: true, bookerEmail: 'admin@example.test',
+      patient: { nev: 'Teszt', taj: '', email: 'patient@example.test' },
+    });
+    expect(sendAppointmentBookingNotification).toHaveBeenCalledOnce();
+    expect(vi.mocked(sendAppointmentBookingNotification).mock.calls[0][0]).toBe('doctor@example.test');
+    expect(sendAppointmentBookingNotificationToPatient).toHaveBeenCalledOnce();
+    expect(vi.mocked(sendAppointmentBookingNotificationToPatient).mock.calls[0].slice(0, 6)).toEqual([
+      'patient@example.test', 'Teszt', null, start, 'Dr. Példa', 'doctor@example.test',
+    ]);
+    expect(sendAppointmentBookingNotificationToAdmins).not.toHaveBeenCalled();
+    expect(sendPushNotification).not.toHaveBeenCalled();
   });
 
   it('uses the booked duration for both emailed iCalendar and Google Calendar', async () => {

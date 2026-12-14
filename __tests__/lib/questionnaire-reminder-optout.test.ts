@@ -7,7 +7,7 @@ const sendOhipReminderEmail = vi.fn();
 vi.mock('@/lib/email', () => ({ sendOhipReminderEmail: (...a: unknown[]) => sendOhipReminderEmail(...a) }));
 vi.mock('@/lib/email/admin-notification-queue', () => ({ queueAdminNotification: vi.fn(async () => {}) }));
 vi.mock('@/lib/ohip14-stage', () => ({
-  getOhipPatientContext: vi.fn(async () => ({ episodeId: 'ep1', stageCode: null, deliveryDate: null })),
+  getOhipInteractionState: vi.fn(async () => ({ episodeId: 'ep1', timepoint: 'T0' })),
 }));
 vi.mock('@/lib/ohip14-timepoint-stage', () => ({
   getTimepointAvailability: () => ({ allowed: true, closesAt: null }),
@@ -18,7 +18,6 @@ const ensurePatientOhipTask = vi.fn(async (..._a: unknown[]) => false);
 const escalateOhipToKezeloorvos = vi.fn(async (..._a: unknown[]) => false);
 vi.mock('@/lib/ohip14-patient-tasks', () => ({
   ensurePatientOhipTask: (...a: unknown[]) => (ensurePatientOhipTask as any)(...a),
-  pushPatientOhipReminder: vi.fn(),
   escalateOhipToKezeloorvos: (...a: unknown[]) => (escalateOhipToKezeloorvos as any)(...a),
   closeOpenOhipPatientTasks: (...a: unknown[]) => (closeOpenOhipPatientTasks as any)(...a),
   closeOpenOhipEscalationTasks: (...a: unknown[]) => (closeOpenOhipEscalationTasks as any)(...a),
@@ -57,6 +56,8 @@ describe('kérdőív-emlékeztető leiratkozás', () => {
     expect(escalateOhipToKezeloorvos.mock.calls.every((c) => c[1] !== 'p-opt')).toBe(true);
     expect(closeOpenOhipPatientTasks).toHaveBeenCalledWith('p-opt');
     expect(closeOpenOhipEscalationTasks).toHaveBeenCalledWith('p-opt');
+    const cards = query.mock.calls.filter(([sql]) => sql.includes('publish_patient_interaction'));
+    expect(cards.map(([, params]) => params[0])).toEqual(['p-ok']);
     expect(res.optedOut).toBe(1);
     expect(res.sent).toBe(1);
   });

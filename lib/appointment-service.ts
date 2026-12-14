@@ -3,8 +3,7 @@ import { sendAppointmentBookingNotification, sendAppointmentBookingNotificationT
 import { generateIcsFile } from '@/lib/calendar';
 import { createGoogleCalendarEvent, deleteGoogleCalendarEvent } from '@/lib/google-calendar';
 import { sendPushNotification } from '@/lib/push-notifications';
-import { format } from 'date-fns';
-import { hu } from 'date-fns/locale';
+import { formatDateForEmailShort } from '@/lib/email/templates';
 import { checkOneHardNext, checkStepPrerequisites, getAppointmentRiskSettings } from '@/lib/scheduling-service';
 import { getSchedulingFeatureFlag } from '@/lib/scheduling-feature-flags';
 import { emitSchedulingEvent } from '@/lib/scheduling-events';
@@ -782,6 +781,12 @@ export async function createAppointment(
       await linkRecallTaskToAppointment(client, effectiveRecallTaskId, appointment.id);
     }
 
+    // At this point the slot has its final address and room. Only announce
+    // patient-facing bookings, never a migration or calendar import.
+    if (createdVia !== 'migration' && createdVia !== 'google_import') {
+      await client.query("SELECT publish_appointment_chat(a,'booked') FROM appointments a WHERE a.id=$1", [appointment.id]);
+    }
+
     await client.query('COMMIT');
     committed = true;
 
@@ -937,7 +942,8 @@ export async function syncAppointmentToGoogleCalendar(
 // ---------------------------------------------------------------------------
 
 export interface AppointmentNotificationParams {
-  appointment: CreatedAppointment;
+  appointment: Pick<CreatedAppointment, 'id' | 'patientId'>;
+  offerApproved?: boolean;
   patient: { nev: string; taj: string; email?: string; nem?: string };
   timeSlot: Record<string, unknown>;
   updatedTimeSlot: Record<string, unknown>;
@@ -957,7 +963,7 @@ export async function sendAppointmentNotifications(
   const updatedStartTime = new Date(updatedTimeSlot.start_time as string);
   const updatedEndTime = new Date(updatedStartTime.getTime() + durationMinutes * 60 * 1000);
 
-  const formattedDate = format(updatedStartTime, 'yyyy. MM. dd. HH:mm', { locale: hu });
+  const formattedDate = formatDateForEmailShort(updatedStartTime);
 
   const dentistEmail = timeSlot.dentist_email as string;
   const dentistUserId = timeSlot.dentist_user_id as string;
@@ -1012,7 +1018,7 @@ export async function sendAppointmentNotifications(
 
   // Push notification to dentist
   try {
-    if (dentistUserId) {
+    if (dentistUserId && !params.offerApproved) {
       await sendPushNotification(dentistUserId, {
         title: 'Új időpont foglalás',
         body: `${patient.nev || 'Név nélküli beteg'} - ${formattedDate}`,
@@ -1055,33 +1061,8 @@ export async function sendAppointmentNotifications(
     logger.info('[Appointment Booking] Patient has no email address, skipping email notification');
   }
 
-  // Push notification to patient (if patient portal user exists)
-  try {
-    const patientUserResult = await db.query(
-      'SELECT id FROM users WHERE email = $1 AND active = true',
-      [patient.email],
-    );
-
-    if (patientUserResult.rows.length > 0 && patient.email) {
-      const patientUserId = patientUserResult.rows[0].id;
-      await sendPushNotification(patientUserId, {
-        title: 'Időpont foglalva',
-        body: `Időpont: ${formattedDate}`,
-        icon: '/icon-192x192.png',
-        tag: `appointment-${appointment.id}`,
-        data: {
-          url: `/patient-portal/appointments`,
-          type: 'appointment',
-          id: appointment.id,
-        },
-      }, { patientId: appointment.patientId });
-    }
-  } catch (pushError) {
-    logger.error('Failed to send push notification to patient:', pushError);
-  }
-
-  // Email to all admins
-  if (adminEmails.length > 0) {
+  // Offer decisions already enter the admin digest through notifyOfferDecision.
+  if (!params.offerApproved && adminEmails.length > 0) {
     try {
       await sendAppointmentBookingNotificationToAdmins(
         adminEmails,

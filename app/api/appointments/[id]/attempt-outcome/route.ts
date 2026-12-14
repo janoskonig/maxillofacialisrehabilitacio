@@ -31,7 +31,6 @@ import {
   revertWorkPhaseLinkToPending,
 } from '@/lib/episode-work-phase-revert-lookup';
 import { APPOINTMENT_STATUS_EVENT_PENDING_AUDIT } from '@/lib/appointment-status';
-import { sendPushNotification } from '@/lib/push-notifications';
 import { logger } from '@/lib/logger';
 import { syncRecallTaskForAppointmentStatus } from '@/lib/recall-task-lifecycle';
 import { insertWorkPhaseAudit } from '@/lib/work-phase-audit';
@@ -109,11 +108,8 @@ export const PATCH = roleHandler(
                 a.start_time,
                 a.appointment_status as "appointmentStatus",
                 a.attempt_number    as "attemptNumber",
-                a.work_phase_id     as "workPhaseId",
-                p.email             as "patientEmail",
-                p.nev               as "patientName"
+                a.work_phase_id     as "workPhaseId"
            FROM appointments a
-           LEFT JOIN patients p ON p.id = a.patient_id
           WHERE a.id = $1
           FOR UPDATE OF a`,
         [appointmentId]
@@ -492,60 +488,6 @@ export const PATCH = roleHandler(
         await emitSchedulingEvent('episode', episodeId, 'REPROJECT_INTENTS');
       } catch {
         /* non-blocking */
-      }
-    }
-
-    // Migration 029 / PR 4 D: páciens push notification a sikertelen-jelölés
-    // után. NEM küldünk push-ot a `revert` esetén — az csak orvosi audit-művelet,
-    // a páciensnek nem jelent semmit. A normál booking notification (új próba
-    // foglalásakor) önállóan kimegy a foglalási flow-ból. Csendben kihagyjuk,
-    // ha a betegnek nincs push subscription / portal account / email.
-    if (action === 'mark_unsuccessful') {
-      try {
-        const patientEmail = (appointment.patientEmail as string | null) ?? null;
-        if (patientEmail) {
-          const userRes = await pool.query(
-            `SELECT id FROM users WHERE email = $1 AND active = true`,
-            [patientEmail]
-          );
-          if (userRes.rows.length > 0) {
-            const patientUserId: string = userRes.rows[0].id;
-            const startTimeRaw = appointment.start_time as string | Date | null | undefined;
-            const apptStartIso: string | null = startTimeRaw
-              ? new Date(startTimeRaw).toISOString()
-              : null;
-            const formattedDate = apptStartIso
-              ? new Date(apptStartIso).toLocaleString('hu-HU', {
-                  timeZone: 'Europe/Budapest',
-                  year: 'numeric',
-                  month: 'short',
-                  day: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })
-              : '';
-            await sendPushNotification(patientUserId, {
-              title: 'Időpont újrabeosztás szükséges',
-              body: formattedDate
-                ? `A ${formattedDate}-i időpontot ismételni kell. Hamarosan új időpontot kap.`
-                : 'Időpontját ismételni kell. Hamarosan új időpontot kap.',
-              icon: '/icon-192x192.png',
-              tag: `attempt-unsuccessful-${appointmentId}`,
-              data: {
-                url: `/patient-portal/appointments`,
-                type: 'appointment',
-                id: appointmentId,
-              },
-              requireInteraction: false,
-            }, { patientId: appointment.patient_id as string });
-          }
-        }
-      } catch (pushError) {
-        // Non-blocking: a push hiba nem akadályozza meg a sikertelen-jelölést.
-        logger.error('[attempt-outcome] Failed to send patient push notification', {
-          appointmentId,
-          error: pushError instanceof Error ? pushError.message : String(pushError),
-        });
       }
     }
 

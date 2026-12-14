@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getDbPool } from '@/lib/db';
-import { verifyPatientPortalSession } from '@/lib/patient-portal-server';
+import { getPatientPortalSessionInfo, verifyPatientPortalSession } from '@/lib/patient-portal-server';
 import { apiHandler } from '@/lib/api/route-handler';
 import { requiresGuardian } from '@/lib/legal/legal-capacity';
 import {
@@ -67,13 +67,15 @@ export const GET = apiHandler(async (req) => {
 });
 
 export const POST = apiHandler(async (req) => {
-  const patientId = await verifyPatientPortalSession(req);
-  if (!patientId) {
+  const session = await getPatientPortalSessionInfo(req);
+  if (!session?.patientId) {
     return NextResponse.json({ error: 'Bejelentkezés szükséges' }, { status: 401 });
   }
+  const { patientId } = session;
 
   const body = postSchema.parse(await req.json());
   const context = await buildConsentContext(req, patientId);
+  context.portalImpersonated = !!session.impersonatedBy;
 
   if (body.action === 'grant') {
     const state = await grantResearchConsent(patientId, {

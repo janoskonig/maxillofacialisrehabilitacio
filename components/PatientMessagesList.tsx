@@ -22,6 +22,7 @@ import { MessageSearchButton } from './messaging/MessageSearchButton';
 import { humanizeMessagePreview } from '@/lib/messaging/message-preview-text';
 import { ImageAttachComposerButton } from './messaging/ImageAttachComposerButton';
 import { PendingChatImagesBar } from './messaging/PendingChatImagesBar';
+import { PendingInteractionShortcut } from '@/components/messaging/PatientInteractionCard';
 import { usePatientThreadView } from '@/hooks/usePatientThreadView';
 import { usePatientConversations } from '@/hooks/usePatientConversations';
 import { usePatientChatSearch } from '@/hooks/usePatientChatSearch';
@@ -69,7 +70,7 @@ export function PatientMessagesList({ initialConversationId, onLeaveLinkedThread
   }, [conversations, select]);
 
   const {
-    key, threadProps, newMessage, setNewMessage, unreadCount, replyState, pendingImages,
+    key, threadProps, interactions, newMessage, setNewMessage, unreadCount, replyState, pendingImages,
     pendingContextLinks, setPendingContextLinks, handleRemoveContextLink, handleImagesSelected,
     handleSendMessage, sending, textareaRef, autoFocusKey,
   } = usePatientThreadView({
@@ -159,6 +160,7 @@ export function PatientMessagesList({ initialConversationId, onLeaveLinkedThread
         {selectedPatientName}
       </h3>
       <div className="flex items-center gap-1 sm:gap-2 flex-shrink-0">
+        <PendingInteractionShortcut items={interactions} onJump={threadProps.onQuoteClick} />
         <MessageSearchButton channel="patient" />
         {isConnected && (
           <div className="w-2 h-2 bg-green-500 rounded-full animate-connection-pulse" title="Kapcsolódva" />

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
+import { getBaseUrlForEmail } from '@/lib/email/templates';
 import { roleHandler } from '@/lib/api/route-handler';
 import { sendConditionalAppointmentRequestToPatient, sendConditionalAppointmentNotificationToAdmin } from '@/lib/email';
 import { translateUniqueViolation } from '@/lib/appointment-constraint-errors';
@@ -24,14 +25,16 @@ export const POST = roleHandler(['admin'], async (req, { auth }) => {
     );
   }
 
-  const alternativeIds = Array.isArray(alternativeTimeSlotIds) 
-    ? alternativeTimeSlotIds.filter((id: string) => id && id.trim() !== '')
+  const alternativeIds = Array.isArray(alternativeTimeSlotIds)
+    ? Array.from(new Set<string>(alternativeTimeSlotIds.filter(
+        (id: unknown) => typeof id === 'string' && id.trim() && id !== timeSlotId,
+      )))
     : [];
 
   const pool = getDbPool();
 
   const patientResult = await pool.query(
-    'SELECT id, nev, taj, email, nem FROM patients WHERE id = $1',
+    'SELECT id, nev, taj, email, nem FROM patients WHERE id = $1 AND halal_datum IS NULL',
     [patientId]
   );
 
@@ -129,20 +132,29 @@ export const POST = roleHandler(['admin'], async (req, { auth }) => {
     // (not just the legacy `status`) to prevent a concurrent booking from racing
     // in between the pre-check above and the INSERT below.
     const lockedSlot = await client.query(
-      `SELECT id, state, status FROM available_time_slots WHERE id = $1 FOR UPDATE`,
+      `SELECT s.id,s.state,s.status,s.user_id,s.start_time,s.cim,s.teremszam,u.active
+         FROM available_time_slots s JOIN users u ON u.id=s.user_id
+        WHERE s.id = $1 FOR UPDATE OF s`,
       [timeSlotId],
     );
     if (lockedSlot.rows.length === 0) {
       await client.query('ROLLBACK');
       return NextResponse.json({ error: 'Időpont nem található' }, { status: 404 });
     }
-    const lockedState = lockedSlot.rows[0].state ?? (lockedSlot.rows[0].status === 'available' ? 'free' : 'booked');
-    if (lockedState !== 'free') {
+    const locked = lockedSlot.rows[0];
+    if ((locked.state ?? 'free') !== 'free' || locked.status !== 'available') {
       await client.query('ROLLBACK');
       return NextResponse.json(
         { error: 'Ezt az időpontot időközben más foglalta le.', code: 'SLOT_ALREADY_BOOKED' },
         { status: 409 },
       );
+    }
+
+    if (!locked.active || locked.user_id !== timeSlot.user_id ||
+        +new Date(locked.start_time) !== +startTime || startTime.getTime() <= Date.now() ||
+        locked.cim !== timeSlot.cim || locked.teremszam !== timeSlot.teremszam) {
+      await client.query('ROLLBACK');
+      return NextResponse.json({ error: 'Az időpont adatai megváltoztak. Kérjük, válasszon újra.' }, { status: 409 });
     }
 
     // A slot szabad, de egy korábbi, lemondott foglalás sora még rajta lehet
@@ -160,7 +172,7 @@ export const POST = roleHandler(['admin'], async (req, { auth }) => {
          created_by as "createdBy",
          dentist_email as "dentistEmail",
          approval_status as "approvalStatus",
-         approval_token as "approvalToken",
+         offer_id as "offerId",
          alternative_time_slot_ids as "alternativeTimeSlotIds",
          current_alternative_index as "currentAlternativeIndex",
          appointment_type as "appointmentType",
@@ -203,8 +215,7 @@ export const POST = roleHandler(['admin'], async (req, { auth }) => {
     }
 
     try {
-      const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 
-        (req.headers.get('origin') || 'http://localhost:3000');
+      const baseUrl = getBaseUrlForEmail(req);
       
       const dentistFullName = timeSlot.doktor_neve || timeSlot.dentist_email;
 
@@ -242,7 +253,7 @@ export const POST = roleHandler(['admin'], async (req, { auth }) => {
 
     return NextResponse.json({ 
       appointment,
-      message: 'Feltételes időpont sikeresen létrehozva. A páciens emailben értesítést kapott.' 
+      message: 'Az időpontajánlat elkészült.'
     }, { status: 201 });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});

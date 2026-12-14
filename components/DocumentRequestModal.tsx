@@ -111,12 +111,30 @@ export function DocumentRequestModal({
     }
   }, [isOpen, requestedTag, requestedPatientId, selectedPatientId]);
 
-  // Orvos-orvos chatben betegek betöltése (ha nincs selectedPatientId, de lehet requestedPatientId)
   useEffect(() => {
-    if (isOpen && chatType === 'doctor-doctor' && !selectedPatientId) {
-      fetchPatients();
+    if (!isOpen || chatType !== 'doctor-doctor' || selectedPatientId) return;
+    async function fetchPatients() {
+      try {
+        setLoadingPatients(true);
+        const response = await fetch('/api/patients?limit=1000', {
+          credentials: 'include',
+        });
+
+        if (!response.ok) {
+          throw new Error('Hiba a betegek betöltésekor');
+        }
+
+        const data = await response.json();
+        setPatients(data.patients || []);
+      } catch (error) {
+        console.error('Hiba a betegek betöltésekor:', error);
+        showToast('Hiba történt a betegek betöltésekor', 'error');
+      } finally {
+        setLoadingPatients(false);
+      }
     }
-  }, [isOpen, chatType, selectedPatientId]);
+    void fetchPatients();
+  }, [isOpen, chatType, selectedPatientId, showToast]);
 
   // Ha van selectedPatientId prop, használjuk
   useEffect(() => {
@@ -135,27 +153,6 @@ export function DocumentRequestModal({
       }
     }
   }, [patients, requestedPatientId, selectedPatientIdLocal]);
-
-  const fetchPatients = async () => {
-    try {
-      setLoadingPatients(true);
-      const response = await fetch('/api/patients?limit=1000', {
-        credentials: 'include',
-      });
-
-      if (!response.ok) {
-        throw new Error('Hiba a betegek betöltésekor');
-      }
-
-      const data = await response.json();
-      setPatients(data.patients || []);
-    } catch (error) {
-      console.error('Hiba a betegek betöltésekor:', error);
-      showToast('Hiba történt a betegek betöltésekor', 'error');
-    } finally {
-      setLoadingPatients(false);
-    }
-  };
 
   const handleFileSelect = (file: File) => {
     // Validáció: OP és foto csak képfájlokkal
@@ -191,6 +188,11 @@ export function DocumentRequestModal({
 
       const formData = new FormData();
       formData.append('file', selectedFile);
+      // The chat sends the document link itself after upload.
+      if (chatType === 'patient-doctor') {
+        formData.append('fromChat', 'true');
+        if (messageId) formData.append('sourceMessageId', messageId);
+      }
       if (description.trim()) {
         formData.append('description', description.trim());
       }

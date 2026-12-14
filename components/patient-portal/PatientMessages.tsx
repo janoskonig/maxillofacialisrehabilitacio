@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { MessageCircle, Search, X, Phone } from 'lucide-react';
 import { useToast } from '@/contexts/ToastContext';
 import { useRouter } from 'next/navigation';
@@ -21,6 +21,7 @@ import { DocumentLinkComposerButton } from '@/components/messaging/DocumentLinkC
 import { humanizeMessagePreview } from '@/lib/messaging/message-preview-text';
 import { ImageAttachComposerButton } from '@/components/messaging/ImageAttachComposerButton';
 import { PendingChatImagesBar } from '@/components/messaging/PendingChatImagesBar';
+import { PendingInteractionShortcut } from '@/components/messaging/PatientInteractionCard';
 import { usePatientThreadView } from '@/hooks/usePatientThreadView';
 import { usePatientConversations } from '@/hooks/usePatientConversations';
 
@@ -70,7 +71,7 @@ function PortalConversations() {
     return () => ctrl.abort();
   }, [router, showToast]);
 
-  const { conversations, loading, updatePreview, reduceUnread } = usePatientConversations({
+  const { conversations, loading, updatePreview, reduceUnread, refresh: refreshList } = usePatientConversations({
     viewerId: patientId, portal: true,
   });
   const handleSelectDoctor = (id: string, name: string) => {
@@ -85,7 +86,7 @@ function PortalConversations() {
   };
 
   const {
-    key, threadProps, newMessage, setNewMessage, replyState, pendingImages, handleImagesSelected,
+    key, threadProps, interactions, refresh, newMessage, setNewMessage, replyState, pendingImages, handleImagesSelected,
     handleSendMessage, sending, textareaRef, autoFocusKey,
   } = usePatientThreadView({
     patientId, viewerId: patientId, portalDoctorId: selectedDoctorId, name: selectedDoctorName,
@@ -101,6 +102,9 @@ function PortalConversations() {
       handleSelectDoctor(doctorId, conv?.name ?? 'Orvos');
     },
   });
+  const refreshAfterDecision = useCallback(async () => {
+    await Promise.all([refresh(), refreshList()]);
+  }, [refresh, refreshList]);
   const typingConversation = useMemo(
     () => patientId && selectedDoctorId ? { patientId, recipientId: selectedDoctorId } : null,
     [patientId, selectedDoctorId],
@@ -183,6 +187,7 @@ function PortalConversations() {
         )}
       </div>
       <div className="flex items-center gap-2 flex-shrink-0">
+        <PendingInteractionShortcut patient items={interactions} onJump={threadProps.onQuoteClick} />
         <MessageSearchButton channel="patient" />
         {isConnected && (
           <div className="w-2 h-2 bg-green-500 rounded-full animate-connection-pulse" title="Kapcsolódva" />
@@ -196,6 +201,7 @@ function PortalConversations() {
     <>
       <MessageThread
         {...threadProps}
+        onInteractionRefresh={refreshAfterDecision}
         typingLabel={typingLabel}
         ownTone="green"
         emptyState={

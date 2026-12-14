@@ -16,6 +16,7 @@ import { ReplyComposerBar } from './messaging/ReplyComposerBar';
 import { MessageThread } from './messaging/MessageThread';
 import { MessageComposer } from './messaging/MessageComposer';
 import { Avatar } from './messaging/Avatar';
+import { PendingInteractionShortcut } from '@/components/messaging/PatientInteractionCard';
 import { usePatientThreadView } from '@/hooks/usePatientThreadView';
 
 interface PatientMessagesProps {
@@ -45,7 +46,7 @@ function PatientRecordMessages({ patientId, patientName }: PatientMessagesProps)
   useEffect(() => { setRequestPatientId(null); }, [patientId]);
 
   const {
-    key, threadProps, newMessage, setNewMessage, unreadCount, replyState, refresh,
+    key, threadProps, interactions, newMessage, setNewMessage, unreadCount, replyState, refresh,
     pendingContextLinks, setPendingContextLinks, handleRemoveContextLink,
     handleSendMessage, sending, textareaRef,
   } = usePatientThreadView({
@@ -75,6 +76,7 @@ function PatientRecordMessages({ patientId, patientName }: PatientMessagesProps)
             </div>
           </div>
           <div className="flex items-center gap-1 sm:gap-2 flex-shrink-0">
+            <PendingInteractionShortcut items={interactions} onJump={threadProps.onQuoteClick} />
             <MessageSearchButton channel="patient" />
             {isConnected && (
               <div className="w-2 h-2 bg-green-500 rounded-full animate-connection-pulse" title="Kapcsolódva" />

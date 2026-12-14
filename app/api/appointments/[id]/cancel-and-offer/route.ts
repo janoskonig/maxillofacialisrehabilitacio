@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { randomBytes } from 'crypto';
 import { getDbPool } from '@/lib/db';
+import { getBaseUrlForEmail } from '@/lib/email/templates';
 import { roleHandler } from '@/lib/api/route-handler';
 import { logger } from '@/lib/logger';
 import { logActivity } from '@/lib/activity';
@@ -107,7 +108,6 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
          a.dentist_email,
          a.google_calendar_event_id,
          a.approval_status,
-         a.alternative_time_slot_ids,
          a.appointment_status,
          a.appointment_type,
          a.pool,
@@ -120,7 +120,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
          ats.start_time,
          ats.user_id AS time_slot_user_id,
          ats.source AS time_slot_source,
-         p.nev AS patient_name,
+         p.halal_datum, p.nev AS patient_name,
          p.taj AS patient_taj,
          p.email AS patient_email,
          p.nem AS patient_nem,
@@ -152,6 +152,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
         'APPOINTMENT_NOT_OPEN'
       );
     }
+    if (old.halal_datum) return await fail(409, 'A páciensnek nem küldhető ajánlat.', 'CONTACT_DISABLED');
     if (!old.patient_email || String(old.patient_email).trim() === '') {
       return await fail(
         400,
@@ -179,7 +180,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
               u.email AS dentist_email, u.doktor_neve AS dentist_name
          FROM available_time_slots ats
          JOIN users u ON ats.user_id = u.id
-        WHERE ats.id = $1
+        WHERE ats.id = $1 AND u.active
         FOR UPDATE OF ats`,
       [timeSlotId]
     );
@@ -187,7 +188,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
       return await fail(404, 'Az ajánlott időpont nem található', 'TIME_SLOT_NOT_FOUND');
     }
     const newSlot = newSlotResult.rows[0];
-    if (effectiveSlotState(newSlot) !== 'free') {
+    if (effectiveSlotState(newSlot) !== 'free' || newSlot.status !== 'available') {
       return await fail(409, 'Az ajánlott időpontot időközben más foglalta le.', 'SLOT_ALREADY_BOOKED');
     }
     const newStartTime = new Date(newSlot.start_time);
@@ -208,7 +209,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
         if (row.id === old.time_slot_id) {
           return await fail(400, 'A lemondott időpont nem lehet alternatíva', 'ALTERNATIVE_IS_OLD_SLOT');
         }
-        if (effectiveSlotState(row) !== 'free') {
+        if (effectiveSlotState(row) !== 'free' || row.status !== 'available') {
           return await fail(400, 'Egy vagy több alternatív időpont már le van foglalva', 'ALTERNATIVE_NOT_FREE');
         }
         if (new Date(row.start_time) <= now) {
@@ -242,20 +243,6 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
       `UPDATE available_time_slots SET status = 'available', state = 'free' WHERE id = $1`,
       [old.time_slot_id]
     );
-    // Ha maga a lemondott sor is egy (még nem elfogadott) ajánlat volt, az
-    // alternatívái is szabaduljanak fel (a DELETE-tel egyező, idempotens lépés).
-    if (old.approval_status === 'pending' && Array.isArray(old.alternative_time_slot_ids)) {
-      const oldAltIds = old.alternative_time_slot_ids.filter(
-        (v: unknown): v is string => typeof v === 'string' && v !== ''
-      );
-      if (oldAltIds.length > 0) {
-        await client.query(
-          `UPDATE available_time_slots SET status = 'available', state = 'free' WHERE id = ANY($1::uuid[])`,
-          [oldAltIds]
-        );
-      }
-    }
-
     // Munkafázis-kötés: a régi foglalásról lekerül (pending + audit) …
     let linkedEwp: { id: string; status: string } | null = null;
     if (old.episode_id) {
@@ -303,6 +290,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
                  episode_id AS "episodeId",
                  work_phase_id AS "workPhaseId",
                  approval_status AS "approvalStatus",
+                 offer_id AS "offerId",
                  appointment_type AS "appointmentType",
                  created_at AS "createdAt"`,
       [
@@ -379,7 +367,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
     }
 
     const oldStartTime = new Date(old.start_time);
-    const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || (req.headers.get('origin') || 'http://localhost:3000');
+    const baseUrl = getBaseUrlForEmail(req);
     const dentistFullName = newSlot.dentist_name || newSlot.dentist_email;
 
     let alternativeSlots: Array<{ id: string; startTime: Date; cim: string | null; teremszam: string | null }> = [];

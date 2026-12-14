@@ -1,25 +1,15 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { Calendar, Clock, MapPin, CheckCircle, XCircle, AlertCircle, X, ChevronLeft, ChevronRight } from 'lucide-react';
-import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
+import { Calendar, Clock, MapPin, X, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useToast } from '@/contexts/ToastContext';
 import { BookingModal } from './BookingModal';
 import { CancellationModal } from './CancellationModal';
-
-interface Appointment {
-  id: string;
-  startTime: string;
-  previousStartTime?: string | null;
-  cim: string | null;
-  teremszam: string | null;
-  dentistName: string | null;
-  dentistEmail: string | null;
-  appointmentStatus: string | null;
-  approvalStatus: string | null;
-  timeSlotId?: string;
-}
+import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
+import { AppointmentOfferActions } from './AppointmentOfferActions';
+import { PortalAppointmentBadge } from './PortalAppointmentBadge';
+import { usePortalAppointments, type PortalAppointment as Appointment } from './usePortalAppointments';
 
 interface TimeSlot {
   id: string;
@@ -31,10 +21,10 @@ interface TimeSlot {
 }
 
 export function PatientAppointmentsList() {
-  const router = useRouter();
+  const { push } = useRouter();
   const { showToast } = useToast();
   const [loading, setLoading] = useState(true);
-  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const { appointments, loadAppointments } = usePortalAppointments();
   const [availableSlots, setAvailableSlots] = useState<TimeSlot[]>([]);
   const [doctors, setDoctors] = useState<{ email: string; name: string }[]>([]);
   const [selectedDoctorEmail, setSelectedDoctorEmail] = useState<string | null>(null);
@@ -50,41 +40,26 @@ export function PatientAppointmentsList() {
   const [pastAppointmentsPage, setPastAppointmentsPage] = useState(1);
   const ITEMS_PER_PAGE = 5;
 
-  useEffect(() => {
-    fetchAppointments();
-  }, []);
-
-  useEffect(() => {
-    setSlotsPage(1);
-  }, [selectedDoctorEmail]);
-
-  useEffect(() => {
-    fetchAvailableSlots();
-  }, [selectedDoctorEmail, slotsPage]);
-
-  const fetchAppointments = async () => {
+  const fetchAppointments = useCallback(async () => {
     try {
       setLoading(true);
-      const response = await fetch('/api/patient-portal/appointments', {
-        credentials: 'include',
-      });
-
-      if (!response.ok || response.status === 401) {
-        router.push('/patient-portal');
+      const response = await loadAppointments();
+      if (response.status === 401) {
+        push('/patient-portal');
         return;
       }
-
-      const data = await response.json();
-      setAppointments(data.appointments || []);
+      if (!response.ok) throw new Error('Az időpontok nem tölthetők be.');
     } catch (error) {
       console.error('Hiba az időpontok betöltésekor:', error);
       showToast('Hiba történt az időpontok betöltésekor', 'error');
     } finally {
       setLoading(false);
     }
-  };
+  }, [loadAppointments, push, showToast]);
 
-  const fetchAvailableSlots = async () => {
+  const latestSlotRequest = useRef(0);
+  const fetchAvailableSlots = useCallback(async () => {
+    const version = ++latestSlotRequest.current;
     try {
       setLoadingSlots(true);
       const params = new URLSearchParams();
@@ -100,6 +75,7 @@ export function PatientAppointmentsList() {
       }
 
       const data = await response.json();
+      if (version !== latestSlotRequest.current) return;
       setAvailableSlots(data.timeSlots || []);
       setDoctors(data.doctors || []);
       setSlotsPagination(data.pagination || null);
@@ -107,9 +83,13 @@ export function PatientAppointmentsList() {
       console.error('Hiba a szabad időpontok betöltésekor:', error);
       showToast('Hiba történt a szabad időpontok betöltésekor', 'error');
     } finally {
-      setLoadingSlots(false);
+      if (version === latestSlotRequest.current) setLoadingSlots(false);
     }
-  };
+  }, [selectedDoctorEmail, slotsPage, showToast]);
+
+  useEffect(() => { void fetchAppointments(); }, [fetchAppointments]);
+  useEffect(() => { setSlotsPage(1); }, [selectedDoctorEmail]);
+  useEffect(() => { void fetchAvailableSlots(); }, [fetchAvailableSlots]);
 
   const handleBookSlot = (slot: TimeSlot) => {
     setSelectedSlot(slot);
@@ -170,12 +150,17 @@ export function PatientAppointmentsList() {
         credentials: 'include',
         body: JSON.stringify({
           cancellationReason,
+          timeSlotId: cancellingAppointment.timeSlotId,
         }),
       });
 
       const data = await response.json();
 
       if (!response.ok) {
+        if (response.status === 409) {
+          setCancellingAppointment(null);
+          await fetchAppointments();
+        }
         throw new Error(data.error || 'Hiba történt az időpont lemondásakor');
       }
 
@@ -194,57 +179,8 @@ export function PatientAppointmentsList() {
     }
   };
 
-  const getStatusBadge = (appointment: Appointment) => {
-    if (appointment.approvalStatus === 'pending') {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-orange-100 dark:bg-orange-950/50 text-orange-700 dark:text-orange-300 rounded">
-          <AlertCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Jóváhagyásra vár</span>
-          <span className="xs:hidden">Vár</span>
-        </span>
-      );
-    }
-    if (appointment.approvalStatus === 'rejected') {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-red-100 dark:bg-red-950/50 text-red-700 dark:text-red-300 rounded">
-          <XCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Elutasítva</span>
-          <span className="xs:hidden">Elutas.</span>
-        </span>
-      );
-    }
-    if (appointment.approvalStatus === 'approved') {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-green-100 dark:bg-green-950/50 text-green-700 dark:text-green-300 rounded">
-          <CheckCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Jóváhagyva</span>
-          <span className="xs:hidden">OK</span>
-        </span>
-      );
-    }
-    if (appointment.appointmentStatus === 'completed') {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-blue-100 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 rounded">
-          <CheckCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Lezárva</span>
-          <span className="xs:hidden">Lezárva</span>
-        </span>
-      );
-    }
-    if (appointment.appointmentStatus === 'cancelled_by_doctor' || appointment.appointmentStatus === 'cancelled_by_patient') {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 rounded">
-          <XCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Törölve</span>
-          <span className="xs:hidden">Törölve</span>
-        </span>
-      );
-    }
-    return null;
-  };
-
   const isPast = (startTime: string) => {
-    return new Date(startTime) < new Date();
+    return new Date(startTime) <= new Date();
   };
 
   const upcomingAppointments = appointments
@@ -267,15 +203,8 @@ export function PatientAppointmentsList() {
     }
   }, [pastAppointments.length, pastAppointmentsPage, totalPastPages]);
 
-  const canCancelAppointment = (appointment: Appointment) => {
-    // Can cancel if:
-    // 1. Appointment is in the future
-    // 2. Not already cancelled
-    return (
-      !isPast(appointment.startTime) &&
-      appointment.appointmentStatus !== 'cancelled_by_patient' &&
-      appointment.appointmentStatus !== 'cancelled_by_doctor'
-    );
+  const refreshAfterDecision = async () => {
+    await Promise.all([fetchAppointments(), fetchAvailableSlots()]);
   };
 
   if (loading) {
@@ -321,7 +250,7 @@ export function PatientAppointmentsList() {
                         <span className="font-semibold text-sm sm:text-base text-gray-900 dark:text-gray-100">
                           <AppointmentDateTime appointment={appointment} format="full" />
                         </span>
-                        {getStatusBadge(appointment)}
+                        <PortalAppointmentBadge appointment={appointment} />
                       </div>
                       {appointment.dentistName && (
                         <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 mb-1 truncate">
@@ -338,7 +267,7 @@ export function PatientAppointmentsList() {
                         </div>
                       )}
                     </div>
-                    {canCancelAppointment(appointment) && (
+                    {appointment.canCancel && !appointment.appointmentStatus && appointment.approvalStatus !== 'pending' && appointment.approvalStatus !== 'rejected' && (
                       <button
                         onClick={() => handleCancelAppointment(appointment)}
                         className="bg-red-600 hover:bg-red-700 text-white px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm font-medium transition-colors flex items-center gap-1.5 sm:gap-2 flex-shrink-0 w-full sm:w-auto justify-center"
@@ -349,6 +278,17 @@ export function PatientAppointmentsList() {
                       </button>
                     )}
                   </div>
+                  {appointment.approvalStatus === 'pending' && !appointment.appointmentStatus && appointment.offerId && (
+                    <div className="mt-3">
+                      <AppointmentOfferActions
+                        appointmentId={appointment.id}
+                        offerId={appointment.offerId}
+                        startTime={appointment.startTime}
+                        channel="portal"
+                        onRefresh={refreshAfterDecision}
+                      />
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -376,7 +316,7 @@ export function PatientAppointmentsList() {
                         <span className="font-semibold text-sm sm:text-base text-gray-700 dark:text-gray-300">
                           <AppointmentDateTime appointment={appointment} format="full" />
                         </span>
-                        {getStatusBadge(appointment)}
+                        <PortalAppointmentBadge appointment={appointment} />
                       </div>
                       {appointment.dentistName && (
                         <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 mb-1 truncate">

@@ -1,3 +1,6 @@
+import type { PatientInteraction } from './types/patient-interaction';
+import { getOhipInteractionState } from './ohip14-stage';
+import { interactionForViewer } from './messaging/patient-interactions';
 import { HttpError } from './auth-server';
 import { pageSql, finishPage, type HistoryPage } from './messaging/history-page';
 import { getDbPool } from './db';
@@ -29,6 +32,7 @@ import {
 export type MessageSenderType = 'doctor' | 'patient';
 
 export interface Message {
+  interaction?: PatientInteraction;
   clientMessageId?: string | null;
   replayed?: boolean;
   recipientDoctorId?: string | null;
@@ -391,6 +395,9 @@ export async function getPatientMessages(
     doctorId?: string | null;
     isAdmin?: boolean;
     isPatientPortal?: boolean;
+    canActAsPatient?: boolean;
+    /** Filled on the newest page only, independent of the 50-message history window. */
+    interactionUpdates?: Message[];
     contextLinkViewer?: ContextLinkViewer;
   }
 ): Promise<Message[]> {
@@ -412,7 +419,19 @@ export async function getPatientMessages(
   }
 
   let query = `
-    SELECT m.id, m.client_message_id, m.patient_id, m.sender_type, m.sender_id, m.sender_email, m.subject, m.message, m.read_at, m.created_at, m.recipient_doctor_id, m.reply_to_message_id, m.delivery_status
+    SELECT m.id, m.client_message_id, m.patient_id, m.sender_type, m.sender_id, m.sender_email, m.subject, m.message, m.read_at, m.created_at, m.recipient_doctor_id, m.reply_to_message_id, m.delivery_status, m.interaction,
+           CASE WHEN m.interaction->>'kind'='offer' AND m.interaction->>'status'='pending' THEN EXISTS (
+             SELECT 1 FROM appointments a JOIN available_time_slots s ON s.id=a.time_slot_id
+               JOIN patients p ON p.id=a.patient_id
+             WHERE a.patient_id=m.patient_id AND a.offer_id=(m.interaction->>'offerId')::uuid
+               AND a.id=(m.interaction->>'appointmentId')::uuid AND a.appointment_status IS NULL
+               AND a.approval_status='pending' AND s.state='booked' AND s.status='booked' AND p.halal_datum IS NULL
+           ) END AS active_offer,
+           CASE WHEN m.interaction->>'kind'='ohip' AND m.interaction->>'status'='pending' THEN EXISTS (
+             SELECT 1 FROM ohip14_responses r WHERE r.patient_id=m.patient_id
+               AND r.episode_id IS NOT DISTINCT FROM (m.interaction->>'episodeId')::uuid
+               AND r.timepoint=m.interaction->>'timepoint'
+           ) END AS ohip_done
     FROM messages m
     WHERE m.patient_id = $1
   `;
@@ -448,6 +467,14 @@ export async function getPatientMessages(
     query += ' AND m.read_at IS NULL';
   }
 
+  // The exact same patient, role, lane and unread filters apply to shortcuts.
+  // Refresh open cards beyond page one and recently closed cards already loaded
+  // on another page. Only the displayed history can trigger delivery receipts.
+  const cardsQuery = options?.interactionUpdates && options.page?.mode === 'latest'
+    ? query + ` AND m.interaction IS NOT NULL AND (
+          m.interaction->>'status'='pending' OR m.interaction_updated_at >= now() - interval '7 days'
+        ) ORDER BY m.created_at DESC, m.id DESC`
+    : null;
   if (options?.page) query = pageSql(query, params, options.page);
   else query += ' ORDER BY m.created_at DESC, m.id DESC';
 
@@ -491,9 +518,26 @@ export async function getPatientMessages(
   );
   const quoteMap = await loadPatientQuotePreviewMap(parentIds, validatedPatientId);
   const replyCountMap = await batchPatientMessageReplyCounts(messageIds);
+  const pageSize = result.rows.length;
+  if (cardsQuery) {
+    const updates = await pool.query(cardsQuery, params);
+    result.rows.push(...updates.rows);
+  }
+  const pendingOhip = result.rows.some(row => row.interaction?.kind === 'ohip' &&
+    row.interaction.status === 'pending' && !row.ohip_done)
+    ? await getOhipInteractionState(pool, validatedPatientId)
+    : null;
 
   const mapped = result.rows.map((row: any) => ({
     id: row.id,
+    ...(row.interaction && {
+      interaction: interactionForViewer(row.interaction, {
+        canAct: viewerRole === 'patient' && !!options?.canActAsPatient,
+        activeOffer: row.active_offer,
+        ohipDone: row.ohip_done,
+        pendingOhip,
+      }),
+    }),
     recipientDoctorId: row.recipient_doctor_id,
     clientMessageId: (options?.isPatientPortal ? row.sender_type === "patient" : row.sender_id === options?.doctorId) ? row.client_message_id : undefined,
     patientId: row.patient_id,
@@ -511,6 +555,7 @@ export async function getPatientMessages(
     deliveryStatus: effectivePatientDeliveryStatus(row, viewerRole),
   }));
 
+  if (options?.interactionUpdates) options.interactionUpdates.push(...mapped.splice(pageSize));
   const withCounts = attachReplyCounts(mapped, replyCountMap);
   return enrichMessagesWithContextLinks('patient', withCounts, options?.contextLinkViewer);
 }

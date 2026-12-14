@@ -1,11 +1,10 @@
 import { getDbPool } from '@/lib/db';
+import { completeReminderCard, publishReminderCard, recordRepeatReminder } from '@/lib/patient-reminder-chat';
 import { getPatientDataCompleteness, type MissingItem } from '@/lib/patient-data-completeness';
 import { insertUserTask } from '@/lib/user-tasks';
 import {
-  resolvePatientPortalUserId,
   resolveTaskCreator,
 } from '@/lib/ohip14-patient-tasks';
-import { sendPushNotification } from '@/lib/push-notifications';
 import { sendEmail, getBaseUrlForEmail } from '@/lib/email';
 import { logger } from '@/lib/logger';
 
@@ -14,7 +13,7 @@ import { logger } from '@/lib/logger';
  *
  * A beteg által önkitölthető, hiányzó mezőkről (életmód-anamnézis,
  * fogpótlás-elégedettség — lásd PATIENT_FILLABLE_KEYS) a rendszer a BETEGET
- * emlékezteti az OHIP-mintára: portál-feladat + Web Push + heti e-mail.
+ * emlékezteti az OHIP-mintára: portál-feladat + chatüzenet + heti e-mail.
  * Az orvosokat ezek a hiányok nem terhelik. A feladat automatikusan lezárul,
  * ha a beteg pótolta az adatokat.
  */
@@ -94,10 +93,10 @@ export async function sendPatientSelfFillReminders(): Promise<SelfFillReminderRe
       }
       result.patientsWithMissing += 1;
 
+      const cardCreated = await publishReminderCard(pool, row.patientId, 'self_fill');
       const created = await ensureSelfFillTask(row.patientId, selfFillMissing);
       if (created) {
         result.tasksCreated += 1;
-        await pushSelfFillReminder(row.patientId, selfFillMissing);
       }
 
       // Heti e-mail cooldown.
@@ -135,6 +134,7 @@ export async function sendPatientSelfFillReminders(): Promise<SelfFillReminderRe
          VALUES ($1, $2, $3)`,
         [row.patientId, email, selfFillMissing.map((m) => m.key)],
       );
+      if (!cardCreated && !created) await recordRepeatReminder(pool, row.patientId, 'self_fill');
       result.emailsSent += 1;
     } catch (err) {
       logger.error(`[selffill-reminders] hiba (${row.patientId}):`, err);
@@ -178,7 +178,7 @@ async function ensureSelfFillTask(patientId: string, missing: MissingItem[]): Pr
 }
 
 /** A beteg önkitöltési feladatainak lezárása, ha már nincs hiány. */
-export async function closeOpenSelfFillTasks(patientId: string): Promise<number> {
+export async function closeOpenSelfFillTasks(patientId: string, byPatient = false): Promise<number> {
   const pool = getDbPool();
   const res = await pool.query(
     `UPDATE user_tasks
@@ -190,25 +190,10 @@ export async function closeOpenSelfFillTasks(patientId: string): Promise<number>
         AND metadata->>'source' = $2`,
     [patientId, SELFFILL_TASK_SOURCE],
   );
-  return res.rowCount ?? 0;
-}
-
-/** Web Push a betegnek (best-effort). */
-async function pushSelfFillReminder(patientId: string, missing: MissingItem[]): Promise<void> {
-  const pool = getDbPool();
-  try {
-    const uid = await resolvePatientPortalUserId(pool, patientId);
-    if (!uid) return;
-    await sendPushNotification(uid, {
-      title: 'Egészségi adatok kiegészítése',
-      body: `Kérjük, egészítse ki: ${missing.map((m) => m.label).join(', ')}.`,
-      icon: '/icon-192x192.png',
-      tag: 'patient-selffill',
-      data: { url: '/patient-portal/profile', type: 'reminder' },
-    }, { patientId });
-  } catch (err) {
-    logger.error(`[selffill-reminders] push hiba (${patientId}):`, err);
+  if (res.rowCount || byPatient) {
+    await completeReminderCard(pool, patientId, 'self_fill', byPatient);
   }
+  return res.rowCount ?? 0;
 }
 
 function selfFillEmailHtml(name: string | null, missing: MissingItem[], portalUrl: string): string {

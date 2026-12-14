@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
+import { createHash } from 'node:crypto';
 import { getDbPool } from '@/lib/db';
-import { verifyPatientPortalSession } from '@/lib/patient-portal-server';
+import { purgeCancelledAppointmentsOnSlot } from '@/lib/appointment-slot-release';
+import { getPatientPortalSessionInfo } from '@/lib/patient-portal-server';
+import { isCrossOriginPortalPost } from '@/lib/patient-portal-session';
+import { publishPatientInteraction } from '@/lib/messaging/patient-interactions';
 import { sendEmail, sendAppointmentBookingNotification, sendAppointmentBookingNotificationToPatient, sendAppointmentBookingNotificationToAdmins } from '@/lib/email';
 import { generateIcsFile } from '@/lib/calendar';
 import { createGoogleCalendarEvent, deleteGoogleCalendarEvent } from '@/lib/google-calendar';
@@ -15,9 +19,9 @@ import { isReadPlanItemsEnabled } from '@/lib/plan-items-flags';
 export const dynamic = 'force-dynamic';
 
 export const GET = apiHandler(async (req, { correlationId }) => {
-  const patientId = await verifyPatientPortalSession(req);
+  const session = await getPatientPortalSessionInfo(req);
 
-  if (!patientId) {
+  if (!session) {
     return NextResponse.json(
       { error: 'Bejelentkezés szükséges' },
       { status: 401 }
@@ -35,7 +39,11 @@ export const GET = apiHandler(async (req, { correlationId }) => {
       a.created_by as "createdBy",
       a.dentist_email as "dentistEmail",
       a.created_at as "createdAt",
-      a.approval_token as "approvalToken",
+      CASE WHEN $2 AND a.approval_status = 'pending' AND a.appointment_status IS NULL
+           AND ats.start_time > CURRENT_TIMESTAMP AND ats.status = 'booked' AND ats.state = 'booked'
+           THEN a.offer_id END as "offerId",
+      ($2 AND a.appointment_status IS NULL AND (a.approval_status IS NULL OR a.approval_status = 'approved')
+          AND ats.start_time > CURRENT_TIMESTAMP) as "canCancel",
       a.appointment_status as "appointmentStatus",
       a.approval_status as "approvalStatus",
       ats.start_time as "startTime",
@@ -48,7 +56,7 @@ export const GET = apiHandler(async (req, { correlationId }) => {
     LEFT JOIN users u ON a.dentist_email = u.email
     WHERE a.patient_id = $1
     ORDER BY ats.start_time DESC`,
-    [patientId]
+    [session.patientId, !session.impersonatedBy]
   );
 
   return NextResponse.json({
@@ -62,14 +70,21 @@ export const GET = apiHandler(async (req, { correlationId }) => {
  * POST /api/patient-portal/appointments
  */
 export const POST = apiHandler(async (req, { correlationId }) => {
-  const patientId = await verifyPatientPortalSession(req);
+  if (isCrossOriginPortalPost(req)) {
+    return NextResponse.json({ error: 'Érvénytelen kérés' }, { status: 403 });
+  }
+  const session = await getPatientPortalSessionInfo(req);
 
-  if (!patientId) {
+  if (!session) {
     return NextResponse.json(
       { error: 'Bejelentkezés szükséges' },
       { status: 401 }
     );
   }
+  if (session.impersonatedBy) {
+    return NextResponse.json({ error: 'Csak a páciens kérhet vagy foglalhat időpontot.' }, { status: 403 });
+  }
+  const { patientId } = session;
 
   const body = await req.json();
   const { beutaloOrvos, beutaloIndokolas, timeSlotId } = body;
@@ -81,7 +96,7 @@ export const POST = apiHandler(async (req, { correlationId }) => {
   const pool = getDbPool();
 
   const patientResult = await pool.query(
-    'SELECT id, email, nev, taj FROM patients WHERE id = $1',
+    'SELECT id, email, nev, taj FROM patients WHERE id = $1 AND halal_datum IS NULL',
     [patientId]
   );
 
@@ -111,6 +126,15 @@ export const POST = apiHandler(async (req, { correlationId }) => {
       [patientId, beutaloOrvos?.trim() || null, beutaloIndokolas?.trim() || null]
     );
   }
+
+  // Keep the request visible to staff even if the notification email fails.
+  // Referral notes and other clinical details stay outside the conversation.
+  await publishPatientInteraction(pool, {
+    patientId,
+    key: 'appointment-request:' + createHash('sha256').update(correlationId).digest('hex'),
+    byPatient: true,
+    interaction: { kind: 'activity', title: 'Időpontkérés rögzítve', channel: 'portal' },
+  });
 
   try {
     const adminResult = await pool.query(
@@ -164,7 +188,7 @@ async function handleDirectBooking(patientId: string, timeSlotId: string) {
   try {
     await client.query('BEGIN');
     const patientResult = await client.query(
-      'SELECT id, email, nev, taj, nem FROM patients WHERE id = $1',
+      'SELECT id, email, nev, taj, nem FROM patients WHERE id = $1 AND halal_datum IS NULL',
       [patientId]
     );
 
@@ -182,8 +206,8 @@ async function handleDirectBooking(patientId: string, timeSlotId: string) {
       `SELECT ats.*, u.email as dentist_email, u.id as dentist_user_id, u.doktor_neve as dentist_name
        FROM available_time_slots ats
        JOIN users u ON ats.user_id = u.id
-       WHERE ats.id = $1
-       FOR UPDATE`,
+       WHERE ats.id = $1 AND u.active
+       FOR UPDATE OF ats`,
       [timeSlotId]
     );
 
@@ -211,7 +235,7 @@ async function handleDirectBooking(patientId: string, timeSlotId: string) {
     }
 
     const slotState = timeSlot.state ?? (timeSlot.status === 'available' ? 'free' : 'booked');
-    if (slotState !== 'free') {
+    if (slotState !== 'free' || timeSlot.status !== 'available') {
       await client.query('ROLLBACK');
       return NextResponse.json(
         { error: 'Ez az időpont már le van foglalva' },
@@ -228,25 +252,13 @@ async function handleDirectBooking(patientId: string, timeSlotId: string) {
       );
     }
 
+    // A previous patient's type, plan, reservation flags and history must
+    // never transfer to a new self-booking or its chat message.
+    await purgeCancelledAppointmentsOnSlot(client, timeSlotId, { changedBy: 'patient-portal' });
     const appointmentResult = await client.query(
-      `INSERT INTO appointments (patient_id, time_slot_id, created_by, dentist_email)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (time_slot_id) 
-       DO UPDATE SET
-         patient_id = EXCLUDED.patient_id,
-         created_by = EXCLUDED.created_by,
-         dentist_email = EXCLUDED.dentist_email,
-         previous_start_time = NULL,
-         appointment_status = NULL,
-         completion_notes = NULL,
-         google_calendar_event_id = NULL,
-         approved_at = NULL,
-         approval_status = NULL,
-         approval_token = NULL,
-         alternative_time_slot_ids = NULL,
-         current_alternative_index = NULL,
-         is_late = false
-       WHERE appointments.appointment_status IN ('cancelled_by_patient', 'cancelled_by_doctor')
+      `INSERT INTO appointments (patient_id, time_slot_id, created_by, dentist_email, created_via)
+       VALUES ($1, $2, $3, $4, 'patient_self')
+       ON CONFLICT (time_slot_id) DO NOTHING
        RETURNING 
          id,
          patient_id as "patientId",
@@ -275,6 +287,7 @@ async function handleDirectBooking(patientId: string, timeSlotId: string) {
       [timeSlotId]
     );
 
+    await client.query("SELECT publish_appointment_chat(a,'booked',true) FROM appointments a WHERE a.id=$1", [appointment.id]);
     await client.query('COMMIT');
 
     const appointmentCim = timeSlot.cim || DEFAULT_CIM;
