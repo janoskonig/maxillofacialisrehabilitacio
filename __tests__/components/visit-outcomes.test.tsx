@@ -99,7 +99,7 @@ describe('Korábbi alkalmak a kezelési tervben', () => {
       appointmentType: 'munkafazis', occurredOn: prior.day, occurredAt: prior.startTime, precision: 'exact',
       clinicalMinutes: 35, source: 'Eredmény rögzítése a kezelési tervben', notes: 'A próba rendben.',
     });
-    expect(get).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
     expect(screen.getByText(/A lépés lezárva/)).toBeInTheDocument();
     expect(onBook).not.toHaveBeenCalled();
   });
@@ -313,7 +313,7 @@ describe('Meglévő időpont hozzárendelése', () => {
     await waitFor(() => expect(onLinked).toHaveBeenCalledTimes(1));
     expect(post.mock.calls[0][0]).toEqual({ episodeId, visitId, workPhaseId, existingAppointmentId: prior.id, expectedVersion: '1292:42' });
     expect(onSaved).not.toHaveBeenCalled();
-    expect(get).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
   });
 
   it('shows existing documentation, selects a different phase and preserves a booked retry', async () => {
