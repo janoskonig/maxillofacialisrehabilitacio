@@ -16,9 +16,10 @@ import { usePlannerSlots, type SlotSource } from './usePlannerSlots';
 import { SlotCalendar } from './SlotCalendar';
 import { Scope, type DentalStatus } from './Scope';
 import { PlannerDialog } from './PlannerDialog';
+import { DurationDialog } from './DurationDialog';
 import { VISIT_GAP_PRESETS_DAYS } from '@/lib/visit-plan-constants';
 import {
-  dateLabel, dateRange, outsideWindow, overlappingBooking, previewPlan, slotHours, slotLength, time,
+  dateLabel, dateRange, outsideWindow, overlappingBooking, previewPlan, shorterThanPlanned, slotHours, slotLength, time,
   type PlannerSlot, type PlannerVisit,
 } from './model';
 import './planner.css';
@@ -33,6 +34,7 @@ export interface PlannerProps extends SlotSource {
   onBook: (visit: PlannerVisit, slot: PlannerSlot) => Promise<'booked' | 'interrupted'>;
   onEdit: (visit: PlannerVisit) => void;
   onChangeGap?: (visit: PlannerVisit, days: number) => Promise<void>;
+  onChangeDuration?: (visit: PlannerVisit, minutes: number) => Promise<void>;
   actions?: (visit: PlannerVisit) => ReactNode;
   dentalStatus?: DentalStatus;
   documentation?: Documentation;
@@ -59,7 +61,7 @@ function ScheduledVisits({ patientName, treatment, visits, onClose, demo }: Pick
   </PlannerDialog>;
 }
 
-export function VisitPlanner({ patientName, treatment, visits, provider, initialVisitId, loadSlots, loadMoreSlots, onBook, onEdit, onPrepare, onChangeGap, actions, dentalStatus, documentation, demo }: PlannerProps) {
+export function VisitPlanner({ patientName, treatment, visits, provider, initialVisitId, loadSlots, loadMoreSlots, onBook, onEdit, onPrepare, onChangeGap, onChangeDuration, actions, dentalStatus, documentation, demo }: PlannerProps) {
   const [picked, setPicked] = useState(initialVisitId ?? '');
   const [notice, setNotice] = useState<{ error: boolean; message: string } | null>(null);
   const [review, setReview] = useState<{ visit: PlannerVisit; slot: PlannerSlot } | null>(null);
@@ -87,8 +89,13 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
     }
   }, [active.id, expanded]);
 
-  const { available, current, slots, selected, loadMore, reload, selectSlot } =
+  const { available, current, slots, selected, loadMore, reload, selectSlot, dates, includeShorter, changeSearch, selectionChanged } =
     usePlannerSlots(visits, index, { loadSlots, loadMoreSlots });
+  const canAdjustDuration = !!onChangeDuration && active.status === 'open' && !!active.minutes;
+  const shorter = selected && shorterThanPlanned(selected, active);
+  const noSlots = !includeShorter && active.minutes
+    ? `Nincs legalább ${active.minutes} perces szabad időpont${active.item?.assignedProviderId ? ' a kijelölt orvosnál' : ''}.`
+    : 'Nincs megfelelő szabad időpont.';
   const overlap = selected && overlappingBooking(visits, active, selected);
   const preview = previewPlan(visits, index, selected);
   const past = needsOutcome(active);
@@ -147,7 +154,7 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
   }
 
   const confirmBooking = async () => {
-    if (!review || isStale || busy || overlap) return;
+    if (!review || isStale || busy || overlap || shorter) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -253,6 +260,22 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
         {records.status === 'error' && <p className="vp-notice" role="alert">Az előző próbák nem tölthetők be. <button className="vp-gap" type="button" onClick={records.retry}>Újrapróbálás</button></p>}
         <Attempts items={attempts} />
         {moving && active.actual && <div className="vp-notice">Jelenlegi időpont · {dateLabel(active.actual, true)} {time(active.actual)}</div>}
+        {available && active.start && <div className="vp-search" role="group" aria-label="Időpontkeresés">
+          <label>Keresés ettől
+            <input type="date" min={dates.min} value={dates.day} onChange={event => {
+              const { value, validity } = event.currentTarget;
+              if (value && validity.valid) changeSearch(value, includeShorter);
+            }} />
+          </label>
+          {dates.day > dates.min && <button className="vp-gap" type="button"
+            onClick={() => changeSearch(dates.min, includeShorter)}>Legkorábbi időpont</button>}
+          {dates.day !== dates.planned && <button className="vp-gap" type="button"
+            onClick={() => changeSearch(dates.planned, includeShorter)}>Terv szerinti dátum</button>}
+          {canAdjustDuration && <label className="vp-show-shorter">
+            <input type="checkbox" checked={includeShorter} onChange={event => changeSearch(dates.day, event.currentTarget.checked)} />
+            Rövidebb időpontok is
+          </label>}
+        </div>}
         {past ? <div className="vp-empty vp-awaiting">
           <CalendarClock />
           <strong>{active.actual && <>{dateLabel(active.actual, true)} · {time(active.actual)}</>}</strong>
@@ -262,7 +285,9 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
         </div> : available && current && selected ? <>
           <SlotCalendar key={active.id} visit={active} slots={slots} selected={selected} onSelect={selectSlot}
             onLoadMore={loadMore} loadingMore={current.loadingMore} moreError={current.moreError} />
+          {selectionChanged && <p className="vp-notice" role="status">A korábban kiválasztott időpont nincs a betöltött találatok között. Ellenőrizd az új időpontot.</p>}
           {warning && <p className="vp-notice" role="status">A kiválasztott időpont a tervezett időablakon kívül esik.</p>}
+          {shorter && <p className="vp-notice" role="status">Ez az időpont {selected.durationMinutes} perces. A tervezett {active.minutes} perces alkalom csak az időtartam módosítása után foglalható ide.</p>}
           {overlap ? <p className="vp-notice" role="alert">Ütközés egy lefoglalt időponttal · {overlap.title}, {dateLabel(overlap.actual!)} {time(overlap.actual!)}. Válassz másik időpontot.</p>
             : conflict && <p className="vp-notice" role="status">{conflict}</p>}
           <div className="vp-selection">
@@ -272,12 +297,15 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
                 <p>{doctor && <><Stethoscope />{doctor}</>}<Clock3 />{slotLength(selected, active)} perc</p>
               </div>
             </div>
-            <button type="button" className="vp-primary" disabled={!!overlap || busy} onClick={() => setReview({ visit: active, slot: selected })}>{moving ? 'Időpont áthelyezése' : 'Időpont foglalása'}<ArrowRight /></button>
+            <button type="button" className="vp-primary" disabled={!!overlap || busy || (!!shorter && !canAdjustDuration)}
+              onClick={() => setReview({ visit: active, slot: selected })}>
+              {shorter ? 'Időtartam módosítása' : moving ? 'Időpont áthelyezése' : 'Időpont foglalása'}<ArrowRight />
+            </button>
           </div>
         </> : <div className="vp-empty">
           {active.status === 'done' ? <CheckCircle2 /> : <CalendarClock />}
           <strong>{!available ? active.unavailable || statusLabel[active.status] : !current ? 'Szabad időpontok keresése…'
-            : current.error || 'Nincs megfelelő szabad időpont.'}</strong>
+            : current.error || noSlots}</strong>
           {active.actual && !moving && <p>{dateLabel(active.actual, true)}</p>}
           {available && current && <button type="button" className="vp-secondary" onClick={reload}><RotateCw />Frissítés</button>}
           {active.needsMerge && onPrepare && <button type="button" className="vp-primary" disabled={busy}
@@ -299,7 +327,17 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
     {recording && documentation && <OutcomeDialog visit={recording} patientName={patientName}
       options={options} documentation={documentation} loading={!!historyUrl && records.status === 'loading'}
       onRetry={records.retry} onClose={() => setRecording(null)} onSave={record} />}
-    {review && <PlannerDialog title={review.visit.status === 'booked' ? 'Átfoglalás megerősítése' : 'Foglalás megerősítése'} busy={busy} onClose={() => setReview(null)}>
+    {review && (shorterThanPlanned(review.slot, review.visit) ? <DurationDialog
+      visit={review.visit} slot={review.slot} stale={!!isStale || !canAdjustDuration || !!overlap}
+      onClose={() => setReview(null)}
+      onSave={async () => {
+        if (!onChangeDuration || !review.slot.durationMinutes || isStale) return;
+        // Keep this visit selected while the worklist temporarily marks all rows unavailable.
+        setPicked(review.visit.id);
+        await onChangeDuration(review.visit, review.slot.durationMinutes);
+        changeSearch(dates.day, false, review.slot.id);
+      }}
+    /> : <PlannerDialog title={review.visit.status === 'booked' ? 'Átfoglalás megerősítése' : 'Foglalás megerősítése'} busy={busy} onClose={() => setReview(null)}>
       <p className="vp-kicker">{demo ? 'Mintaadatok · próba' : treatment}</p>
       <h3>{patientName}</h3>
       <p>{review.visit.title} · {slotLength(review.slot, review.visit)} perc</p>
@@ -318,12 +356,13 @@ export function VisitPlanner({ patientName, treatment, visits, provider, initial
         <button type="button" className="vp-secondary" disabled={busy} onClick={() => setReview(null)}>Mégse</button>
         <button type="button" className="vp-primary" disabled={busy || !!isStale} onClick={confirmBooking}><Check />{busy ? 'Mentés…' : moving ? 'Áthelyezem' : 'Lefoglalom'}</button>
       </div>
-    </PlannerDialog>}
+    </PlannerDialog>)}
     {gapEdit && onChangeGap && <PlannerDialog title="Két alkalom közötti szünet" busy={busy} onClose={() => setGapEdit(null)}>
       <h3>{previous?.title} → {gapEdit.visit.title}</h3>
       <form onSubmit={async e => {
         e.preventDefault();
         if (busy || gapEdit.visit !== active) return;
+        setPicked(gapEdit.visit.id);
         setBusy(true);
         setNotice(null);
         try {

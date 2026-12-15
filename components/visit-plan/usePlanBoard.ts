@@ -149,7 +149,7 @@ export interface PlanBoardApi {
     patch: { jaw?: EpisodeStep['jaw']; teeth?: string[]; durationMinutes?: number; customLabel?: string }
   ) => Promise<void>;
 
-  updateVisit: (visitId: string, patch: VisitPatch) => Promise<void>;
+  updateVisit: (visitId: string, patch: VisitPatch) => Promise<boolean>;
   reorderVisits: (orderedIds: string[]) => Promise<void>;
   moveVisit: (visitId: string, direction: -1 | 1) => Promise<void>;
   createEmptyVisit: () => Promise<string | null>;
@@ -900,7 +900,7 @@ export function usePlanBoard({
 
   const updateVisit = useCallback(
     async (visitId: string, patch: VisitPatch) => {
-      if (isTempId(visitId)) return;
+      if (isTempId(visitId)) return false;
       const snapshot = boardRef.current;
       setBoard((prev) => ({
         ...prev,
@@ -921,12 +921,12 @@ export function usePlanBoard({
       } catch {
         restore(snapshot);
         showToast('Nem sikerült az alkalom mentése', 'error');
-        return;
+        return false;
       }
       if (!result.ok) {
         restore(snapshot);
         showToast(errorMessage(result, 'Nem sikerült az alkalom mentése'), 'error');
-        return;
+        return false;
       }
       if (result.data.visit) {
         const mapped = mapVisitsResponse([result.data.visit])[0];
@@ -937,6 +937,7 @@ export function usePlanBoard({
       }
       if (patch.daysOffset !== undefined || patch.plannedDurationMinutes !== undefined) scheduleProjections();
       onPlanChangedRef.current?.();
+      return true;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [episodeId]

@@ -34,15 +34,31 @@ it('passes the precise timestamp and tie-breaking ID through the planner without
   const [last] = await fetchPlannerSlots(visit, signal);
   expect(await fetchMorePlannerSlots(visit, last, signal)).toEqual([sameTime]);
   expect(request.mock.calls[1][1]).toMatchObject({ credentials: 'include', signal });
-  const filters = ['work', 45, '2027-01-10', id];
+  const filters = ['work', 45, '2027-01-09', id];
   expect(query.mock.calls[0][1]).toEqual([...filters, 50]);
   expect(query.mock.calls[0][0]).toContain('to_json(ats.start_time)');
+  expect(query.mock.calls[0][0]).toContain("ats.start_time >= ($3::date::timestamp AT TIME ZONE 'Europe/Budapest')");
   expect(query.mock.calls[0][0]).toContain('ORDER BY ats.start_time ASC, ats.id ASC');
   const [sql, params] = query.mock.calls[1];
   expect(sql).toContain('(ats.start_time, ats.id) > ($5::timestamptz, $6::uuid)');
   expect(sql).toContain('ORDER BY ats.start_time ASC, ats.id ASC');
   expect(sql).toContain('LIMIT $7');
   expect(params).toEqual([...filters, startTime, id, 50]);
+});
+
+it('keeps the previous appointment end and chosen duration filter across manual search pages', async () => {
+  vi.stubGlobal('fetch', (url: string) => GET(new NextRequest('http://localhost' + url)));
+  const search = { from: '2027-01-08T09:30:00+01:00', includeShorter: true };
+  const signal = new AbortController().signal;
+  query.mockResolvedValue({ rows: [] });
+  await fetchPlannerSlots(visit, signal, search);
+  await fetchMorePlannerSlots(visit, { id, startTime }, signal, search);
+  await fetchPlannerSlots({ ...visit, status: 'booked' }, signal, search);
+  expect(query.mock.calls.map(([, params]) => params)).toEqual([
+    ['work', 1, search.from, id, 50],
+    ['work', 1, search.from, id, startTime, id, 50],
+    ['work', 45, search.from, id, 50],
+  ]);
 });
 
 it.each([
@@ -55,14 +71,42 @@ it.each([
   expect(query).not.toHaveBeenCalled();
 });
 
-it('keeps bounded, unpaged requests and their response unchanged', async () => {
-  const appointment = { id, startTime: new Date(startTime), state: 'free' };
+it('covers the entire Budapest day on a bounded search even when the clocks change', async () => {
+  const appointment = { id, startTime: new Date('2027-03-28T21:59:00Z'), state: 'free' };
   query.mockResolvedValueOnce({ rows: [appointment] });
-  const response = await GET(new NextRequest('http://localhost/api/worklists/slots-for-booking?windowEnd=2027-02-01'));
-  expect(query.mock.calls[0][0]).toContain('ats.start_time as "startTime"');
-  expect(query.mock.calls[0][1]).toEqual(['work', 30, '2027-02-01', 20]);
+  const day = '2027-03-28';
+  const response = await GET(new NextRequest(`http://localhost/api/worklists/slots-for-booking?windowStart=${day}&windowEnd=${day}`));
+  const [sql, params] = query.mock.calls[0];
+  expect(sql).toContain('ats.start_time as "startTime"');
+  expect(sql).toContain("ats.start_time >= ($3::date::timestamp AT TIME ZONE 'Europe/Budapest')");
+  expect(sql).toContain("ats.start_time < (($4::date + 1)::timestamp AT TIME ZONE 'Europe/Budapest')");
+  expect(params).toEqual(['work', 30, day, day, 20]);
   expect(await response.json()).toMatchObject({
     slots: [{ id, startTime: appointment.startTime.toISOString() }],
-    queryEcho: { windowEndISO: '2027-02-01', nearestFree: false },
+    queryEcho: { windowStartISO: day, windowEndISO: day, nearestFree: false },
   });
+});
+
+it.each([true, false])('keeps exact timestamp bounds for manual searches, nearestFree=%s', async nearestFree => {
+  const windowEnd = '2027-01-15T16:30:00Z';
+  const search = new URLSearchParams({ windowStart: startTime, windowEnd, nearestFree: nearestFree ? '1' : '0' });
+  query.mockResolvedValueOnce({ rows: [] });
+  const response = await GET(new NextRequest('http://localhost/api/worklists/slots-for-booking?' + search));
+  const [sql, params] = query.mock.calls[0];
+  expect(sql).toContain('ats.start_time > CURRENT_TIMESTAMP');
+  expect(sql).toContain('ats.start_time >= $3::timestamptz');
+  if (nearestFree) expect(sql).not.toContain('ats.start_time <');
+  else expect(sql).toContain('ats.start_time <= $4::timestamptz');
+  expect(params).toEqual(['work', 30, startTime, ...(nearestFree ? [] : [windowEnd]), 20]);
+  expect(await response.json()).toMatchObject({
+    queryEcho: { windowStartISO: startTime, windowEndISO: nearestFree ? null : windowEnd, nearestFree },
+  });
+});
+
+it.each([
+  'nearestFree=1&windowStart=2027-02-29', 'windowEnd=2027-04-31', 'windowStart=0000-01-01', 'windowStart=not-a-date',
+])('rejects invalid calendar bounds before querying %s', async search => {
+  const response = await GET(new NextRequest('http://localhost/api/worklists/slots-for-booking?' + search));
+  expect(response.status).toBe(400);
+  expect(query).not.toHaveBeenCalled();
 });

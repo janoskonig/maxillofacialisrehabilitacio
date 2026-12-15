@@ -704,7 +704,10 @@ export function EpisodeStepsManager({
           onPrepare={async visit => {
             if (visit.needsMerge && await board.prepareVisitBooking(visit.id)) await booking.refresh();
           }}
-          onChangeGap={(visit, days) => board.updateVisit(visit.id, { daysOffset: days })}
+          onChangeGap={async (visit, days) => { await board.updateVisit(visit.id, { daysOffset: days }); }}
+          onChangeDuration={async (visit, plannedDurationMinutes) => {
+            if (!await board.updateVisit(visit.id, { plannedDurationMinutes })) throw new Error('Az időtartam mentése nem sikerült.');
+          }}
           loadSlots={fetchPlannerSlots}
           loadMoreSlots={fetchMorePlannerSlots}
           onBook={async (visit, slot) => {

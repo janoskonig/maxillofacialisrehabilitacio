@@ -1,6 +1,6 @@
 import { CalendarDays, Check, ChevronLeft, ChevronRight, List, Plus } from 'lucide-react';
 import { useState } from 'react';
-import { addDays, dateLabel, dateRange, dayKey, monday, outsideWindow, slotHours, slotLength, time, type PlannerSlot, type PlannerVisit } from './model';
+import { addDays, dateLabel, dateRange, dayKey, monday, outsideWindow, shorterThanPlanned, slotHours, slotLength, time, type PlannerSlot, type PlannerVisit } from './model';
 
 interface Props {
   visit: PlannerVisit;
@@ -50,14 +50,15 @@ export function SlotCalendar({ visit, slots, selected, onSelect, onLoadMore, loa
     const label = slotHours(slot, visit);
     const late = outsideWindow(slot, visit);
     const provider = slot.dentistName || slot.dentistEmail;
-    const description = [dateLabel(slot.startTime, true), label, provider, late && 'Tervezett időszakon kívül'].filter(Boolean).join(' · ');
-    return <button type="button" className="vp-slot" data-outside={late} aria-pressed={active} key={slot.id}
+    const short = shorterThanPlanned(slot, visit);
+    const description = [dateLabel(slot.startTime, true), label, provider, short && 'Rövidebb a tervezettnél', late && 'Tervezett időszakon kívül'].filter(Boolean).join(' · ');
+    return <button type="button" className="vp-slot" data-outside={late} data-short={short} aria-pressed={active} key={slot.id}
       style={asList ? undefined : {
         top: `calc(${(minuteOfDay(slot.startTime) - start * 60) / (hours * 60) * 100}% + 2px)`,
         height: `calc(${slotLength(slot, visit) / (hours * 60) * 100}% - 4px)`,
       }}
       aria-label={description} title={description} onClick={() => onSelect(slot)}>
-      <span>{asList ? label : time(slot.startTime)}</span>
+      <span>{asList ? label : time(slot.startTime)}{asList && short && ` · ${slot.durationMinutes} perc`}</span>
       {asList && <small>{provider}</small>}
       {active ? <Check size={15} strokeWidth={2.6} /> : <Plus size={14} />}
     </button>;
@@ -108,6 +109,7 @@ export function SlotCalendar({ visit, slots, selected, onSelect, onLoadMore, loa
       <span><i />Szabad</span>
       <span><i />Kiválasztva</span>
       {inWeek.some(s => outsideWindow(s, visit)) && <span><i />Időablakon kívül</span>}
+      {inWeek.some(s => shorterThanPlanned(s, visit)) && <span className="vp-short-key"><i />Rövidebb a tervezettnél</span>}
       <span className="vp-total" aria-live="polite">
         {inWeek.length} időpont{slots.length >= 50 && ` · ${slots.length} betöltve`}
       </span>

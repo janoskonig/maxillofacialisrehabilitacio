@@ -11,6 +11,9 @@ const slotCursor = z.object({
   afterId: z.string().uuid(),
 });
 
+const windowBound = z.string().date().or(z.string().datetime({ offset: true }))
+  .refine(value => !value.startsWith('0000-'));
+
 export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'], async (req) => {
   const searchParams = req.nextUrl.searchParams;
   const pool = searchParams.get('pool') || 'work';
@@ -26,6 +29,10 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
   const cursor = afterStart === null && afterId === null ? null : slotCursor.safeParse({ afterStart, afterId });
   if (cursor && !cursor.success) {
     return NextResponse.json({ error: 'Érvénytelen lapozási adatok.' }, { status: 400 });
+  }
+  if ((windowStart !== null && !windowBound.safeParse(windowStart).success) ||
+      (!nearestFree && windowEnd !== null && !windowBound.safeParse(windowEnd).success)) {
+    return NextResponse.json({ error: 'Érvénytelen időablak.' }, { status: 400 });
   }
 
   const validPools = ['consult', 'work', 'control'];
@@ -54,24 +61,21 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
     paramIndex++;
   }
 
-  if (nearestFree) {
-    if (windowStart) {
-      whereClause += ` AND ats.start_time >= GREATEST(CURRENT_TIMESTAMP, $${paramIndex}::timestamptz)`;
-      params.push(windowStart);
-      paramIndex++;
-    }
-  } else {
-    if (windowStart) {
-      whereClause += ` AND ats.start_time >= $${paramIndex}`;
-      params.push(windowStart);
-      paramIndex++;
-    }
-
-    if (windowEnd) {
-      whereClause += ` AND ats.start_time <= $${paramIndex}`;
-      params.push(windowEnd);
-      paramIndex++;
-    }
+  // Calendar dates cover whole clinic days. Convert the bounds (never the
+  // indexed start_time), adding a calendar day before conversion across DST.
+  if (windowStart) {
+    whereClause += windowStart.includes('T')
+      ? ` AND ats.start_time >= $${paramIndex}::timestamptz`
+      : ` AND ats.start_time >= ($${paramIndex}::date::timestamp AT TIME ZONE 'Europe/Budapest')`;
+    params.push(windowStart);
+    paramIndex++;
+  }
+  if (windowEnd && !nearestFree) {
+    whereClause += windowEnd.includes('T')
+      ? ` AND ats.start_time <= $${paramIndex}::timestamptz`
+      : ` AND ats.start_time < (($${paramIndex}::date + 1)::timestamp AT TIME ZONE 'Europe/Budapest')`;
+    params.push(windowEnd);
+    paramIndex++;
   }
 
   if (providerId) {

@@ -3,7 +3,7 @@ import {
   isTempId, summarizeVisitStatusV2, visitDisplayLabel, visitGapDays, visitHasOpenAppointment,
   visitTotalMinutes, type EpisodeStep, type StepProjectionInfo, type VisitGroup,
 } from '../visit-plan-types';
-import type { PlannerSlot, PlannerVisit } from './model';
+import { dayKey, type PlannerSlot, type PlannerVisit, type SlotSearch } from './model';
 
 // Keep empty calendar placeholders in the editor (migration 094). A visit
 // left with no booking, label, duration or phases is not a treatment step.
@@ -61,34 +61,40 @@ export function toPlannerVisit(
     id: primary.id, pool: primary.pool,
     label: phases.filter(p => p.id === primary.id || p.mergedIntoStepId === primary.id).map(getLabel).join(' + '),
   } : undefined;
+  // The projected bounds inherit the previous visit's clock time. The planner
+  // displays whole clinic days, including the first morning and last afternoon.
+  const start = item?.windowStart ?? projection?.windowStart;
+  const end = item?.windowEnd ?? projection?.windowEnd;
   return {
     phase, appointmentId: visit.appointmentId,
     id: visit.id, title: visitDisplayLabel(visit, phases.length ? phases : group.phases, getLabel),
     minutes: needsMerge ? visitTotalMinutes(visit, phases) : item?.durationMinutes || visitTotalMinutes(visit, phases),
     actualEnd: status === 'booked' ? visit.appointmentEnd : null, needsMerge,
     gap: visitGapDays(visit), actual, status,
-    start: item?.windowStart ?? projection?.windowStart ?? null,
-    end: item?.windowEnd ?? projection?.windowEnd ?? null,
+    start: start ? dayKey(start) : null,
+    end: end ? dayKey(end) : null,
     teeth: Array.from(new Set(phases.flatMap(p => p.teeth.length ? p.teeth : p.toothNumber ? [String(p.toothNumber)] : []))),
     jaws: Array.from(new Set(phases.flatMap(p => p.jaw && !p.teeth.length && !p.toothNumber ? [p.jaw] : []))),
     item, unavailable,
   };
 }
 
-export function fetchPlannerSlots(visit: PlannerVisit, signal: AbortSignal): Promise<PlannerSlot[]> {
-  return fetchSlotPage(visit, signal);
+export function fetchPlannerSlots(visit: PlannerVisit, signal: AbortSignal, search?: SlotSearch): Promise<PlannerSlot[]> {
+  return fetchSlotPage(visit, signal, search);
 }
 
-export function fetchMorePlannerSlots(visit: PlannerVisit, after: PlannerSlot, signal: AbortSignal): Promise<PlannerSlot[]> {
-  return fetchSlotPage(visit, signal, after);
+export function fetchMorePlannerSlots(visit: PlannerVisit, after: PlannerSlot, signal: AbortSignal, search?: SlotSearch): Promise<PlannerSlot[]> {
+  return fetchSlotPage(visit, signal, search, after);
 }
 
-async function fetchSlotPage({ item, unavailable }: PlannerVisit, signal: AbortSignal, after?: PlannerSlot): Promise<PlannerSlot[]> {
+async function fetchSlotPage({ item, unavailable, status }: PlannerVisit, signal: AbortSignal, search?: SlotSearch, after?: PlannerSlot): Promise<PlannerSlot[]> {
   if (!item || unavailable || !item.windowStart || !item.windowEnd) return [];
+  // bookableWindowStart is an advisory snapshot. A cancellation can open an
+  // earlier slot between loading the worklist and searching or refreshing.
   const query = new URLSearchParams({
-    pool: item.pool, durationMinutes: String(item.durationMinutes), limit: '50', nearestFree: '1', paged: '1',
-    windowStart: item.bookableWindowStart || item.windowStart,
-    windowEnd: item.bookableWindowEnd || item.windowEnd,
+    pool: item.pool, limit: '50', nearestFree: '1', paged: '1',
+    durationMinutes: String(search?.includeShorter && status === 'open' ? 1 : item.durationMinutes),
+    windowStart: search?.from ?? dayKey(item.windowStart),
   });
   if (item.assignedProviderId) query.set('providerId', item.assignedProviderId);
   if (after) {

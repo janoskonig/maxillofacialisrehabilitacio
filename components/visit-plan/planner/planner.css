@@ -138,6 +138,11 @@
 .vp-forecast strong, .vp-slot-summary strong { display: block; font-size: 16px; font-weight: 640; letter-spacing: -.03em; }
 .vp-forecast b { margin-left: auto; color: var(--vp-green); background: var(--vp-aqua); border-radius: 8px; padding: 5px 9px; font-size: 12px; font-weight: 600; }
 .vp-forecast b[data-later=true] { color: var(--vp-gold); background: var(--vp-honey); }
+.vp-search, .vp-search label { display: flex; align-items: center; gap: 7px; }
+.vp-search { flex-wrap: wrap; gap: 8px 16px; padding: 11px 23px; border-bottom: 1px solid var(--vp-grid); font-size: 12px; color: var(--vp-sub); }
+.vp-search input[type=date] { border-radius: 8px; padding: 6px 8px; border: 1px solid var(--vp-line); background: var(--vp-surface); color: var(--vp-ink); }
+.vp-search .vp-show-shorter { margin-left: auto; cursor: pointer; }
+.vp-search input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--vp-primary); cursor: pointer; }
 .vp-controls { justify-content: space-between; padding: 16px 23px; flex-wrap: wrap; }
 .vp-period { font-size: 15px; gap: 13px; }
 .vp-period strong { letter-spacing: -.03em; font-weight: 620; }
@@ -168,6 +173,7 @@
 }
 .vp-grid .vp-slot { position: absolute; left: 5px; right: 5px; }
 .vp-slot[data-outside=true] { color: var(--vp-gold); background: var(--vp-honey); border-color: var(--vp-amber); }
+.vp-slot[data-short=true], .vp-legend .vp-short-key i { border: 1px dashed currentColor; }
 .vp-slot:not([aria-pressed=true]):hover { box-shadow: inset 0 0 0 1px currentColor; }
 .vp-slot[aria-pressed=true] { background: var(--vp-primary); color: #fff; border-color: var(--vp-primary); box-shadow: 0 2px 6px #143ec126; }
 .vp-slot small { font-size: 12px; font-weight: 450; overflow-wrap: anywhere; }
@@ -175,7 +181,7 @@
 .vp-legend span { gap: 6px; }
 .vp-legend i { width: 10px; height: 10px; background: var(--vp-aqua); border: 1px solid var(--vp-mint); border-radius: 3px; }
 .vp-legend span:nth-child(2) i { background: var(--vp-primary); border-color: var(--vp-primary); }
-.vp-legend span:nth-child(3) i { background: var(--vp-honey); border-color: var(--vp-amber); }
+.vp-legend span:nth-child(3):not(.vp-short-key) i { background: var(--vp-honey); border-color: var(--vp-amber); }
 .vp-total { margin-left: auto; }
 .vp-selection { justify-content: space-between; flex-wrap: wrap; }
 .vp-slot-summary { gap: 12px; min-width: 0; overflow-wrap: anywhere; }
@@ -207,7 +213,7 @@
 @container planner (max-width: 1030px) {
   .vp-columns { gap: 12px; }
   .vp-plan .vp-visits { padding: 8px; }
-  .vp-panel-head, .vp-forecast, .vp-selection, .vp-controls { padding-inline: 14px; }
+  .vp-panel-head, .vp-forecast, .vp-selection, .vp-controls, .vp-search { padding-inline: 14px; }
   .vp-row { padding-right: 9px; gap: 10px; }
   .vp-week { margin-inline: 4px 12px; }
   .vp-day { gap: 2px; font-size: 11px; }
@@ -248,6 +254,8 @@
   .vp-panel-head p { margin-left: 0; }
   .vp-window { font-size: 11px; }
   .vp-window strong { font-size: 12px; }
+  .vp-search { gap: 10px; padding: 10px; }
+  .vp-search .vp-show-shorter { margin-left: 0; }
   .vp-controls { padding: 10px; gap: 7px; }
   .vp-period { gap: 5px; font-size: 13px; }
   .vp-period .vp-icon { width: 28px; }

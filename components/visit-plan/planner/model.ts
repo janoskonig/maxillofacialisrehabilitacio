@@ -28,6 +28,12 @@ export type PlannerSlot = {
   dentistEmail?: string | null;
 };
 
+export type SlotSearch = {
+  /** Budapest date, or an exact instant when a preceding appointment ends on that date. */
+  from: string;
+  includeShorter: boolean;
+};
+
 const zone = 'Europe/Budapest';
 const localDate = new Intl.DateTimeFormat('sv-SE', { timeZone: zone });
 const localTime = new Intl.DateTimeFormat('hu-HU', { timeZone: zone, hour: '2-digit', minute: '2-digit' });
@@ -73,6 +79,30 @@ export function slotHours(slot: PlannerSlot, visit: PlannerVisit) {
   const end = new Date(Date.parse(slot.startTime) + slotLength(slot, visit) * 60000);
   return time(slot.startTime) + '–' + time(end.toISOString());
 }
+
+export function shorterThanPlanned(slot: PlannerSlot, visit: PlannerVisit) {
+  return !!visit.minutes && !!slot.durationMinutes && slot.durationMinutes > 0 && slot.durationMinutes < visit.minutes;
+}
+
+function bookedEnd(visit: PlannerVisit) {
+  return visit.actualEnd ? Date.parse(visit.actualEnd) : Date.parse(visit.actual!) + (visit.minutes ?? 0) * 60000;
+}
+
+/** Search dates may shorten a planned gap, but cannot precede an earlier booking. */
+export function searchDates(visits: PlannerVisit[], index: number, requested?: string, now = new Date()) {
+  let earliest = now.getTime();
+  for (const visit of visits.slice(0, index)) {
+    if (visit.status !== 'booked' || !visit.actual || dateOnly.test(visit.actual)) continue;
+    earliest = Math.max(earliest, bookedEnd(visit));
+  }
+  const firstInstant = new Date(earliest).toISOString();
+  const min = dayKey(firstInstant);
+  const start = visits[index].start && dayKey(visits[index].start);
+  const planned = start && start > min ? start : min;
+  const day = requested && requested >= min ? requested : planned;
+  return { min, planned, day, from: day === min && earliest > now.getTime() ? firstInstant : day };
+}
+
 /** A shortened gap is advisory. Two actual chair times cannot overlap. */
 export function overlappingBooking(visits: PlannerVisit[], active: PlannerVisit, slot: PlannerSlot) {
   const start = Date.parse(slot.startTime);
@@ -80,8 +110,7 @@ export function overlappingBooking(visits: PlannerVisit[], active: PlannerVisit,
   return visits.find(visit => {
     if (visit.id === active.id || visit.status !== 'booked' || !visit.actual || dateOnly.test(visit.actual)) return false;
     const bookedStart = Date.parse(visit.actual);
-    const bookedEnd = visit.actualEnd ? Date.parse(visit.actualEnd) : bookedStart + (visit.minutes ?? 0) * 60000;
-    return start === bookedStart || (start < bookedEnd && bookedStart < end);
+    return start === bookedStart || (start < bookedEnd(visit) && bookedStart < end);
   });
 }
 

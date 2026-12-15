@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   addDays, dateRange, dayKey, daysBetween, monday, outsideWindow, previewPlan, slotHours,
-  targetDay, time, type PlannerSlot, type PlannerVisit,
+  searchDates, targetDay, time, type PlannerSlot, type PlannerVisit,
 } from '@/components/visit-plan/planner/model';
 
 function visit(id: string, values: Partial<PlannerVisit> = {}): PlannerVisit {
@@ -48,6 +48,30 @@ describe('Budapest calendar days', () => {
 
   it('keeps both years visible when a week spans New Year', () => {
     expect(dateRange('2026-12-28', '2027-01-01')).toMatch(/2026.*2027/);
+  });
+
+  it('can search before the planned week without crossing an existing booking', () => {
+    const now = new Date('2026-12-15T13:00:00Z');
+    const previous = visit('prior', { status: 'booked', actual: '2027-02-16T08:00:00Z', actualEnd: '2027-02-16T08:45:00Z' });
+    const active = visit('work', { start: '2027-02-23T08:00:00Z', end: '2027-03-09T08:00:00Z' });
+    const visits = [previous, visit('skipped', { status: 'skipped' }), active];
+    expect(searchDates(visits, 2, undefined, now)).toEqual({
+      min: '2027-02-16', planned: '2027-02-23', day: '2027-02-23', from: '2027-02-23',
+    });
+    expect(searchDates(visits, 2, '2027-02-16', now).from).toBe('2027-02-16T08:45:00.000Z');
+    expect(searchDates(visits, 2, '2027-02-22', now).from).toBe('2027-02-22');
+    expect(searchDates(visits, 2, '2027-02-15', now).from).toBe('2027-02-23');
+    expect(searchDates(visits, 2, '2027-03-15', now).from).toBe('2027-03-15');
+  });
+
+  it('uses the clinic day at midnight, including when a previous visit carries into tomorrow', () => {
+    const now = new Date('2027-02-15T23:15:00Z');
+    const previous = visit('prior', { status: 'booked', actual: '2027-02-16T22:45:00Z' });
+    const active = visit('work', { start: '2027-02-16' });
+    expect(searchDates([active], 0, undefined, now).min).toBe('2027-02-16');
+    expect(searchDates([previous, active], 1, undefined, now)).toMatchObject({
+      min: '2027-02-17', day: '2027-02-17', from: '2027-02-16T23:15:00.000Z',
+    });
   });
 });
 
