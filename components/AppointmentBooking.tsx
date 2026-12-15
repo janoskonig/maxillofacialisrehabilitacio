@@ -17,6 +17,8 @@ import {
   AlertCircle,
   Clock as ClockIcon,
 } from 'lucide-react';
+import { NotificationNotice, type NotificationNoticeData } from './appointments/NotificationNotice';
+import { canCancelAppointment, canMoveAppointment, canDownloadCalendar } from '@/lib/appointment-actions';
 import { Patient } from '@/lib/types';
 import { formatDateTime } from '@/lib/dateUtils';
 
@@ -80,6 +82,7 @@ export function AppointmentBooking({
   const [selectedPatient, setSelectedPatient] = useState<string>('');
   const [selectedSlot, setSelectedSlot] = useState<string>('');
   const isLoadingRef = useRef(false);
+  const [notice, setNotice] = useState<NotificationNoticeData | null>(null);
 
   // ---- Appointments state ----
   const [appointments, setAppointments] = useState<Appointment[]>([]);
@@ -195,6 +198,7 @@ export function AppointmentBooking({
   // =========================================================================
 
   useEffect(() => {
+    setNotice(null);
     if (propPatientId) setSelectedPatient(propPatientId);
   }, [propPatientId]);
 
@@ -233,7 +237,7 @@ export function AppointmentBooking({
         setSelectedPatient('');
         setSelectedSlot('');
         onBookingComplete?.();
-        alert('Időpont sikeresen lefoglalva! A fogpótlástanász és a beteg (ha van email-címe) értesítést kapott.');
+        alert('Időpont sikeresen lefoglalva!');
       } else {
         const data = await response.json();
         alert(data.error || 'Hiba történt az időpont foglalásakor');
@@ -269,8 +273,8 @@ export function AppointmentBooking({
   }, []);
 
   const handleCancelAppointment = useCallback(
-    async (appointmentId: string) => {
-      if (!confirm('Biztosan le szeretné mondani ezt az időpontot? A fogpótlástanász és a beteg értesítést kap.')) return;
+    async (appointmentId: string, patientId: string) => {
+      if (!confirm('Biztosan le szeretné mondani ezt az időpontot?')) return;
 
       try {
         const response = await fetch(`/api/appointments/${appointmentId}`, {
@@ -279,7 +283,8 @@ export function AppointmentBooking({
         });
         if (response.ok) {
           await loadData();
-          alert('Időpont sikeresen lemondva! A fogpótlástanász és a beteg (ha van email-címe) értesítést kapott.');
+          const { notifications } = await response.json().catch(() => ({}));
+          setNotice({ patientId, result: 'Időpont lemondva.', notifications });
         } else {
           const data = await response.json();
           alert(data.error || 'Hiba történt az időpont lemondásakor');
@@ -302,7 +307,7 @@ export function AppointmentBooking({
       alert('Kérjük, válasszon új időpontot!');
       return;
     }
-    if (!confirm('Biztosan módosítani szeretné ezt az időpontot? A fogpótlástanász és a beteg értesítést kap.')) return;
+    if (!confirm('Biztosan módosítani szeretné ezt az időpontot?')) return;
 
     try {
       const response = await fetch(`/api/appointments/${editingAppointment.id}`, {
@@ -315,7 +320,8 @@ export function AppointmentBooking({
         await loadData();
         setEditingAppointment(null);
         setNewTimeSlotId('');
-        alert('Időpont sikeresen módosítva! A fogpótlástanász és a beteg (ha van email-címe) értesítést kapott.');
+        const { notifications } = await response.json().catch(() => ({}));
+        setNotice({ patientId: editingAppointment.patientId, result: 'Időpont módosítva.', notifications });
       } else {
         const data = await response.json();
         alert(data.error || 'Hiba történt az időpont módosításakor');
@@ -408,9 +414,11 @@ export function AppointmentBooking({
   // Loading state
   // =========================================================================
 
+  const noticePanel = <NotificationNotice notice={notice} dismiss={() => setNotice(null)} />;
   if (loading) {
     return (
       <div className="card text-center py-8">
+        {noticePanel}
         <p className="text-gray-500 dark:text-gray-400">Betöltés...</p>
       </div>
     );
@@ -422,6 +430,7 @@ export function AppointmentBooking({
 
   return (
     <div className="space-y-6">
+      {noticePanel}
       {/* ================================================================= */}
       {/* Modals                                              */}
       {/* ================================================================= */}
@@ -706,14 +715,14 @@ export function AppointmentBooking({
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
                         <div className="flex items-center justify-end gap-3">
-                          <button
+                          {canDownloadCalendar(appointment) && (<button
                             onClick={() => handleDownloadCalendar(appointment.id)}
                             className="text-blue-600 dark:text-blue-300 hover:text-blue-900 flex items-center gap-1"
                             title="Naptár fájl letöltése"
                           >
                             <Download className="w-4 h-4" />
                             .ics
-                          </button>
+                          </button>)}
                           <button
                             onClick={() => handleEditStatus(appointment)}
                             className="text-purple-600 dark:text-purple-300 hover:text-purple-900 flex items-center gap-1"
@@ -722,22 +731,22 @@ export function AppointmentBooking({
                             <Edit2 className="w-4 h-4" />
                             Státusz
                           </button>
-                          <button
+                          {canMoveAppointment(appointment) && (<button
                             onClick={() => handleModifyAppointment(appointment)}
                             className="text-amber-600 dark:text-amber-300 hover:text-amber-900 flex items-center gap-1"
                             title="Időpont módosítása"
                           >
                             <Edit2 className="w-4 h-4" />
                             Módosítás
-                          </button>
-                          <button
-                            onClick={() => handleCancelAppointment(appointment.id)}
+                          </button>)}
+                          {canCancelAppointment(appointment) && (<button
+                            onClick={() => handleCancelAppointment(appointment.id, appointment.patientId)}
                             className="text-red-600 dark:text-red-300 hover:text-red-900 flex items-center gap-1"
                             title="Időpont lemondása"
                           >
                             <Trash2 className="w-4 h-4" />
                             Lemondás
-                          </button>
+                          </button>)}
                         </div>
                       </td>
                     </tr>

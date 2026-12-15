@@ -59,6 +59,9 @@ export function DocumentRequestInfoCard({
   const [showModal, setShowModal] = useState(false);
 
   useEffect(() => {
+    // The patient-facing request already carries the display name. Never
+    // resolve mentions through the staff directory from the portal.
+    if (chatType === 'patient-doctor') return;
     // If we have a patient mention, try to resolve it to patient ID and name
     if (documentRequest.patientMention && !resolvedPatientId) {
       setLoading(true);
@@ -112,34 +115,26 @@ export function DocumentRequestInfoCard({
       
       fetchPatientName();
     }
-  }, [documentRequest.patientMention, patientId, resolvedPatientId]);
+  }, [chatType, documentRequest.patientMention, patientId, resolvedPatientId, resolvedPatientName]);
 
   const handleUploaded = async (messageText: string) => {
-    try {
-      await fetch('/api/user-tasks/complete-by-source', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(
-          chatType === 'doctor-doctor'
-            ? { sourceDoctorMessageId: messageId }
-            : { sourceMessageId: messageId }
-        ),
-      });
-    } catch (e) {
-      console.error('Feladat lezárása:', e);
-    }
-
-    if (onSendMessage) {
+    // The patient upload already completes its request in the same transaction.
+    if (chatType !== 'patient-doctor') {
       try {
-        await onSendMessage(messageText);
-      } catch (error) {
-        console.error('Hiba az üzenet küldésekor:', error);
-        return;
+        await fetch('/api/user-tasks/complete-by-source', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify(chatType === 'doctor-doctor'
+            ? { sourceDoctorMessageId: messageId }
+            : { sourceMessageId: messageId }),
+        });
+      } catch (e) {
+        console.error('Feladat lezárása:', e);
       }
     }
 
-    setShowModal(false);
+    await onSendMessage?.(messageText);
   };
 
   const documentTypeLabel =
@@ -161,6 +156,14 @@ export function DocumentRequestInfoCard({
     <>
       <div 
         className="bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-200 dark:border-amber-800 rounded-lg p-4 my-2 cursor-pointer hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors"
+        role="button"
+        tabIndex={0}
+        onKeyDown={event => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            setShowModal(true);
+          }
+        }}
         onClick={() => setShowModal(true)}
       >
         <div className="flex items-start gap-3">
@@ -169,7 +172,7 @@ export function DocumentRequestInfoCard({
           </div>
           <div className="flex-1 min-w-0">
             <div className="font-semibold text-amber-900 dark:text-amber-200 text-sm mb-2">
-              Dokumentum kérés
+              Dokumentumkérés
             </div>
             
             <div className="space-y-1.5 mb-3">

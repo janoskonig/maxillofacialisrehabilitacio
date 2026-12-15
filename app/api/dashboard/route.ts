@@ -1,26 +1,23 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
 import { authedHandler } from '@/lib/api/route-handler';
 import { fetchQualitySummary } from '@/lib/research-registry/quality-summary';
-import { TODAYS_APPOINTMENTS_QUERY } from '@/lib/queries/todays-appointments';
+import { fetchTodaysAppointments } from '@/lib/queries/todays-appointments';
 
 export const dynamic = 'force-dynamic';
 
 export const GET = authedHandler(async (req, { auth }) => {
   const pool = getDbPool();
-  const now = new Date();
   const compact = req.nextUrl.searchParams.get('compact') === '1';
 
-  const [nextAppointmentsResult, pendingAppointmentsResult, newRegistrationsResult, qualitySummary] =
+  const [nextAppointments, pendingAppointmentsResult, newRegistrationsResult, qualitySummary] =
     await Promise.all([
-    compact ? Promise.resolve({ rows: [] }) : pool.query(
-      TODAYS_APPOINTMENTS_QUERY,
-      [now.toLocaleDateString('sv-SE', { timeZone: 'Europe/Budapest' })]
-    ),
+    compact ? [] : fetchTodaysAppointments(pool),
     pool.query(
       `SELECT 
         a.id,
         a.patient_id as "patientId",
+        a.episode_id as "episodeId",
         ats.start_time as "startTime",
         a.previous_start_time AS "previousStartTime",
         p.nev as "patientName",
@@ -35,6 +32,7 @@ export const GET = authedHandler(async (req, { auth }) => {
       JOIN patients p ON a.patient_id = p.id
       LEFT JOIN users u ON a.dentist_email = u.email
       WHERE a.approval_status = 'pending'
+      AND a.appointment_status IS NULL AND p.halal_datum IS NULL
       AND ats.start_time >= NOW()
       ORDER BY ats.start_time ASC`
     ),
@@ -73,7 +71,7 @@ export const GET = authedHandler(async (req, { auth }) => {
   )).rows : undefined;
   return NextResponse.json({
     tasks,
-    nextAppointments: nextAppointmentsResult.rows,
+    nextAppointments,
     pendingAppointments: pendingAppointmentsResult.rows,
     newRegistrations: newRegistrationsResult.rows,
     qualitySummary: qualitySummary?.enabled ? qualitySummary : null,

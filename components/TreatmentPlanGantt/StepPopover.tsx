@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { X } from 'lucide-react';
 import type { TimelineEpisode, TimelineStep } from './types';
 import { STATUS_CONFIG, STATUS_DOT } from './constants';
-import { treatmentPlannerHref, treatmentWorkspaceHref } from '@/lib/treatment-workspace';
+import { treatmentWorkspaceHref } from '@/lib/treatment-workspace';
 import { buildWorklistUrl } from '@/lib/build-worklist-url';
 
 export interface StepPopoverProps {
@@ -47,7 +47,7 @@ export function StepPopover({ open, step, episode, isMobile, onClose, onOpenStep
   if (!open || !step || !episode) return null;
 
   const cfg = STATUS_CONFIG[step.status];
-  const worklistHref = buildWorklistUrl(episode.episodeId, step.stepCode, step.pool || 'work');
+  const worklistHref = buildWorklistUrl(episode.patientId, episode.episodeId, step.stepCode, step.pool || 'work', step.workPhaseId);
   const showBookIntent = step.status === 'planned';
   const canPlan = episode.status === 'open' && !step.stepCode.startsWith('care:');
 
@@ -95,11 +95,11 @@ export function StepPopover({ open, step, episode, isMobile, onClose, onOpenStep
       </div>
       <div className="flex flex-col gap-2">
         {canPlan && <Link
-          href={treatmentPlannerHref(episode.patientId, episode.episodeId, step.workPhaseId)}
+          href={worklistHref}
           className="btn-primary text-center text-sm py-2"
           onClick={onClose}
         >
-          Megnyitás a tervezőben
+          {showBookIntent ? 'Foglalás a tervezőben' : 'Megnyitás a tervezőben'}
         </Link>}
         {onOpenStep ? <button type="button" className={`${canPlan ? 'btn-secondary' : 'btn-primary'} text-sm py-2`} onClick={() => { onOpenStep(step); onClose(); }}>Alkalom megnyitása</button> : <Link
           href={step.stepCode.startsWith('care:') ? treatmentWorkspaceHref(episode.patientId, episode.episodeId, step.appointmentId) : `${treatmentWorkspaceHref(episode.patientId, episode.episodeId)}&view=plan#kezelesi-alkalmak`}
@@ -108,11 +108,6 @@ export function StepPopover({ open, step, episode, isMobile, onClose, onOpenStep
         >
           Kezelés megnyitása
         </Link>}
-        {showBookIntent && !onOpenStep && (
-          <Link href={worklistHref} className="text-center text-sm py-2 text-medical-primary hover:underline dark:text-blue-300" onClick={onClose}>
-            Foglalás ebbe az ablakba (munkalista)
-          </Link>
-        )}
       </div>
     </>
   );

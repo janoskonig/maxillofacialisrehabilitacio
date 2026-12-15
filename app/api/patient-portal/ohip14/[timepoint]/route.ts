@@ -146,6 +146,13 @@ export const POST = apiHandler(async (req, { correlationId, params }) => {
   const { episodeId: activeEpisodeId, stageCode: currentStageCode, deliveryDate } =
     await getCurrentEpisodeAndStage(pool, patientId);
 
+  if (body.episodeId !== undefined && body.episodeId !== activeEpisodeId) {
+    return NextResponse.json(
+      { error: 'A kérdőívhez tartozó kezelési epizód már nem aktuális. Kérjük, ellenőrizze a feladatait.' },
+      { status: 409 }
+    );
+  }
+
   if (!activeEpisodeId) {
     return NextResponse.json(
       { error: 'Nincs aktív epizód. Kérjük, forduljon kezelőorvosához.' },
@@ -315,6 +322,13 @@ export const PUT = apiHandler(async (req, { correlationId, params }) => {
 
   const { episodeId: activeEpisodeId, stageCode: currentStageCode, deliveryDate } =
     await getCurrentEpisodeAndStage(pool, patientId);
+
+  if (body.episodeId !== undefined && body.episodeId !== activeEpisodeId) {
+    return NextResponse.json(
+      { error: 'A kérdőívhez tartozó kezelési epizód már nem aktuális. Kérjük, ellenőrizze a feladatait.' },
+      { status: 409 }
+    );
+  }
 
   if (!activeEpisodeId) {
     return NextResponse.json(

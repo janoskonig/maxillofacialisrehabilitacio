@@ -6,6 +6,14 @@ export default function Home({
 }: {
   searchParams: Record<string, string | string[] | undefined>;
 }) {
+  if (searchParams.tab === "worklist" && typeof searchParams.episodeId === "string") {
+    const target = new URLSearchParams({ episodeId: searchParams.episodeId });
+    for (const key of ["stepCode", "pool", "workPhaseId"]) {
+      const value = searchParams[key];
+      if (typeof value === "string") target.set(key, value);
+    }
+    redirect("/treatment-plans?" + target);
+  }
   const patientId = searchParams.patientId;
   if (
     typeof patientId === "string" &&

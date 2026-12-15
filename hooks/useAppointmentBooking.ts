@@ -1,5 +1,6 @@
 'use client';
 
+import type { AppointmentNotifications } from '@/lib/appointment-notifications';
 import { useState, useEffect } from 'react';
 import { getCurrentUser } from '@/lib/auth';
 import { toLocalISOString } from '@/lib/dateUtils';
@@ -28,9 +29,11 @@ export interface TimeSlot {
 
 export interface Appointment {
   id: string;
+  rowVersion?: string;
   patientId: string;
   /** A beteg e-mail címe (a lista-API adja) — a lemondás utáni ajánlathoz kell. */
   patientEmail?: string | null;
+  patientDeceased?: boolean;
   episodeId?: string | null;
   timeSlotId: string;
   startTime: string;
@@ -48,6 +51,7 @@ export interface Appointment {
   completionNotes?: string | null;
   isLate?: boolean;
   appointmentType?: AppointmentType | null;
+  isRecallLinked?: boolean;
   stepCode?: string | null;
   stepSeq?: number | null;
   stepLabel?: string | null;
@@ -112,13 +116,16 @@ export interface CancelWithOfferParams {
 }
 
 export interface UpdateStatusParams {
-  appointmentStatus: AppointmentStatus | null;
+  expectedVersion?: string;
+  appointmentStatus?: AppointmentStatus | null;
+  correctionReason?: string;
   completionNotes?: string | null;
   isLate?: boolean;
   appointmentType?: AppointmentType | null;
 }
 
 export interface OperationResult {
+  notifications?: AppointmentNotifications;
   success: boolean;
   error?: string;
   appointmentId?: string;
@@ -381,7 +388,8 @@ export function useAppointmentBooking(
       if (response.ok) {
         await reloadAll();
         notifyWorkPhasesChanged();
-        return { success: true };
+        const { notifications } = await response.json().catch(() => ({}));
+        return { success: true, notifications };
       }
 
       return { success: false, error: await toUserMessage(response, 'Hiba történt az időpont lemondásakor') };
@@ -410,7 +418,8 @@ export function useAppointmentBooking(
       if (response.ok) {
         await reloadAll();
         notifyWorkPhasesChanged();
-        return { success: true };
+        const { notifications } = await response.json().catch(() => ({}));
+        return { success: true, notifications };
       }
 
       return {
@@ -433,15 +442,16 @@ export function useAppointmentBooking(
         credentials: 'include',
         body: JSON.stringify({
           startTime: isoDateTime,
-          teremszam: params.teremszam || null,
-          appointmentType: params.appointmentType || null,
+          teremszam: params.teremszam,
+          appointmentType: params.appointmentType,
         }),
       });
 
       if (response.ok) {
         await reloadAll();
         notifyWorkPhasesChanged();
-        return { success: true };
+        const { notifications } = await response.json().catch(() => ({}));
+        return { success: true, notifications };
       }
 
       return { success: false, error: await toUserMessage(response, 'Hiba történt az időpont módosításakor') };
@@ -457,12 +467,7 @@ export function useAppointmentBooking(
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({
-          appointmentStatus: params.appointmentStatus,
-          completionNotes: params.appointmentStatus === 'completed' ? params.completionNotes : null,
-          isLate: params.isLate,
-          appointmentType: params.appointmentType,
-        }),
+        body: JSON.stringify(params),
       });
 
       if (response.ok) {

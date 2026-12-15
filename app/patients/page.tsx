@@ -9,7 +9,7 @@ import { PatientList } from "@/components/PatientList";
 import { useToast } from "@/contexts/ToastContext";
 import { Plus, Search, Filter, RotateCcw, X } from "lucide-react";
 import { IntakeRecommendationBadge } from "@/components/widgets/IntakeRecommendationBadge";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, type AuthUser } from "@/lib/auth";
 import { AppShell } from "@/components/layout/AppShell";
 import { RemoteDataState } from "@/components/ui/RemoteDataState";
 import {
@@ -51,8 +51,6 @@ const FotoImageViewer = dynamic(
     ssr: false,
   },
 );
-
-type UserRoleType = "admin" | "fogpótlástanász" | "technikus" | "beutalo_orvos";
 
 interface ListState {
   patients: Patient[];
@@ -129,6 +127,7 @@ function listReducer(state: ListState, action: ListAction): ListState {
       const sameField = state.sortField === action.field;
       return {
         ...state,
+        page: 1,
         sortField: action.field,
         sortDirection: sameField
           ? state.sortDirection === "asc"
@@ -203,7 +202,7 @@ export default function PatientsPage() {
 
   const [searchInput, setSearchInput] = useState("");
   const searchDebounceRef = useRef<NodeJS.Timeout>();
-  const [userRole, setUserRole] = useState<UserRoleType>("admin");
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [isAuthorized, setIsAuthorized] = useState(false);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -235,7 +234,7 @@ export default function PatientsPage() {
 
         const email = user.email;
         const role = user.role;
-        setUserRole(role);
+        setCurrentUser(user);
 
         const canUseOwnScope = role === "admin" || role === "fogpótlástanász";
         const defaultScope: PatientScope =
@@ -484,26 +483,34 @@ export default function PatientsPage() {
       return;
     }
 
-    // Optimalizálás: egyetlen API hívás az időpont ellenőrzéshez
-    let hasAppointment = false;
-    try {
-      const response = await fetch(
-        `/api/patients/${patient.id}/has-appointments`,
-        {
+    const identity = [
+      patient.nev || "Névtelen beteg",
+      patient.szuletesiDatum ? `szül. ${patient.szuletesiDatum.slice(0, 10)}` : null,
+      patient.taj ? `TAJ ${patient.taj}` : `azonosító ${patient.id}`,
+    ].filter(Boolean).join(" · ");
+
+    let appointmentCount: number;
+    while (true) {
+      try {
+        const response = await fetch(`/api/patients/${patient.id}/has-appointments`, {
           credentials: "include",
-        },
-      );
-      if (response.ok) {
-        const data = await response.json();
-        hasAppointment = data.hasAppointments || false;
+          cache: "no-store",
+        });
+        if (!response.ok) throw new Error();
+        const { count } = await response.json();
+        if (!Number.isSafeInteger(count) || count < 0) throw new Error();
+        appointmentCount = count;
+        break;
+      } catch {
+        const retry = await confirmDialog(
+          `${identity}\nAz érintett időpontok száma ismeretlen. A törléshez ismételje meg az ellenőrzést.`,
+          { title: "Nem sikerült ellenőrizni az időpontokat", confirmText: "Újrapróbálás", cancelText: "Mégse", type: "warning" },
+        );
+        if (!retry) return;
       }
-    } catch (error) {
-      console.error("Error checking appointments:", error);
     }
 
-    const confirmMessage = hasAppointment
-      ? `Biztosan törölni szeretné ezt a beteget?\n\nA beteg törlésekor a lefoglalt időpont is törlődik és felszabadul. A fogpótlástanász és az adminok értesítést kapnak.`
-      : `Biztosan törölni szeretné ezt a beteget?\n\nA művelet nem vonható vissza!`;
+    const confirmMessage = `${identity}\n\nA betegkarton és ${appointmentCount} hozzá tartozó időpont törlődik. A művelet nem vonható vissza.`;
 
     const confirmed = await confirmDialog(confirmMessage, {
       title: "Beteg törlése",
@@ -527,7 +534,7 @@ export default function PatientsPage() {
         await loadPatients();
         if (data.appointmentsFreed && data.appointmentsFreed > 0) {
           showToast(
-            `Beteg sikeresen törölve! ${data.appointmentsFreed} időpont felszabadult. A fogpótlástanász és az adminok értesítést kaptak.`,
+            `Beteg sikeresen törölve! ${data.appointmentsFreed} időpont felszabadult.`,
             "success",
           );
         } else {
@@ -557,10 +564,11 @@ export default function PatientsPage() {
     );
   }
 
-  if (!isAuthorized) {
+  if (!isAuthorized || !currentUser) {
     return null;
   }
 
+  const userRole = currentUser.role;
   const canUseOwnScope = userRole === "admin" || userRole === "fogpótlástanász";
   const defaultScope: PatientScope =
     userRole === "fogpótlástanász" ? "mine" : "all";
@@ -582,7 +590,7 @@ export default function PatientsPage() {
   }
 
   return (
-    <AppShell
+    <AppShell authenticatedUser={currentUser}
       title="Betegek"
       maxWidth="xl"
       actions={

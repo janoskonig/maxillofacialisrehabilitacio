@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { useTimelineData } from '@/components/TreatmentPlanGantt/useTimelineData';
 import { careWorkspace, prosthesis, timelineEpisode } from '../fixtures/treatment-workspace';
 
@@ -32,4 +32,23 @@ describe('Shared GANTT and workspace data', () => {
     await waitFor(() => expect(result.current.careError).toContain('hiányos'));
     expect(result.current.episodes).toHaveLength(1);
   });
+});
+
+it('appends omitted episodes and preserves the previous page when loading more fails', async () => {
+  const page = (episodeId: string, nextOffset: number | null) => ({
+    ok: true, json: async () => ({ episodes: [{ ...episode, episodeId }], meta: { matchingEpisodes: 201, nextOffset } }),
+  });
+  const fetcher = vi.fn().mockResolvedValueOnce(page('first', 200))
+    .mockResolvedValueOnce({ ok: false }).mockResolvedValueOnce(page('last', null));
+  vi.stubGlobal('fetch', fetcher);
+  const { result } = renderHook(() => useTimelineData({ status: 'closed', providerId: '', searchDebounced: '' }));
+  await waitFor(() => expect(result.current.meta?.nextOffset).toBe(200));
+  expect(fetcher.mock.calls[0][0]).not.toContain('activeOnly');
+  await act(() => result.current.loadMore());
+  expect(result.current.moreError).toBe(true);
+  expect(result.current.episodes).toHaveLength(1);
+  await act(() => result.current.loadMore());
+  expect(fetcher.mock.calls[2][0]).toContain('offset=200');
+  expect(result.current.episodes.map(e => e.episodeId)).toEqual(['first', 'last']);
+  expect(result.current.meta?.nextOffset).toBe(null);
 });

@@ -107,21 +107,18 @@ export default function SettingsPage() {
   }
 
   return (
-    <AppShell
+    <AppShell authenticatedUser={user ?? undefined}
       title="Beállítások"
       backTo="/"
       maxWidth="lg"
-      actions={
-        user ? (
-          <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
-            <User className="w-4 h-4" />
-            <span>{user.email}</span>
-            <span className="text-gray-300 dark:text-gray-600">•</span>
-            <span className="capitalize">{user.role}</span>
-          </div>
-        ) : undefined
-      }
     >
+      {user && (
+        <div className="flex flex-wrap items-center gap-2 text-sm mb-4 text-gray-600 dark:text-gray-300">
+          <User className="w-4 h-4" />
+          <span className="break-all">{user.email}</span>
+          <span>{{ admin: 'Adminisztrátor', fogpótlástanász: 'Fogpótlástanász', technikus: 'Technikus', beutalo_orvos: 'Beutaló orvos' }[user.role]}</span>
+        </div>
+      )}
       <div>
         <div className="card">
           <h2 className="text-xl font-semibold mb-6">Jelszó változtatása</h2>
@@ -148,6 +145,8 @@ export default function SettingsPage() {
                   type="button"
                   className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300"
                   onClick={() => setShowCurrentPassword(!showCurrentPassword)}
+                  aria-pressed={showCurrentPassword}
+                  aria-label={showCurrentPassword ? 'Jelenlegi jelszó elrejtése' : 'Jelenlegi jelszó megjelenítése'}
                 >
                   {showCurrentPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -175,6 +174,8 @@ export default function SettingsPage() {
                   type="button"
                   className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300"
                   onClick={() => setShowNewPassword(!showNewPassword)}
+                  aria-pressed={showNewPassword}
+                  aria-label={showNewPassword ? 'Új jelszó elrejtése' : 'Új jelszó megjelenítése'}
                 >
                   {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -203,6 +204,8 @@ export default function SettingsPage() {
                   type="button"
                   className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300"
                   onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                  aria-pressed={showConfirmPassword}
+                  aria-label={showConfirmPassword ? 'Jelszó megerősítése elrejtése' : 'Jelszó megerősítése megjelenítése'}
                 >
                   {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>

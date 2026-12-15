@@ -55,6 +55,11 @@ export const GET = authedHandler(async (req, { auth }) => {
     paramIndex++;
   }
 
+  const offersOnly = searchParams.get('offersOnly') === 'true';
+  if (offersOnly) {
+    whereClause += (whereClause ? ' AND ' : 'WHERE ') + 'a.approval_status IS NOT NULL';
+  }
+
   const countQuery = `
     SELECT COUNT(*) as total
     FROM appointments a
@@ -68,6 +73,7 @@ export const GET = authedHandler(async (req, { auth }) => {
   const query = `
     SELECT 
       a.id,
+      a.xmin::text as "rowVersion",
       a.patient_id as "patientId",
       a.episode_id as "episodeId",
       a.time_slot_id as "timeSlotId",
@@ -83,6 +89,8 @@ export const GET = authedHandler(async (req, { auth }) => {
       a.completion_notes as "completionNotes",
       a.is_late as "isLate",
       a.appointment_type as "appointmentType",
+      a.duration_minutes as "durationMinutes",
+      EXISTS (SELECT 1 FROM episode_tasks et WHERE et.appointment_id = a.id AND et.task_type = 'recall_due') AS "isRecallLinked",
       a.step_code as "stepCode",
       a.step_seq as "stepSeq",
       a.work_phase_id as "workPhaseId",
@@ -97,6 +105,7 @@ export const GET = authedHandler(async (req, { auth }) => {
       ats.cim,
       ats.teremszam,
       ats.source as "timeSlotSource",
+      (p.halal_datum IS NOT NULL) AS "patientDeceased",
       p.nev as "patientName",
       p.taj as "patientTaj",
       p.email as "patientEmail",
@@ -109,7 +118,7 @@ export const GET = authedHandler(async (req, { auth }) => {
     LEFT JOIN users recorder ON recorder.id=hr.recorded_by
     LEFT JOIN work_phase_catalog sc ON a.step_code = sc.work_phase_code AND sc.is_active = true
     ${whereClause}
-    ORDER BY ats.start_time ASC
+    ORDER BY ${offersOnly ? 'a.created_at DESC, a.id DESC' : 'ats.start_time ASC, a.id ASC'}
     LIMIT $${paramIndex} OFFSET $${paramIndex + 1}
   `;
   queryParams.push(limit.toString(), offset.toString());
@@ -176,7 +185,7 @@ export const POST = roleHandler(['beutalo_orvos', 'admin', 'fogpótlástanász']
   const db = getDbPool();
 
   const patientResult = await db.query(
-    'SELECT id, nev, taj, email, nem, created_by FROM patients WHERE id = $1',
+    'SELECT id, nev, taj, email, nem, created_by, halal_datum FROM patients WHERE id = $1',
     [patientId]
   );
 
@@ -188,6 +197,9 @@ export const POST = roleHandler(['beutalo_orvos', 'admin', 'fogpótlástanász']
   }
 
   const patient = patientResult.rows[0];
+  if (patient.halal_datum != null) {
+    return NextResponse.json({ error: 'Elhunyt betegnek nem foglalható időpont.', code: 'PATIENT_DECEASED' }, { status: 409 });
+  }
 
   if (poolValue === 'work' && !episodeId) {
     return NextResponse.json(
@@ -197,6 +209,7 @@ export const POST = roleHandler(['beutalo_orvos', 'admin', 'fogpótlástanász']
   }
 
   const outcome = await createAppointment(db, {
+    requireActivePatient: true,
     patientId,
     timeSlotId,
     episodeId: episodeId || null,

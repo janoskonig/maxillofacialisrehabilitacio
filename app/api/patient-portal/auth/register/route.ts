@@ -3,13 +3,12 @@ import { getDbPool } from '@/lib/db';
 import { createEmailVerificationToken, checkRegistrationRateLimit } from '@/lib/patient-portal-auth';
 import { sendPatientVerificationEmail } from '@/lib/patient-portal-email';
 import { sendPatientRegistrationNotificationToAdmins } from '@/lib/email';
-import { Patient, patientSchema } from '@/lib/types';
 import { apiHandler } from '@/lib/api/route-handler';
 import { logger } from '@/lib/logger';
 import { markConsentPending } from '@/lib/research-registry/research-consent-service';
 import { triggerConsentRequest } from '@/lib/consent-reminders';
 import { CURRENT_PRIVACY_POLICY_VERSION } from '@/lib/legal/policy-version';
-import { requiresGuardian } from '@/lib/legal/legal-capacity';
+import { portalRequiresGuardian, validPortalBirthDate } from '@/lib/patient-portal-birth-date';
 
 export const dynamic = 'force-dynamic';
 
@@ -48,6 +47,10 @@ export const POST = apiHandler(async (req, { correlationId }) => {
     );
   }
 
+  if (!validPortalBirthDate(szuletesiDatum) || !['ferfi', 'no', 'nem_ismert'].includes(nem)) {
+    return NextResponse.json({ error: 'Adja meg a születési dátumot és a nemet.' }, { status: 400 });
+  }
+
   if (!privacyConsent) {
     return NextResponse.json(
       { error: 'Az adatvédelmi tájékoztató megismerése és tudomásulvétele kötelező a regisztrációhoz' },
@@ -56,7 +59,8 @@ export const POST = apiHandler(async (req, { correlationId }) => {
   }
 
   // Minors require a legal guardian (törvényes képviselő) to declare on their behalf.
-  if (requiresGuardian(szuletesiDatum) && !torvenyesKepviseloNev?.trim()) {
+  const minor = portalRequiresGuardian(szuletesiDatum);
+  if (minor && !torvenyesKepviseloNev?.trim()) {
     return NextResponse.json(
       { error: 'Kiskorú páciens esetén a törvényes képviselő nevének megadása kötelező.' },
       { status: 400 }
@@ -137,9 +141,9 @@ export const POST = apiHandler(async (req, { correlationId }) => {
       cim?.trim() || null,
       varos?.trim() || null,
       iranyitoszam?.trim() || null,
-      torvenyesKepviseloNev?.trim() || null,
-      torvenyesKepviseloKapcsolat?.trim() || null,
-      torvenyesKepviseloEmail?.trim() || null,
+      (minor && torvenyesKepviseloNev?.trim()) || null,
+      (minor && torvenyesKepviseloKapcsolat?.trim()) || null,
+      (minor && torvenyesKepviseloEmail?.trim()) || null,
     ]
   );
 
@@ -149,7 +153,6 @@ export const POST = apiHandler(async (req, { correlationId }) => {
   // The lawful basis for clinical/health data processing is GDPR 9(2)(h) + 1997.
   // évi CLIV. tv., so we record that the patient was informed, not "consent".
   try {
-    const minor = requiresGuardian(szuletesiDatum);
     const onBehalf = minor
       ? {
           onBehalfOfMinor: true,
@@ -219,7 +222,7 @@ export const POST = apiHandler(async (req, { correlationId }) => {
 
   const token = await createEmailVerificationToken(newPatient.id, ipAddress);
 
-  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'https://rehabilitacios-protetika.hu';
+  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || (process.env.NODE_ENV === 'development' ? req.nextUrl.origin : 'https://rehabilitacios-protetika.hu');
 
   await sendPatientVerificationEmail(
     newPatient.email,

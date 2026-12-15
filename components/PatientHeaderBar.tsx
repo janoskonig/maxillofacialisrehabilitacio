@@ -35,6 +35,7 @@ interface PatientHeaderBarProps {
   canAssignDoctor?: boolean;
   /** A regisztráló adatai a technikus számára nem hozzáférhetők. */
   canSeeRegistration?: boolean;
+  completenessRevision?: number;
 }
 
 const STAGE_BADGE_COLORS: Record<string, string> = {
@@ -75,6 +76,7 @@ export function PatientHeaderBar({
   canSeeNextStep = true,
   canAssignDoctor = false,
   canSeeRegistration = true,
+  completenessRevision = 0,
 }: PatientHeaderBarProps) {
   const [nextStep, setNextStep] = useState<WorklistItemBackend | null>(null);
   const [checklistOpen, setChecklistOpen] = useState(false);
@@ -116,7 +118,7 @@ export function PatientHeaderBar({
     return () => {
       cancelled = true;
     };
-  }, [patient.id, patient.updatedAt]);
+  }, [patient.id, patient.updatedAt, completenessRevision]);
 
   useEffect(() => {
     setNextStep(null);

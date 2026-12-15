@@ -1,10 +1,24 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { Calendar, Clock, User, Plus, CheckCircle, XCircle, AlertCircle, MessageCircle, MapPin, Mail, FileText, CheckCircle2, ClipboardList } from 'lucide-react';
+import { Calendar, Clock, User, MessageCircle, MapPin, Mail, FileText, ClipboardList } from 'lucide-react';
 import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
-import { useToast } from '@/contexts/ToastContext';
+import { PortalAppointmentDecision } from './PortalAppointmentDecision';
+import { PortalAppointmentBadge } from './PortalAppointmentBadge';
+import { groupPatientAppointments } from '@/lib/patient-appointment-groups';
+
+interface Appointment {
+  id: string;
+  startTime: string;
+  previousStartTime?: string | null;
+  cim: string | null;
+  teremszam: string | null;
+  dentistName: string | null;
+  appointmentStatus: string | null;
+  approvalStatus: string | null;
+  approvalToken?: string | null;
+}
 
 interface Patient {
   id: string;
@@ -19,47 +33,32 @@ interface Patient {
   iranyitoszam: string | null;
 }
 
-interface Appointment {
-  id: string;
-  startTime: string;
-  previousStartTime?: string | null;
-  cim: string | null;
-  teremszam: string | null;
-  dentistName: string | null;
-  appointmentStatus: string | null;
-  approvalStatus: string | null;
-  approvalToken?: string | null;
-}
-
 export function PortalDashboard() {
-  const router = useRouter();
-  const { showToast } = useToast();
+  const { push } = useRouter();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [patient, setPatient] = useState<Patient | null>(null);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
-  const [unreadMessageCount, setUnreadMessageCount] = useState(0);
-  const [processingAppointment, setProcessingAppointment] = useState<string | null>(null);
-  const [ohipPending, setOhipPending] = useState(false);
+  const [unreadMessageCount, setUnreadMessageCount] = useState<number | null>(null);
+  const [ohipPending, setOhipPending] = useState<boolean | null>(null);
   const [ohipTimepointLabel, setOhipTimepointLabel] = useState<string | null>(null);
   const [openTaskCount, setOpenTaskCount] = useState<number | null>(null);
 
-  useEffect(() => {
-    fetchData();
-  }, []);
-
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     try {
       setLoading(true);
       setLoadError(null);
+      setOhipPending(null);
+      setOpenTaskCount(null);
+      setUnreadMessageCount(null);
 
       const [patientRes, appointmentsRes] = await Promise.all([
         fetch('/api/patient-portal/patient', { credentials: 'include' }),
-        fetch('/api/patient-portal/appointments', { credentials: 'include' }),
+        fetch('/api/patient-portal/appointments', { credentials: 'include', cache: 'no-store' }),
       ]);
 
       if (patientRes.status === 401 || appointmentsRes.status === 401) {
-        router.push('/patient-portal');
+        push('/patient-portal');
         return;
       }
 
@@ -120,6 +119,7 @@ export function PortalDashboard() {
       if (patientData.patient?.id) {
         try {
           const messagesRes = await fetch(`/api/messages?patientId=${patientData.patient.id}`, {
+            headers: { 'X-Chat-Portal': '1' },
             credentials: 'include',
           });
           if (messagesRes.ok) {
@@ -141,62 +141,9 @@ export function PortalDashboard() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [push]);
 
-  const handleApproveAppointment = async (appointmentId: string) => {
-    if (!confirm('Biztosan elfogadja ezt az időpontot?')) {
-      return;
-    }
-
-    try {
-      setProcessingAppointment(appointmentId);
-      const response = await fetch(`/api/patient-portal/appointments/${appointmentId}/approve`, {
-        method: 'POST',
-        credentials: 'include',
-      });
-
-      if (response.ok) {
-        showToast('Időpont sikeresen elfogadva!', 'success');
-        await fetchData();
-      } else {
-        const data = await response.json();
-        showToast(data.error || 'Hiba történt az időpont elfogadásakor', 'error');
-      }
-    } catch (error) {
-      console.error('Error approving appointment:', error);
-      showToast('Hiba történt az időpont elfogadásakor', 'error');
-    } finally {
-      setProcessingAppointment(null);
-    }
-  };
-
-  const handleRejectAppointment = async (appointmentId: string) => {
-    if (!confirm('Biztosan elutasítja ezt az időpontot?')) {
-      return;
-    }
-
-    try {
-      setProcessingAppointment(appointmentId);
-      const response = await fetch(`/api/patient-portal/appointments/${appointmentId}/reject`, {
-        method: 'POST',
-        credentials: 'include',
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        showToast(data.message || 'Időpont elutasítva', 'success');
-        await fetchData();
-      } else {
-        const data = await response.json();
-        showToast(data.error || 'Hiba történt az időpont elutasításakor', 'error');
-      }
-    } catch (error) {
-      console.error('Error rejecting appointment:', error);
-      showToast('Hiba történt az időpont elutasításakor', 'error');
-    } finally {
-      setProcessingAppointment(null);
-    }
-  };
+  useEffect(() => { void fetchData(); }, [fetchData]);
 
   if (loading) {
     return (
@@ -221,73 +168,7 @@ export function PortalDashboard() {
     );
   }
 
-  // Get status badge for appointment
-  const getStatusBadge = (appointment: Appointment) => {
-    if (appointment.approvalStatus === 'pending') {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-orange-100 dark:bg-orange-950/50 text-orange-700 dark:text-orange-300 rounded">
-          <AlertCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Jóváhagyásra vár</span>
-          <span className="xs:hidden">Vár</span>
-        </span>
-      );
-    }
-    if (appointment.approvalStatus === 'rejected') {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-red-100 dark:bg-red-950/50 text-red-700 dark:text-red-300 rounded">
-          <XCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Elutasítva</span>
-          <span className="xs:hidden">Elutas.</span>
-        </span>
-      );
-    }
-    if (appointment.approvalStatus === 'approved') {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-green-100 dark:bg-green-950/50 text-green-700 dark:text-green-300 rounded">
-          <CheckCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Jóváhagyva</span>
-          <span className="xs:hidden">OK</span>
-        </span>
-      );
-    }
-    if (appointment.appointmentStatus === 'completed') {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-blue-100 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 rounded">
-          <CheckCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Lezárva</span>
-          <span className="xs:hidden">Lezárva</span>
-        </span>
-      );
-    }
-    if (appointment.appointmentStatus === 'cancelled_by_doctor' || appointment.appointmentStatus === 'cancelled_by_patient') {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 rounded">
-          <XCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Lemondva</span>
-          <span className="xs:hidden">Lemondva</span>
-        </span>
-      );
-    }
-    if (appointment.approvalStatus === 'approved' && !appointment.appointmentStatus) {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-green-100 dark:bg-green-950/50 text-green-700 dark:text-green-300 rounded">
-          <CheckCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Élő</span>
-          <span className="xs:hidden">Élő</span>
-        </span>
-      );
-    }
-    return null;
-  };
-
-  // Get next appointment
-  const now = new Date();
-  const nextAppointment = appointments
-    .filter((apt) => {
-      const startTime = new Date(apt.startTime);
-      return startTime >= now && apt.approvalStatus !== 'rejected';
-    })
-    .sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime())[0];
+  const nextAppointment = groupPatientAppointments(appointments).upcoming[0];
 
   return (
     <div className="space-y-4 sm:space-y-6">
@@ -311,7 +192,7 @@ export function PortalDashboard() {
             </h2>
             <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
               {openTaskCount === null
-                ? 'Dokumentumkérések és OHIP teendők egy listában.'
+                ? 'A nyitott feladatok száma nem érhető el.'
                 : openTaskCount === 0
                   ? 'Jelenleg nincs nyitott feladat.'
                   : `${openTaskCount} nyitott feladat.`}
@@ -319,7 +200,7 @@ export function PortalDashboard() {
           </div>
           <button
             type="button"
-            onClick={() => router.push('/patient-portal/tasks')}
+            onClick={() => push('/patient-portal/tasks')}
             className="btn-primary text-sm sm:text-base px-4 py-2.5 w-full sm:w-auto"
           >
             Megnyitás
@@ -352,29 +233,9 @@ export function PortalDashboard() {
         </div>
       </div>
 
-      {/* Next Appointment Card */}
-      <div className="bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-800 p-3 sm:p-4">
-        <div className="flex items-center gap-2 sm:gap-3">
-          <div className="p-1.5 sm:p-2 bg-blue-50 dark:bg-blue-950/40 rounded-lg flex-shrink-0">
-            <Calendar className="w-4 h-4 sm:w-5 sm:h-5 lg:w-6 lg:h-6 text-blue-600 dark:text-blue-300" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 truncate">Következő időpont</p>
-            {nextAppointment ? (
-              <p className="text-sm sm:text-base lg:text-lg font-bold text-gray-900 dark:text-gray-100">
-                <AppointmentDateTime appointment={nextAppointment} format="compact" />
-              </p>
-            ) : (
-              <p className="text-sm sm:text-base text-gray-500 dark:text-gray-400 truncate">Nincs</p>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Next Appointment - Detailed */}
-      {nextAppointment && (
-        <div className="bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-800 p-4 sm:p-6">
-          <div className="flex items-center justify-between mb-3 sm:mb-4">
+      {/* Next visit, including offers still awaiting the patient's response. */}
+      <div className="bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-800 p-4 sm:p-6">
+          <div className="flex flex-wrap gap-2 items-center justify-between mb-3 sm:mb-4">
             <h2 className="text-base sm:text-lg font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-2">
               <Calendar className="w-4 h-4 sm:w-5 sm:h-5 text-medical-primary" />
               Következő időpont
@@ -387,7 +248,9 @@ export function PortalDashboard() {
             </a>
           </div>
 
-          <div className="p-4 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/60">
+          {!nextAppointment ? (
+            <p className="text-sm text-gray-600 dark:text-gray-400">Nincs közelgő időpontja.</p>
+          ) : <div className="p-4 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/60">
             <div className="flex items-start justify-between gap-2">
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5 sm:gap-2 mb-2 flex-wrap">
@@ -395,7 +258,7 @@ export function PortalDashboard() {
                   <span className="font-semibold text-base sm:text-lg text-gray-900 dark:text-gray-100">
                     <AppointmentDateTime appointment={nextAppointment} format="full" />
                   </span>
-                  {getStatusBadge(nextAppointment)}
+                  <PortalAppointmentBadge appointment={nextAppointment} />
                 </div>
                 {nextAppointment.dentistName && (
                   <p className="text-sm sm:text-base text-gray-700 dark:text-gray-300 mb-1">
@@ -406,36 +269,19 @@ export function PortalDashboard() {
                   <div className="flex items-center gap-1 text-sm sm:text-base text-gray-600 dark:text-gray-400">
                     <MapPin className="w-4 h-4 flex-shrink-0" />
                     <span>
-                      {nextAppointment.cim}
-                      {nextAppointment.teremszam && ` • ${nextAppointment.teremszam}. terem`}
+                      {[nextAppointment.cim, nextAppointment.teremszam && `${nextAppointment.teremszam}. terem`].filter(Boolean).join(' • ')}
                     </span>
                   </div>
                 )}
                 {nextAppointment.approvalStatus === 'pending' && (
-                  <div className="mt-3 pt-3 border-t border-gray-300 dark:border-gray-700 flex flex-col sm:flex-row gap-2">
-                    <button
-                      onClick={() => handleApproveAppointment(nextAppointment.id)}
-                      disabled={processingAppointment === nextAppointment.id}
-                      className="flex items-center justify-center gap-2 px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm sm:text-base transition-colors"
-                    >
-                      <CheckCircle2 className="w-4 h-4 sm:w-5 sm:h-5" />
-                      {processingAppointment === nextAppointment.id ? 'Feldolgozás...' : 'Elfogadom'}
-                    </button>
-                    <button
-                      onClick={() => handleRejectAppointment(nextAppointment.id)}
-                      disabled={processingAppointment === nextAppointment.id}
-                      className="flex items-center justify-center gap-2 px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm sm:text-base transition-colors"
-                    >
-                      <XCircle className="w-4 h-4 sm:w-5 sm:h-5" />
-                      {processingAppointment === nextAppointment.id ? 'Feldolgozás...' : 'Elutasítom'}
-                    </button>
+                  <div className="mt-3 pt-3 border-t border-gray-300 dark:border-gray-700">
+                    <PortalAppointmentDecision appointment={nextAppointment} onRefresh={fetchData} />
                   </div>
                 )}
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>}
+      </div>
 
       {/* Messages Card */}
       <div className="mobile-card">
@@ -444,19 +290,19 @@ export function PortalDashboard() {
             <MessageCircle className="w-4 h-4 sm:w-5 sm:h-5 text-medical-primary" />
             Üzenetek
           </h2>
-          {unreadMessageCount > 0 && (
+          {unreadMessageCount !== null && unreadMessageCount > 0 && (
             <span className="px-2 py-1 text-xs font-semibold text-white bg-red-500 rounded-full">
               {unreadMessageCount}
             </span>
           )}
         </div>
         <p className="text-sm sm:text-base text-gray-600 dark:text-gray-400 mb-4">
-          {unreadMessageCount > 0
+          {unreadMessageCount === null ? 'Az olvasatlan üzenetek száma nem érhető el.' : unreadMessageCount > 0
             ? `${unreadMessageCount} olvasatlan üzenet`
             : 'Nincs olvasatlan üzenet'}
         </p>
         <button
-          onClick={() => router.push('/patient-portal/messages')}
+          onClick={() => push('/patient-portal/messages')}
           className="btn-primary w-full sm:w-auto flex items-center gap-2 text-sm sm:text-base px-4 sm:px-6 py-2 sm:py-2.5 mobile-touch-target justify-center"
         >
           <MessageCircle className="w-4 h-4 sm:w-5 sm:h-5" />
@@ -478,13 +324,13 @@ export function PortalDashboard() {
               </p>
             ) : (
               <p className="text-sm sm:text-base text-gray-600 dark:text-gray-400">
-                Jelenleg nincs kitöltendő kérdőív
+                {ohipPending === null ? 'A kérdőív állapota nem érhető el.' : 'Jelenleg nincs kitöltendő kérdőív'}
               </p>
             )}
           </div>
           {ohipPending && (
             <button
-              onClick={() => router.push('/patient-portal/ohip14')}
+              onClick={() => push('/patient-portal/ohip14')}
               className="btn-primary flex items-center gap-2 text-sm sm:text-base px-4 sm:px-6 py-2 sm:py-2.5 w-full sm:w-auto mobile-touch-target justify-center"
             >
               <ClipboardList className="w-4 h-4 sm:w-5 sm:h-5" />
@@ -507,7 +353,7 @@ export function PortalDashboard() {
             </p>
           </div>
           <button
-            onClick={() => router.push('/patient-portal/documents')}
+            onClick={() => push('/patient-portal/documents')}
             className="btn-primary flex items-center gap-2 text-sm sm:text-base px-4 sm:px-6 py-2 sm:py-2.5 w-full sm:w-auto mobile-touch-target justify-center"
           >
             <FileText className="w-4 h-4 sm:w-5 sm:h-5" />

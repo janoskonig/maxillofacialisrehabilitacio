@@ -119,11 +119,13 @@ describe('Treatment timeline links', () => {
     expect(screen.queryByRole('link', { name: /Tervező/ })).not.toBeInTheDocument();
   });
 
-  it('passes the specific phase to the planner, retaining the worklist and the original care route', () => {
+  it('opens the specific phase without a broken worklist shortcut and retains the original care route', () => {
     const props = { open: true, isMobile: false, episode: timelineEpisode(), onClose: vi.fn() };
     const { rerender } = render(<StepPopover {...props} step={timelineStep({ status: 'planned', workPhaseId: 'w2' })} />);
     expect(screen.getByRole('link', { name: /tervezőben/ })).toHaveAttribute('href', '/patients/patient/planner?episodeId=upper&workPhaseId=w2');
-    expect(screen.getByRole('link', { name: /munkalista/ })).toHaveAttribute('href', expect.stringContaining('tab=worklist'));
+    expect(screen.queryByRole('link', { name: /munkalista/ })).not.toBeInTheDocument();
+    rerender(<StepPopover {...props} step={timelineStep({ status: 'planned', stepCode: 'test step', workPhaseId: null, pool: 'control' })} />);
+    expect(screen.getByRole('link', { name: /tervezőben/ })).toHaveAttribute('href', '/patients/patient/planner?episodeId=upper&stepCode=test+step&pool=control');
     rerender(<StepPopover {...props} step={timelineStep({ stepCode: 'care:a1', appointmentId: 'a1' })} />);
     expect(screen.getByRole('link')).toHaveAttribute('href', '/patients/patient/stages?episodeId=upper&appointmentId=a1&view=aftercare#gondozas');
   });

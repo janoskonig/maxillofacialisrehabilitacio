@@ -1,17 +1,10 @@
 import { VISIT_PHASES_SQL } from '@/lib/queries/todays-appointments';
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
 import { authedHandler } from '@/lib/api/route-handler';
 import { fetchVirtualAppointments } from '@/lib/virtual-appointments-service';
 
 export const dynamic = 'force-dynamic';
-
-/** Date-only filters describe Budapest calendar days, regardless of DB timezone. */
-function rangeBoundary(index:number,value:string) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value)
-    ? `($${index}::date::timestamp AT TIME ZONE 'Europe/Budapest')`
-    : `$${index}::timestamptz`;
-}
 
 /** Extract YYYY-MM-DD in Europe/Budapest from ISO string (avoids UTC date shift) */
 function toDateOnlyBudapest(s: string | null): string | null {
@@ -33,18 +26,31 @@ export const GET = authedHandler(async (req, { auth }) => {
   const includeAvailableSlots = searchParams.get('includeAvailableSlots') === 'true';
   const includeVirtual = searchParams.get('includeVirtual') === 'true';
 
+  // Civil day boundaries use the clinic time zone. Timestamp clients retain
+  // their original instants. Both use a half-open [start, end) interval.
+  const dayOnly = /^\d{4}-\d{2}-\d{2}$/;
+  for (const date of [startDate, endDate]) {
+    if (date && (Number.isNaN(Date.parse(date)) ||
+      (dayOnly.test(date) && new Date(date).toISOString().slice(0, 10) !== date))) {
+      return NextResponse.json({ error: 'Érvénytelen dátum.' }, { status: 400 });
+    }
+  }
+  const boundary = (value: string, index: number) => dayOnly.test(value)
+    ? `($${index}::date::timestamp AT TIME ZONE 'Europe/Budapest')`
+    : `$${index}`;
+
   // Build WHERE clause
   const whereConditions: string[] = [];
   const queryParams: unknown[] = [];
   let paramIndex = 1;
 
   if (startDate) {
-    whereConditions.push(`ats.start_time >= ${rangeBoundary(paramIndex,startDate)}`);
+    whereConditions.push(`ats.start_time >= ${boundary(startDate, paramIndex)}`);
     queryParams.push(startDate);
     paramIndex++;
   }
   if (endDate) {
-    whereConditions.push(`ats.start_time < ${rangeBoundary(paramIndex,endDate)}`);
+    whereConditions.push(`ats.start_time < ${boundary(endDate, paramIndex)}`);
     queryParams.push(endDate);
     paramIndex++;
   }
@@ -57,8 +63,15 @@ export const GET = authedHandler(async (req, { auth }) => {
   }
 
   if (status) {
-    if (status === 'upcoming') {
+    if (['upcoming', 'late', 'approval_pending', 'rejected'].includes(status)) {
       whereConditions.push(`(a.appointment_status IS NULL OR a.appointment_status = '')`);
+      if (status === 'approval_pending' || status === 'rejected') {
+        whereConditions.push(`a.approval_status = $${paramIndex++}`);
+        queryParams.push(status === 'approval_pending' ? 'pending' : 'rejected');
+      } else {
+        whereConditions.push(`COALESCE(a.approval_status, 'approved') NOT IN ('pending', 'rejected')`);
+        whereConditions.push(status === 'late' ? 'a.is_late IS TRUE' : 'a.is_late IS NOT TRUE');
+      }
     } else {
       whereConditions.push(`a.appointment_status = $${paramIndex}`);
       queryParams.push(status);
@@ -83,6 +96,7 @@ export const GET = authedHandler(async (req, { auth }) => {
       a.dentist_email as "dentistEmail",
       a.created_at as "createdAt",
       a.appointment_status as "appointmentStatus",
+      a.approval_status as "approvalStatus",
       a.completion_notes as "completionNotes",
       a.is_late as "isLate",
       hr.time_precision AS "timePrecision",hr.occurred_on::text AS "occurredOn",
@@ -96,6 +110,7 @@ export const GET = authedHandler(async (req, { auth }) => {
       p.nev as "patientName",
       p.taj as "patientTaj",
       p.email as "patientEmail",
+      (p.halal_datum IS NOT NULL) AS "patientDeceased",
       u.doktor_neve as "dentistName"
     FROM appointments a
     JOIN available_time_slots ats ON a.time_slot_id = ats.id
@@ -115,12 +130,12 @@ export const GET = authedHandler(async (req, { auth }) => {
     let slotsParamIndex = 1;
 
     if (startDate) {
-      slotsWhereConditions.push(`ats.start_time >= ${rangeBoundary(slotsParamIndex,startDate)}`);
+      slotsWhereConditions.push(`ats.start_time >= ${boundary(startDate, slotsParamIndex)}`);
       slotsQueryParams.push(startDate);
       slotsParamIndex++;
     }
     if (endDate) {
-      slotsWhereConditions.push(`ats.start_time < ${rangeBoundary(slotsParamIndex,endDate)}`);
+      slotsWhereConditions.push(`ats.start_time < ${boundary(endDate, slotsParamIndex)}`);
       slotsQueryParams.push(endDate);
       slotsParamIndex++;
     }
@@ -182,7 +197,9 @@ export const GET = authedHandler(async (req, { auth }) => {
   let virtualAppointmentsByDate: Record<string, any[]> = {};
   if (includeVirtual && startDate && endDate) {
     const rangeStart = toDateOnlyBudapest(startDate);
-    const rangeEnd = toDateOnlyBudapest(endDate);
+    const rangeEnd = dayOnly.test(endDate)
+      ? toDateOnlyBudapest(new Date(Date.parse(endDate) - 86400000).toISOString())
+      : toDateOnlyBudapest(endDate);
     if (rangeStart && rangeEnd && rangeEnd >= rangeStart) {
       const { items } = await fetchVirtualAppointments({
         rangeStartDate: rangeStart,

@@ -20,7 +20,7 @@ vi.mock('@/components/PatientHeaderBar', () => ({ PatientHeaderBar: () => <div>B
 vi.mock('@/components/PatientTabsNav', () => ({ PatientTabsNav: () => <nav>Fülek</nav> }));
 vi.mock('@/components/EpisodeTreatmentPlanEditor', () => ({ EpisodeTreatmentPlanEditor: ({ episodeId, onStateChange }: { episodeId: string; onStateChange?: (state: { dirty: boolean; saving: boolean }) => void }) => <div data-testid="clinical-plan">{episodeId}<button onClick={() => onStateChange?.({ dirty: true, saving: false })}>Mark plan unsaved</button></div> }));
 vi.mock('@/components/EpisodeStepsManager', () => ({ EpisodeStepsManager: ({ episodeId, presentation, onManageAppointments }: { episodeId: string; presentation: string; onManageAppointments: () => void }) => <div data-testid="plan">{episodeId}:{presentation}<button onClick={()=>onManageAppointments()}>Státusz megnyitása</button></div> }));
-vi.mock('@/components/AppointmentBookingSection', () => ({ AppointmentBookingSection: ({ episodeId }: { episodeId: string }) => <div data-testid="appointments">{episodeId}</div> }));
+vi.mock('@/components/AppointmentBookingSection', () => ({ AppointmentBookingSection: ({ episodeId, isViewOnly }: { episodeId: string; isViewOnly: boolean }) => <div data-testid="appointments" data-view-only={isViewOnly}>{episodeId}</div> }));
 vi.mock('@/components/PatientStageStepper', () => ({ PatientStageStepper: ({ episodeId }: { episodeId: string }) => <div data-testid="stage">{episodeId}</div> }));
 vi.mock('@/components/PatientStageSelector', () => ({ PatientStageSelector: () => <div>Régi stádiumkezelés</div> }));
 vi.mock('@/components/EpisodeRecallPanel', () => ({ EpisodeRecallPanel: ({ episodeId }: { episodeId: string }) => <div data-testid="recall">{episodeId}</div> }));
@@ -163,6 +163,14 @@ describe('Stage-aware daily view', () => {
     expect(screen.getByTestId('aftercare')).toHaveTextContent('lower:visit');
     expect(screen.getByTestId('journey')).toHaveTextContent('lower');
   });
+  it('never lets an appointment parameter replace an explicitly requested stale episode', async () => {
+    window.history.replaceState(null, '', '/?episodeId=gone&view=aftercare&appointmentId=visit');
+    await setup({ appointments: [{ id: 'visit', episodeId: 'lower', startTime: '2026-10-01T10:00:00Z', occurredOn: '2026-10-01', appointmentStatus: 'completed', clinician: 'Doctor' }] });
+    expect(screen.getByRole('alert')).toHaveTextContent('A hivatkozott kezelés vagy időpont nem található');
+    expect(screen.queryByTestId('aftercare')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('appointments')).not.toBeInTheDocument();
+  });
+
   it('allows ongoing care for a directly selected closed episode without reopening plan editing', async () => {
     window.history.replaceState(null, '', '/?episodeId=closed&view=aftercare');
     await setup({ stage: 'STAGE_7', episodes: [{ id: 'closed', caseTitle: 'Korábbi fogpótlás', status: 'closed' }] });
@@ -219,4 +227,22 @@ it('requires a choice for multiple open treatments and refuses invalid direct li
   await setup();
   expect(screen.getByRole('alert')).toHaveTextContent('nem található');
   expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
+});
+
+it('waits for an explicit choice on a stale episode link even when only one treatment is available', async () => {
+  window.history.replaceState(null, '', '/?episodeId=missing#gyors-foglalas');
+  await setup({ episodes: [{ id: 'upper', caseTitle: 'Felső fogpótlás', status: 'open' }] });
+  expect(screen.getByRole('alert')).toHaveTextContent('nem található');
+  expect(screen.queryByTestId('appointments')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByRole('combobox', { name: /Kezelés kiválasztása/ }), { target: { value: 'upper' } });
+  expect(screen.getByTestId('plan')).toHaveTextContent('upper');
+  expect(new URLSearchParams(location.search).get('episodeId')).toBe('upper');
+});
+
+it('limits the appointment drawer to read-only history after care closes on death', async () => {
+  window.history.replaceState(null, '', '/#gyors-foglalas');
+  await setup({ deceased: true });
+  expect(await screen.findByTestId('appointments')).toHaveAttribute('data-view-only','true');
+  expect(screen.queryByRole('button', { name: 'Kontroll és visszarendelés' })).not.toBeInTheDocument();
 });

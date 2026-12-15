@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { canNavigateAway } from '@/hooks/useUnsavedNavigation';
 import { useRouter } from 'next/navigation';
 import { getCurrentUser, logout, type AuthUser } from '@/lib/auth';
+import { StaffUserContext } from '@/contexts/StaffUserContext';
 import { useFeedback } from '@/components/FeedbackContext';
 import { useStaffTaskSummary } from '@/hooks/useStaffTaskSummary';
 import { useStaffInboxSummary } from '@/hooks/useStaffInboxSummary';
@@ -26,7 +27,10 @@ const MAX_WIDTH_CLASS: Record<AppShellMaxWidth, string> = {
   full: 'max-w-full',
 };
 
+export type BeforeLeave = (reason?: 'logout') => Promise<boolean>;
+
 interface AppShellProps {
+  beforeLeaveRef?: React.RefObject<BeforeLeave | null>;
   title: string;
   authenticatedUser?: AuthUser;
   chatViewport?: boolean;
@@ -42,7 +46,7 @@ interface AppShellProps {
  * mobilon a megszokott alsó navigáció. Kiváltja a ~30 oldalon duplikált
  * min-h-screen/header/main markupot és a per-oldal getCurrentUser-redirectet.
  */
-export function AppShell({ title, authenticatedUser, chatViewport = false, backTo, actions, maxWidth = 'lg', children }: AppShellProps) {
+export function AppShell({ beforeLeaveRef, title, authenticatedUser, chatViewport = false, backTo, actions, maxWidth = 'lg', children }: AppShellProps) {
   const router = useRouter();
   const viewportRef = useChatViewport(chatViewport);
   const { openModal: openFeedback } = useFeedback();
@@ -51,15 +55,18 @@ export function AppShell({ title, authenticatedUser, chatViewport = false, backT
 
   useEffect(() => {
     if (authenticatedUser) return;
+    let active = true;
     getCurrentUser()
       .then((u) => {
+        if (!active) return;
         if (!u) {
           router.replace('/login');
           return;
         }
         setUser(u);
       })
-      .catch(() => router.replace('/login'));
+      .catch(() => { if (active) router.replace('/login'); });
+    return () => { active = false; };
   }, [router, authenticatedUser]);
 
   const tasks = useStaffTaskSummary(Boolean(user));
@@ -68,8 +75,12 @@ export function AppShell({ title, authenticatedUser, chatViewport = false, backT
   const inboxSummary = inbox.summary;
   const unread = (taskSummary?.unviewed ?? 0) + (inboxSummary?.patientUnread ?? 0) + (inboxSummary?.doctorUnread ?? 0) + (inboxSummary?.appointmentUnread ?? 0);
 
+  const checkNavigation: BeforeLeave = reason => beforeLeaveRef?.current?.(reason) ?? canNavigateAway();
+  const handleNavigate = async (path: string) => {
+    if (await checkNavigation()) router.push(path);
+  };
   const handleLogout = async () => {
-    if (!await canNavigateAway()) return;
+    if (!await checkNavigation('logout')) return;
     await logout();
     router.push('/login');
   };
@@ -88,7 +99,7 @@ export function AppShell({ title, authenticatedUser, chatViewport = false, backT
       className={`staff-shell bg-[#f3f6f8] text-[#142d3b] dark:text-gray-100 dark:bg-gray-950 ${chatViewport ? 'chat-viewport flex flex-col md:flex-row' : 'min-h-screen md:flex'}`}
     >
       <SkipLink />
-      {user && <CommandPalette role={user.role as Role} />}
+      {user && <CommandPalette role={user.role as Role} onNavigate={handleNavigate} />}
       {user && <Sidebar
         user={user}
         taskSummary={taskSummary}
@@ -96,13 +107,17 @@ export function AppShell({ title, authenticatedUser, chatViewport = false, backT
       />}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col">
         <PageHeader title={title} backTo={backTo} actions={actions} user={user} onLogout={handleLogout} onFeedback={openFeedback} unread={unread} />
-        <StaffSummaries.Provider value={{ tasks, inbox }}>{content}</StaffSummaries.Provider>
+        <StaffUserContext.Provider value={user ?? null}>
+          <StaffSummaries.Provider value={{ tasks, inbox }}>{content}</StaffSummaries.Provider>
+        </StaffUserContext.Provider>
       </div>
-      <MobileBottomNav
-        user={user ?? undefined}
+      {user && <MobileBottomNav
+        onNavigate={handleNavigate}
+        onLogout={handleLogout}
+        user={user}
         taskSummary={taskSummary}
         inboxSummary={inboxSummary}
-      />
+      />}
     </div>
   );
 }

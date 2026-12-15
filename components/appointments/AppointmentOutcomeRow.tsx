@@ -4,7 +4,9 @@ import { PreviousAppointmentTime } from '@/components/appointments/PreviousAppoi
 import { useState } from 'react';
 import Link from 'next/link';
 import { AlertCircle, RotateCcw, ArrowRight, CheckCircle2, ChevronDown, Clock } from 'lucide-react';
-import { APPOINTMENT_TYPE_OPTIONS } from '@/lib/appointment-constants';
+import { OutcomeCorrection } from './OutcomeCorrection';
+import { isAppointmentStatus } from '@/lib/appointment-status';
+import { APPOINTMENT_TYPE_OPTIONS, isAppointmentType } from '@/lib/appointment-constants';
 import { getAppointmentStatusDisplay } from '@/lib/appointment-status-display';
 import { appointmentChartHref, calendarVisitHref, visitLabel, visitTime } from '@/lib/appointment-navigation';
 import { Badge } from '@/components/ui/Badge';
@@ -24,6 +26,8 @@ export function AppointmentOutcomeRow({ appointment, c, highlighted, canEdit, no
   const isEditing = c.editingId === appointment.id;
   const isRetrying = c.retryingId === appointment.id;
   const isPlanStep = !!(appointment.episodeId && appointment.stepCode);
+  const unsuccessful = appointment.appointmentStatus === 'unsuccessful';
+  const correction = appointment.appointmentStatus === 'completed' && c.statusForm.appointmentStatus !== 'completed';
   const stageNotice = c.stageNotices[appointment.id];
   const stageOptions = appointment.stageOptions ?? [];
   const { from, until, start, end } = visitTime(appointment);
@@ -68,13 +72,18 @@ export function AppointmentOutcomeRow({ appointment, c, highlighted, canEdit, no
           </span>
         </button>
       </div>
-      {!active && stageNotice && <p role="status" className={`mt-2 flex items-center gap-2 text-sm font-medium ${stageNotice.skipped ? 'text-amber-900 dark:text-amber-200' : 'text-emerald-800 dark:text-emerald-200'}`}>
+      {!active && stageNotice && <p role={stageNotice.skipped ? 'alert' : 'status'} className={`mt-2 flex items-center gap-2 text-sm font-medium ${stageNotice.skipped ? 'text-amber-900 dark:text-amber-200' : 'text-emerald-800 dark:text-emerald-200'}`}>
         {stageNotice.skipped ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}
         {stageNotice.skipped && <span className="sr-only">A stádium nem változott.</span>}{stageNotice.message}
+        {stageNotice.skipped && (
+          <Link className="underline" href={appointmentChartHref(appointment)}>
+            {appointment.episodeId ? 'Epizód megnyitása' : 'Betegkarton megnyitása'}
+          </Link>
+        )}
       </p>}
-      {canEdit && !active && !otherEdit && appointment.rebookNeeded && <div className="mt-2 flex items-center justify-between flex-wrap gap-2 text-sm text-amber-900 dark:text-amber-200">
+      {canEdit && !active && !otherEdit && appointment.canRebook !== false && appointment.rebookNeeded && <div className="mt-2 flex items-center justify-between flex-wrap gap-2 text-sm text-amber-900 dark:text-amber-200">
         Új időpont szükséges
-        <button type="button" className="btn-secondary inline-flex items-center gap-2" onClick={e => c.rebook(appointment,e)}>Újrafoglalás <ArrowRight size={16} /></button>
+        <button type="button" className="btn-secondary inline-flex items-center gap-2" title="Új időpont foglalása ehhez a lépéshez" onClick={e => c.rebook(appointment,e)}>Újrafoglalás <ArrowRight size={16} /></button>
       </div>}
       {open && !active && <div className="pt-3 space-y-2 text-sm">
         {appointment.cim && <p>{appointment.cim}</p>}
@@ -87,7 +96,7 @@ export function AppointmentOutcomeRow({ appointment, c, highlighted, canEdit, no
             {isPlanStep && <button type="button" className={action} onClick={() => c.startRetry(appointment)}>Sikertelen próba</button>}
             <button type="button" className={action} onClick={() => c.quickStatus(appointment.id, 'no_show')}>Nem jelent meg</button>
           </>}
-          {appointment.appointmentStatus !== 'unsuccessful' && <button type="button" className={action} onClick={() => c.startEdit(appointment)}>Státusz és típus</button>}
+          <button type="button" className={action} onClick={() => c.startEdit(appointment)}>{unsuccessful ? 'Típus és címke' : 'Státusz és típus'}</button>
         </div>}
       </div>}
       <fieldset disabled={c.statusSaving || c.retrySaving} className="min-w-0">
@@ -115,7 +124,7 @@ export function AppointmentOutcomeRow({ appointment, c, highlighted, canEdit, no
                 Mégse
               </button>
               <button onClick={() => c.saveRetry(appointment.id)} className="btn-primary text-sm px-3 py-1.5" disabled={c.retrySaving}>
-                {c.retrySaving ? 'Mentés…' : 'Mentés → újrafoglalás'}
+                {c.retrySaving ? 'Mentés…' : 'Mentés'}
               </button>
             </div>
           </div>
@@ -127,12 +136,13 @@ export function AppointmentOutcomeRow({ appointment, c, highlighted, canEdit, no
             <div>
               <label className="form-label text-sm">Státusz</label>
               <select
-                aria-label="Státusz" value={c.statusForm.appointmentStatus || ''}
+                aria-label="Státusz" disabled={unsuccessful} value={c.statusForm.appointmentStatus || ''}
                 onChange={(e) => {
                   const value = e.target.value || null;
                   c.setStatusForm({
                     ...c.statusForm,
-                    appointmentStatus: value as any,
+                    appointmentStatus: isAppointmentStatus(value) ? value : null,
+                    correctionReason: '',
                     completionNotes: c.statusForm.completionNotes,
                     // Az átadás-fázisból jövő stádiumváltás szerveroldali
                     // származtatás (step_code) — a kliens csak azt küldi, amit
@@ -143,13 +153,19 @@ export function AppointmentOutcomeRow({ appointment, c, highlighted, canEdit, no
                 }}
                 className="form-input text-sm"
               >
-                <option value="">Nincs státusz (normál időpont)</option>
+                <option value="" disabled={appointment.appointmentStatus === 'completed'}>Nincs státusz (normál időpont)</option>
+                {unsuccessful && <option value="unsuccessful">Sikertelen próba</option>}
                 <option value="cancelled_by_doctor">Lemondta az orvos</option>
                 <option value="cancelled_by_patient">Lemondta a beteg</option>
                 <option value="completed">Sikeresen teljesült</option>
                 <option value="no_show">Nem jelent meg</option>
               </select>
             </div>
+            {correction && (
+              <OutcomeCorrection reason={c.statusForm.correctionReason}
+                onChange={correctionReason => c.setStatusForm({ ...c.statusForm, correctionReason })}
+                releaseSlot={c.statusForm.appointmentStatus === 'cancelled_by_doctor' || c.statusForm.appointmentStatus === 'cancelled_by_patient'} />
+            )}
             {(c.statusForm.appointmentStatus || c.statusForm.completionNotes) && (
               <div>
                 <label className="form-label text-sm">
@@ -252,7 +268,7 @@ export function AppointmentOutcomeRow({ appointment, c, highlighted, canEdit, no
                 <label className="form-label text-sm">Típus</label>
                 <select
                   aria-label="Típus" value={c.statusForm.appointmentType}
-                  onChange={(e) => c.setStatusForm({ ...c.statusForm, appointmentType: e.target.value })}
+                  onChange={(e) => c.setStatusForm({ ...c.statusForm, appointmentType: isAppointmentType(e.target.value) ? e.target.value : '' })}
                   className="form-input text-sm"
                 >
                   <option value="">Nincs megadva</option>

@@ -6,6 +6,7 @@ import { useToast } from '@/contexts/ToastContext';
 
 type Guard = {
   dirty: boolean;
+  beforeLeave?: () => Promise<boolean>;
   saving?: boolean;
   message?: string;
   /** SPA navigation after confirmation. Defaults to a full same-origin navigation. */
@@ -23,8 +24,23 @@ function states() {
 }
 
 /** Also use this for imperative route changes, such as a command palette selection. */
+let checking = false;
+
 export async function canNavigateAway(): Promise<boolean> {
-  const active = states();
+  if (checking) return false;
+  checking = true;
+  try {
+    for (const guard of states()) {
+      if (guard.beforeLeave && (guard.dirty || guard.saving) && !await guard.beforeLeave()) return false;
+    }
+    return await checkRemainingForms();
+  } finally {
+    checking = false;
+  }
+}
+
+async function checkRemainingForms(): Promise<boolean> {
+  const active = states().filter(g => !g.beforeLeave);
   const busy = active.find(g=>g.saving);
   if (busy) {
     busy.showToast('A mentés még folyamatban van. Várd meg a befejezését.', 'info');
@@ -38,7 +54,7 @@ export async function canNavigateAway(): Promise<boolean> {
     title: 'Nem mentett módosítások', type: 'warning', confirmText: 'Elvetés és továbblépés', cancelText: 'Maradok',
   });
   try {
-    return await pending && !states().some(g=>g.saving);
+    return await pending && !states().some(g=>g.saving && !g.beforeLeave);
   } finally {
     pending = null;
   }

@@ -5,6 +5,16 @@
 
 const BUDAPEST_TZ = 'Europe/Budapest';
 
+export function clinicDateKey(instant: Date) {
+  return instant.toLocaleDateString('sv-SE', { timeZone: BUDAPEST_TZ });
+}
+
+export function clinicTime(instant: Date | string) {
+  return new Date(instant).toLocaleTimeString('hu-HU', {
+    timeZone: BUDAPEST_TZ, hour: '2-digit', minute: '2-digit',
+  });
+}
+
 /**
  * Budapest start-of-day (00:00) ISO string – YYYY-MM-DD boundary.
  * A window end exclusive; window start inclusive.

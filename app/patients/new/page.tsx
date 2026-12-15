@@ -1,13 +1,13 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { getCurrentUser } from '@/lib/auth';
+import { getCurrentUser, type AuthUser } from '@/lib/auth';
 import { Patient, patientQuickIntakeSchema } from '@/lib/types';
 import { savePatient } from '@/lib/storage';
 import { PatientForm } from '@/components/PatientForm';
 import { useToast } from '@/contexts/ToastContext';
-import { AppShell } from '@/components/layout/AppShell';
+import { AppShell, type BeforeLeave } from '@/components/layout/AppShell';
 
 /** Gyors felvétel: csak alap- és szűkített személyes mezők; a többi a beteg lapon. */
 const NEW_PATIENT_INTAKE_SECTIONS = ['alapadatok', 'szemelyes'] as const;
@@ -17,8 +17,10 @@ const REDIRECT_AFTER_SAVE_MS = 950;
 
 export default function NewPatientPage() {
   const router = useRouter();
+  const beforeLeave = useRef<BeforeLeave | null>(null);
   const { showToast } = useToast();
-  const [authorized, setAuthorized] = useState(false);
+  const [authorizedUser, setAuthorizedUser] = useState<AuthUser | null>(null);
+  const authorized = !!authorizedUser;
 
   useEffect(() => {
     const checkAuth = async () => {
@@ -31,7 +33,7 @@ export default function NewPatientPage() {
         router.push('/patients');
         return;
       }
-      setAuthorized(true);
+      setAuthorizedUser(user);
     };
     checkAuth();
   }, [router]);
@@ -112,11 +114,12 @@ export default function NewPatientPage() {
   }
 
   return (
-    <AppShell title="Új beteg" backTo="/patients" maxWidth="lg">
-      <p className="text-xs text-gray-500 dark:text-gray-400 font-medium mb-4 line-clamp-2">
-        Gyors rögzítés: alapadatok és személyes minimum — részletek a beteg lapon.
+    <AppShell beforeLeaveRef={beforeLeave} authenticatedUser={authorizedUser ?? undefined} title="Új beteg" maxWidth="lg">
+      <p className="text-xs text-gray-500 dark:text-gray-400 font-medium mb-4">
+        Töltse ki a csillaggal jelölt mezőket, majd válassza a „Beteg mentése” gombot. A többi adatot a betegkartonon adhatja meg.
       </p>
       <PatientForm
+        beforeLeaveRef={beforeLeave}
         patient={null}
         onSave={handleSave}
         onCancel={handleCancel}

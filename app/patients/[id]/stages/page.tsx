@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback } from 'react';
 import { useRouter, useParams, useSearchParams } from 'next/navigation';
-import { getCurrentUser } from '@/lib/auth';
+import { getCurrentUser, type AuthUser } from '@/lib/auth';
 import { Patient } from '@/lib/types';
 import type { AftercareWorkspace } from '@/lib/aftercare/model';
 import { treatmentPlannerHref, treatmentWorkspacePhase } from '@/lib/treatment-workspace';
@@ -59,7 +59,9 @@ export default function PatientStagesPage() {
   const [authorized, setAuthorized] = useState(false);
   const [patient, setPatient] = useState<Patient | null>(null);
   const [loading, setLoading] = useState(true);
-  const [userRole, setUserRole] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const userRole = currentUser?.role;
+  const [episodesFailed, setEpisodesFailed] = useState(false);
   const [currentStage, setCurrentStage] = useState<PatientStageEntry | StageEventEntry | null>(null);
   const [episodes, setEpisodes] = useState<PatientEpisode[]>([]);
   const [useNewModel, setUseNewModel] = useState(false);
@@ -88,7 +90,13 @@ export default function PatientStagesPage() {
     setCareError('');
     fetch(`/api/patients/${patientId}/aftercare`, { credentials: 'include', signal: controller.signal })
       .then(async (res) => { if (!res.ok) throw new Error('A gondozási adatok nem tölthetők be.'); return res.json(); })
-      .then((data) => { if (!controller.signal.aborted) setCare(data); })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        if (![data?.appointments, data?.prostheses, data?.encounters, data?.requests].every(Array.isArray)) {
+          throw new Error('A gondozási adatok hiányosak.');
+        }
+        setCare(data);
+      })
       .catch((error) => { if (!controller.signal.aborted) setCareError(error.message); });
     return () => controller.abort();
   }, [authorized, patientId, careRetry]);
@@ -156,7 +164,7 @@ export default function PatientStagesPage() {
           return;
         }
 
-        setUserRole(user.role);
+        setCurrentUser(user);
 
         if (user.role !== 'admin' && user.role !== 'beutalo_orvos' && user.role !== 'fogpótlástanász') {
           showToast('Nincs jogosultsága az oldal megtekintéséhez', 'error');
@@ -195,9 +203,12 @@ export default function PatientStagesPage() {
           const epRes = await fetch(`/api/patients/${patientId}/episodes`, { credentials: 'include' });
           if (epRes.ok) {
             const epData = await epRes.json();
-            setEpisodes(epData.episodes ?? []);
-          }
+            if (!Array.isArray(epData.episodes)) throw new Error('Hiányos kezelési lista');
+            setEpisodes(epData.episodes);
+            setEpisodesFailed(false);
+          } else setEpisodesFailed(true);
         } catch (error) {
+          setEpisodesFailed(true);
           console.error('Error fetching episodes:', error);
         }
       } catch (error) {
@@ -287,9 +298,9 @@ export default function PatientStagesPage() {
   }
 
   return (
-    <AppShell
+    <AppShell authenticatedUser={currentUser ?? undefined}
       title="Kezelés és gondozás"
-      backTo={`/patients/${patientId}/view`}
+      backTo={`/patients/${patientId}/view${activeEpisode ? '?episodeId=' + activeEpisode.id : ''}`}
       maxWidth="xl"
       actions={
         <Link
@@ -307,7 +318,7 @@ export default function PatientStagesPage() {
         patient={patient}
         episodeId={activeEpisode?.id}
         currentStage={headerStage}
-        canSeeNextStep={!!activeEpisode}
+        canSeeNextStep={!!activeEpisode && !isDeceased}
         onEditDetails={async()=>{if(await canLeaveWork())router.push('/patients/'+patientId+'/view?tab=torzsadatok'+(activeEpisode?'&episodeId='+activeEpisode.id:'')+(requestedAppointment?'&appointmentId='+requestedAppointment:''));}}
         canAssignDoctor={userRole === 'admin' || userRole === 'fogpótlástanász'}
         onGoToScheduling={()=>openAppointments()}
@@ -315,7 +326,9 @@ export default function PatientStagesPage() {
 
       <PatientTabsNav patientId={patientId} activeTab="stadiumok" episodeId={activeEpisode?.id} appointmentId={requestedAppointment} onNavigate={async href=>{if(await canLeaveWork())router.push(href);}}/>
 
-      {linkedAppointment&&!care?<section className="rounded-xl border p-4">
+      {episodesFailed ? <div role="alert" className="card">
+        A kezeléseket nem sikerült betölteni. <button type="button" className="btn-secondary" onClick={()=>window.location.reload()}>Újrapróbálás</button>
+      </div> : linkedAppointment&&!care?<section className="rounded-xl border p-4">
         {careError?<p role="alert">{careError} <button type="button" className="min-h-11 underline" onClick={()=>setCareRetry(v=>v+1)}>Újrapróbálás</button></p>:<p role="status">Időpont ellenőrzése…</p>}
       </section>:issue?<section className="space-y-3 rounded-xl border p-4">
         {issue!=='choose'&&<p role="alert" className="rounded-xl bg-amber-50 p-3 text-amber-900">A hivatkozott kezelés vagy időpont nem található a megadott adatokkal.</p>}
@@ -396,7 +409,7 @@ export default function PatientStagesPage() {
         </section>:activeEpisode&&<>
           {shownView === 'aftercare' ? <div id="gondozas" className="scroll-mt-24 rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-900">
             <button type="button" onClick={()=>{void chooseWorkView('prostheses');}} className="mb-4 text-sm font-medium text-medical-primary underline">Fogpótlások, javítások és gondozási előzmények</button>
-            {care ? <PatientAftercare key={`aftercare-${activeEpisode.id}`} patientId={patientId} selectedEpisodeId={activeEpisode.id} embedded workspace={care} onStateChange={setEntryState} initialAppointmentId={requestedAppointment} onWorkspaceChanged={handleCareChanged} onRequestScheduling={() => { setRecallOpen(true); openAppointments(); }} />
+            {care ? <PatientAftercare hideScheduling={isDeceased} key={`aftercare-${activeEpisode.id}`} patientId={patientId} selectedEpisodeId={activeEpisode.id} embedded workspace={care} onStateChange={setEntryState} initialAppointmentId={requestedAppointment} onWorkspaceChanged={handleCareChanged} onRequestScheduling={() => { setRecallOpen(true); openAppointments(); }} />
               : careError ? <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">{careError} <button type="button" className="underline" onClick={() => setCareRetry((v) => v + 1)}>Újrapróbálás</button></p>
                 : <p role="status" className="text-sm text-gray-500">Gondozási adatok betöltése…</p>}
           </div> : <div id="kezelesi-alkalmak" className="scroll-mt-24 space-y-3">
@@ -421,11 +434,12 @@ export default function PatientStagesPage() {
         </>}
 
         <div className="space-y-2">
-          <WorkspaceSection id="gyors-foglalas" title="Összes időpont · státusz és egyéb foglalás" open={appointmentsOpen} onToggle={() => setAppointmentsOpen((v) => !v)}>
-            <AppointmentBookingSection patientId={patientId} episodeId={activeEpisode?.id ?? null} pool={activeEpisode ? 'work' : undefined} isViewOnly={false} standalone openStatusAppointmentId={statusAppointmentId} onStatusOpened={handleStatusOpened} />
-            {userRole === 'admin' && <div className="mt-4"><ConditionalAppointmentOffers patientId={patientId} patientEmail={patient.email || null} /></div>}
+          <WorkspaceSection id="gyors-foglalas" title={isDeceased ? 'Időpontok előzményei' : 'Összes időpont · státusz és egyéb foglalás'} open={appointmentsOpen} onToggle={() => setAppointmentsOpen((v) => !v)}>
+            {isDeceased && <p className="mb-3 text-sm">Az ellátás lezárult. Új időpont nem foglalható.</p>}
+            <AppointmentBookingSection key={activeEpisode?.id ?? 'none'} patientId={patientId} episodeId={activeEpisode?.id ?? null} pool={activeEpisode ? 'work' : undefined} isViewOnly={isDeceased} standalone openStatusAppointmentId={statusAppointmentId} onStatusOpened={handleStatusOpened} />
+            {!isDeceased && userRole === 'admin' && <div className="mt-4"><ConditionalAppointmentOffers patientId={patientId} patientEmail={patient.email || null} /></div>}
           </WorkspaceSection>
-          {activeEpisode && <WorkspaceSection title="Kontroll és visszarendelés" open={recallOpen} onToggle={() => setRecallOpen((v) => !v)}>
+          {activeEpisode && !isDeceased && <WorkspaceSection title="Kontroll és visszarendelés" open={recallOpen} onToggle={() => setRecallOpen((v) => !v)}>
             <EpisodeRecallPanel key={`recall-${activeEpisode.id}`} episodeId={activeEpisode.id} patientId={patientId} />
           </WorkspaceSection>}
           <WorkspaceSection title="Beteghez kapcsolódó feladatok" open={tasksOpen} onToggle={() => setTasksOpen((v) => !v)}>

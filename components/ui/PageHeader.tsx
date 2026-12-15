@@ -39,7 +39,7 @@ export function PageHeader({ title, backTo, actions, user, unread = 0, onLogout,
     <header className="staff-toolbar bg-white dark:bg-gray-900 border-b border-[#d5e0e5] dark:border-gray-800 max-md:mobile-safe-top">
       <div className="flex items-center gap-1 sm:gap-3 px-3 sm:px-5 lg:px-7 min-h-14 md:min-h-16">
         {backTo && <Link href={backTo} aria-label="Vissza" className="mobile-touch-target grid place-items-center rounded-lg hover:bg-slate-100 dark:hover:bg-gray-800"><ArrowLeft size={20} /></Link>}
-        <h1 className="text-lg font-bold md:sr-only">{title}</h1>
+        <h1 className="min-w-0 [overflow-wrap:anywhere] text-lg font-bold md:sr-only">{title}</h1>
         {user && <>
           <button type="button" className="mobile-touch-target ml-auto md:ml-0 md:mr-auto flex gap-3 items-center justify-center md:justify-start md:bg-[#f3f6f8] md:dark:bg-slate-800 md:border md:border-[#d5e0e5] md:dark:border-gray-700 rounded-lg text-sm text-[#4f6272] dark:text-gray-200 md:px-4 md:w-full md:max-w-lg" aria-label="Beteg keresése név, TAJ vagy telefon alapján" onClick={() => window.dispatchEvent(new Event('maxrehab:search'))}>
             <Search size={18} />
@@ -76,7 +76,7 @@ export function PageHeader({ title, backTo, actions, user, unread = 0, onLogout,
       </div>
       {(actions || title !== 'Mai nap') && <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 lg:px-7 pb-2 empty:hidden">
         <p aria-hidden="true" className="hidden md:block font-bold text-xl">{title}</p>
-        {actions && <div className="flex flex-wrap gap-2 ml-auto items-center">{actions}</div>}
+        {actions && <div className="flex flex-wrap gap-2 ml-auto items-center min-w-0 max-w-full">{actions}</div>}
       </div>}
     </header>
   );

@@ -143,22 +143,6 @@ function PatientListComponent({
     }
   };
 
-  const sortedPatients = useMemo(() => {
-    if (sortField !== "idopont") return patients;
-    return [...patients].sort((a, b) => {
-      const first = appointments?.[a.id ?? ""];
-      const second = appointments?.[b.id ?? ""];
-      if (!first && !second) return 0;
-      if (!first) return 1;
-      if (!second) return -1;
-      return (
-        (new Date(first.startTime).getTime() -
-          new Date(second.startTime).getTime()) *
-        (sortDirection === "asc" ? 1 : -1)
-      );
-    });
-  }, [patients, appointments, sortField, sortDirection]);
-
   const header = (label: string, field?: SortField) => (
     <th
       scope="col"
@@ -356,7 +340,7 @@ function PatientListComponent({
         </RemoteDataState>
       )}
       <MobileTable
-        items={sortedPatients}
+        items={patients}
         keyExtractor={(patient) => patient.id ?? ""}
         emptyState={
           <div className="card py-8 text-center">

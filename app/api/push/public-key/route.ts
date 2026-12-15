@@ -12,7 +12,7 @@ export const GET = apiHandler(async (_req, { correlationId }) => {
     return NextResponse.json(
       { 
         error: 'VAPID public key not configured',
-        message: 'Please run "npm run vapid:generate" and add VAPID_PUBLIC_KEY to your .env file'
+        message: 'Az értesítések jelenleg nem érhetők el.'
       },
       { status: 500 }
     );

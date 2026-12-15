@@ -9,6 +9,8 @@ import 'react-datepicker/dist/react-datepicker.css';
 registerLocale('hu', hu);
 
 interface DatePickerProps {
+  id?: string;
+  required?: boolean;
   selected: Date | null;
   onChange: (date: Date | null) => void;
   placeholder?: string;
@@ -23,6 +25,8 @@ interface DatePickerProps {
 }
 
 export function DatePicker({
+  id,
+  required,
   selected,
   onChange,
   placeholder = 'Válasszon dátumot',
@@ -40,6 +44,8 @@ export function DatePicker({
 
   return (
     <DatePickerLib
+      id={id}
+      required={required}
       selected={selectedDate}
       onChange={onChange}
       dateFormat={dateFormat}

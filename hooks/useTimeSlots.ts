@@ -1,8 +1,12 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
-import { getCurrentUser } from '@/lib/auth';
-import { toLocalISOString } from '@/lib/dateUtils';
+import type { NotificationNoticeData } from '@/components/appointments/NotificationNotice';
+import { useStaffUser } from '@/contexts/StaffUserContext';
+import { formatDateTime, toLocalISOString } from '@/lib/dateUtils';
+import { CANCELLED_APPOINTMENT_STATUSES } from '@/lib/active-appointment';
+import { canCancelAppointment } from '@/lib/appointment-actions';
+import type { AppointmentType } from '@/lib/appointment-constants';
 import { extractApiError } from '@/lib/extract-api-error';
 
 // ── Types ────────────────────────────────────────────────────────────
@@ -26,10 +30,19 @@ export interface TimeSlot {
 }
 
 export interface AppointmentInfo {
+  patientId?: string;
+  patientDeceased?: boolean;
   id: string;
   patientName: string | null;
   patientTaj: string | null;
   bookedBy: string;
+  appointmentStatus?: string | null;
+  approvalStatus?: string | null;
+  timePrecision?: string | null;
+  occurredOn?: string | null;
+  recordedAt?: string | null;
+  durationMinutes?: number | null;
+  isRecallLinked?: boolean;
   appointmentType?: AppointmentType | null;
 }
 
@@ -40,7 +53,7 @@ export interface User {
 }
 
 export type SortField = 'startTime' | 'cim' | 'teremszam' | 'dentistName' | 'status';
-export type AppointmentType = 'elso_konzultacio' | 'munkafazis' | 'kontroll';
+export type { AppointmentType };
 export type FilterStatus = 'all' | 'available' | 'booked';
 export type FilterAppointmentType = 'all' | AppointmentType | null;
 
@@ -55,7 +68,37 @@ export interface CreateTimeSlotParams {
 
 const ITEMS_PER_PAGE = 50;
 const DEFAULT_CIM = '1088 Budapest, Szentkirályi utca 47';
-const PAST_SLOT_DELAY_MS = 4 * 60 * 60 * 1000;
+
+interface SlotAppointment extends Omit<AppointmentInfo, 'bookedBy'> {
+  timeSlotId: string;
+  createdBy: string;
+}
+
+/** Cancellations stay in the appointment history. A released slot never has an occupant. */
+export function indexSlotAppointments(slots: TimeSlot[], visits: SlotAppointment[]) {
+  const booked = new Set(slots.filter(slot => slot.status === 'booked').map(slot => slot.id));
+  const result: Record<string, AppointmentInfo> = {};
+  for (const apt of visits) {
+    if (!booked.has(apt.timeSlotId) || apt.approvalStatus === 'rejected' ||
+        CANCELLED_APPOINTMENT_STATUSES.some(status => status === apt.appointmentStatus)) continue;
+    // Keep a recorded outcome on a consumed slot, but prefer a current booking.
+    if (result[apt.timeSlotId] && apt.appointmentStatus) continue;
+    result[apt.timeSlotId] = {
+      patientDeceased: apt.patientDeceased,
+      id: apt.id, patientId: apt.patientId, patientName: apt.patientName, patientTaj: apt.patientTaj, bookedBy: apt.createdBy,
+      appointmentType: apt.appointmentType ?? null, appointmentStatus: apt.appointmentStatus,
+      approvalStatus: apt.approvalStatus, timePrecision: apt.timePrecision, occurredOn: apt.occurredOn,
+      recordedAt: apt.recordedAt, durationMinutes: apt.durationMinutes, isRecallLinked: apt.isRecallLinked,
+    };
+  }
+  return result;
+}
+
+export function canSelectSlot(slot: TimeSlot, appointment?: AppointmentInfo) {
+  return slot.status === 'booked' && appointment && !appointment.isRecallLinked &&
+    canCancelAppointment({ ...appointment, startTime: slot.startTime });
+}
+
 
 // ── Comparator ───────────────────────────────────────────────────────
 
@@ -144,7 +187,7 @@ export function useTimeSlots() {
   const [timeSlots, setTimeSlots] = useState<TimeSlot[]>([]);
   const [appointments, setAppointments] = useState<Record<string, AppointmentInfo>>({});
   const [loading, setLoading] = useState(true);
-  const [userRole, setUserRole] = useState('');
+  const userRole = useStaffUser()?.role;
   const [users, setUsers] = useState<User[]>([]);
 
   // Filters
@@ -159,7 +202,15 @@ export function useTimeSlots() {
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
 
   // Pagination
-  const [currentPage, setCurrentPage] = useState(1);
+  const [futurePage, setFuturePage] = useState(1);
+  const [pastPage, setPastPage] = useState(1);
+  const [notice, setNotice] = useState<NotificationNoticeData | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const resetPages = () => {
+    setFuturePage(1);
+    setPastPage(1);
+    setSelectedAppointmentIds(new Set());
+  };
 
   // Past/future toggle
   const [showPastSlots, setShowPastSlots] = useState(false);
@@ -170,11 +221,11 @@ export function useTimeSlots() {
 
   // ── Filter setters (auto-reset page) ───────────────────────────────
 
-  const setFilterCim = (v: string) => { setFilterCimRaw(v); setCurrentPage(1); };
-  const setFilterTeremszam = (v: string) => { setFilterTeremszamRaw(v); setCurrentPage(1); };
-  const setFilterDentistName = (v: string) => { setFilterDentistNameRaw(v); setCurrentPage(1); };
-  const setFilterStatus = (v: FilterStatus) => { setFilterStatusRaw(v); setCurrentPage(1); };
-  const setFilterAppointmentType = (v: FilterAppointmentType) => { setFilterAppointmentTypeRaw(v); setCurrentPage(1); };
+  const setFilterCim = (v: string) => { setFilterCimRaw(v); resetPages(); };
+  const setFilterTeremszam = (v: string) => { setFilterTeremszamRaw(v); resetPages(); };
+  const setFilterDentistName = (v: string) => { setFilterDentistNameRaw(v); resetPages(); };
+  const setFilterStatus = (v: FilterStatus) => { setFilterStatusRaw(v); resetPages(); };
+  const setFilterAppointmentType = (v: FilterAppointmentType) => { setFilterAppointmentTypeRaw(v); resetPages(); };
 
   const clearFilters = () => {
     setFilterCimRaw('');
@@ -182,7 +233,7 @@ export function useTimeSlots() {
     setFilterDentistNameRaw('');
     setFilterStatusRaw('all');
     setFilterAppointmentTypeRaw('all');
-    setCurrentPage(1);
+    resetPages();
   };
 
   const hasActiveFilters =
@@ -209,23 +260,16 @@ export function useTimeSlots() {
 
       const [allTimeSlots, allAppointments] = await Promise.all([
         fetchAllPages<TimeSlot>('/api/time-slots', 'timeSlots'),
-        fetchAllPages<any>('/api/appointments', 'appointments'),
+        fetchAllPages<SlotAppointment>('/api/appointments', 'appointments'),
       ]);
 
       setTimeSlots(allTimeSlots);
 
-      const appointmentsMap: Record<string, AppointmentInfo> = {};
-      allAppointments.forEach((apt: any) => {
-        appointmentsMap[apt.timeSlotId] = {
-          id: apt.id,
-          patientName: apt.patientName,
-          patientTaj: apt.patientTaj,
-          bookedBy: apt.createdBy,
-          appointmentType: apt.appointmentType || null,
-        };
-      });
-      setAppointments(appointmentsMap);
+      setAppointments(indexSlotAppointments(allTimeSlots, allAppointments));
+      setSelectedAppointmentIds(new Set());
+      setLoadError(false);
     } catch (error) {
+      setLoadError(true);
       console.error('Error loading data:', error);
     } finally {
       setLoading(false);
@@ -234,18 +278,11 @@ export function useTimeSlots() {
 
   useEffect(() => {
     loadTimeSlots();
-    (async () => {
-      try {
-        const user = await getCurrentUser();
-        if (user) {
-          setUserRole(user.role);
-          if (user.role === 'admin') loadUsers();
-        }
-      } catch (error) {
-        console.error('Error loading user role:', error);
-      }
-    })();
   }, []);
+
+  useEffect(() => {
+    if (userRole === 'admin') loadUsers();
+  }, [userRole]);
 
   // ── Derived data ───────────────────────────────────────────────────
 
@@ -272,9 +309,9 @@ export function useTimeSlots() {
     }
     if (filterAppointmentType !== 'all') {
       filtered = filtered.filter(slot => {
-        if (slot.status !== 'booked') return filterAppointmentType === null;
+        if (slot.status !== 'booked') return false;
         const appt = appointments[slot.id];
-        if (!appt) return filterAppointmentType === null;
+        if (!appt) return false;
         if (filterAppointmentType === null) return !appt.appointmentType;
         return appt.appointmentType === filterAppointmentType;
       });
@@ -312,9 +349,9 @@ export function useTimeSlots() {
   }, [timeSlots]);
 
   // Past / future split (recomputed every render for fresh "now")
-  const fourHoursBeforeNow = new Date(Date.now() - PAST_SLOT_DELAY_MS);
-  const allFutureSlots = filteredAndSortedSlots.filter(s => new Date(s.startTime) >= fourHoursBeforeNow);
-  const allPastSlots = filteredAndSortedSlots.filter(s => new Date(s.startTime) < fourHoursBeforeNow);
+  const now = Date.now();
+  const allFutureSlots = filteredAndSortedSlots.filter(s => new Date(s.startTime).getTime() > now);
+  const allPastSlots = filteredAndSortedSlots.filter(s => new Date(s.startTime).getTime() <= now);
 
   useEffect(() => {
     if (allFutureSlots.length === 0 && allPastSlots.length > 0) {
@@ -324,17 +361,23 @@ export function useTimeSlots() {
 
   // Paginated slices
   const futureTotalPages = Math.ceil(allFutureSlots.length / ITEMS_PER_PAGE);
-  const futureStart = (currentPage - 1) * ITEMS_PER_PAGE;
+  const futureStart = (Math.min(futurePage, Math.max(1, futureTotalPages)) - 1) * ITEMS_PER_PAGE;
   const futureSlots = allFutureSlots.slice(futureStart, futureStart + ITEMS_PER_PAGE);
 
   const pastTotalPages = Math.ceil(allPastSlots.length / ITEMS_PER_PAGE);
-  const pastStart = (currentPage - 1) * ITEMS_PER_PAGE;
+  const pastStart = (Math.min(pastPage, Math.max(1, pastTotalPages)) - 1) * ITEMS_PER_PAGE;
   const pastSlots = allPastSlots.slice(pastStart, pastStart + ITEMS_PER_PAGE);
 
-  // Available future slots (for the modification dropdown, caller filters out the current slot)
-  const availableFutureSlots = filteredAndSortedSlots.filter(
-    s => s.status === 'available' && new Date(s.startTime) >= fourHoursBeforeNow
-  );
+  useEffect(() => {
+    setPastPage(page => Math.min(page, Math.max(1, pastTotalPages)));
+    setFuturePage(page => Math.min(page, Math.max(1, futureTotalPages)));
+  }, [pastTotalPages, futureTotalPages]);
+
+  // A table filter must never hide a valid replacement.
+  const availableFutureSlots = timeSlots.filter(s =>
+    s.status === 'available' && (s.state == null || s.state === 'free') &&
+    new Date(s.startTime).getTime() > now
+  ).sort((a, b) => compareTimeSlots(a, b, 'startTime'));
 
   // ── Sort handler ───────────────────────────────────────────────────
 
@@ -361,7 +404,7 @@ export function useTimeSlots() {
   const selectAllAppointments = (slots: TimeSlot[]) => {
     const bookedIds = new Set<string>();
     slots.forEach(slot => {
-      if (slot.status === 'booked' && appointments[slot.id]) {
+      if (canSelectSlot(slot, appointments[slot.id])) {
         bookedIds.add(appointments[slot.id].id);
       }
     });
@@ -437,7 +480,11 @@ export function useTimeSlots() {
   };
 
   const cancelAppointment = async (appointmentId: string): Promise<boolean> => {
-    if (!confirm('Biztosan le szeretné mondani ezt az időpontot? A fogpótlástanász és a beteg értesítést kap.')) return false;
+    const slot = timeSlots.find(s => appointments[s.id]?.id === appointmentId);
+    if (!slot) return false;
+    const visit = appointments[slot.id];
+    const label = visit.approvalStatus === 'pending' ? 'Visszavonja az időpontajánlatot?' : 'Biztosan lemondja az időpontot?';
+    if (!confirm(`${label}\n${visit.patientName || 'Név nélküli beteg'} · ${formatDateTime(slot.startTime)}`)) return false;
 
     try {
       const res = await fetch(`/api/appointments/${appointmentId}`, {
@@ -447,7 +494,11 @@ export function useTimeSlots() {
 
       if (res.ok) {
         await loadTimeSlots();
-        alert('Időpont sikeresen lemondva! A fogpótlástanász és a beteg (ha van email-címe) értesítést kapott.');
+        const { notifications } = await res.json().catch(() => ({}));
+        setNotice({
+          patientId: Object.values(appointments).find(a => a.id === appointmentId)?.patientId,
+          notifications, result: 'Időpont lemondva.',
+        });
         return true;
       }
       const data = await res.json();
@@ -461,7 +512,6 @@ export function useTimeSlots() {
   };
 
   const modifyAppointment = async (appointmentId: string, newTimeSlotId: string): Promise<boolean> => {
-    if (!confirm('Biztosan módosítani szeretné ezt az időpontot? A fogpótlástanász és a beteg értesítést kap.')) return false;
 
     try {
       const res = await fetch(`/api/appointments/${appointmentId}`, {
@@ -473,7 +523,11 @@ export function useTimeSlots() {
 
       if (res.ok) {
         await loadTimeSlots();
-        alert('Időpont sikeresen módosítva! A fogpótlástanász és a beteg (ha van email-címe) értesítést kapott.');
+        const { notifications } = await res.json().catch(() => ({}));
+        setNotice({
+          patientId: Object.values(appointments).find(a => a.id === appointmentId)?.patientId,
+          notifications, result: 'Időpont módosítva.',
+        });
         return true;
       }
       const data = await res.json();
@@ -656,8 +710,8 @@ export function useTimeSlots() {
     handleSort,
 
     // Pagination
-    currentPage,
-    setCurrentPage,
+    futurePage, setFuturePage,
+    pastPage, setPastPage, loadError, notice, setNotice,
 
     // Past slots toggle
     showPastSlots,

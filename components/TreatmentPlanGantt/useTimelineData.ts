@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import type { AftercareWorkspace } from '@/lib/aftercare/model';
 import { withAftercareTimeline } from '@/lib/treatment-workspace';
 import type { TimelineEpisode, TimelineMeta, EpisodeStatusFilter, TimelineStepStatus } from './types';
@@ -38,6 +38,19 @@ export function useTimelineData({ status, providerId, searchDebounced, patientId
   const [error, setError] = useState<string | null>(null);
   const [localCare, setLocalCare] = useState<AftercareWorkspace | null>(null);
   const [careError, setCareError] = useState<string | null>(null);
+  const [moreError, setMoreError] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const nextPage = useRef<AbortController | null>(null);
+  const query = useMemo(() => {
+    const q = new URLSearchParams({ status, limit: '200', ordering: 'start_asc' });
+    if (!patientId && status === 'open') q.set('activeOnly', '1');
+    if (patientId) q.set('patientId', patientId);
+    if (episodeId) q.set('episodeId', episodeId);
+    if (providerId) q.set('providerId', providerId);
+    if (searchDebounced.trim()) q.set('search', searchDebounced.trim());
+    return q.toString();
+  }, [status, patientId, episodeId, providerId, searchDebounced]);
+
   const ownsCareFetch = !!patientId && careWorkspace === undefined;
   useEffect(() => {
     setLocalCare(null);
@@ -52,25 +65,15 @@ export function useTimelineData({ status, providerId, searchDebounced, patientId
   }, [enabled, ownsCareFetch, patientId, refreshTrigger]);
 
   useEffect(() => {
+    setMoreError(false);
+    setLoadingMore(false);
     if (!enabled) { setEpisodes([]); setMeta(null); setLoading(false); return; }
     const ac = new AbortController();
     setLoading(true);
     setError(null);
     (async () => {
       try {
-        const q = new URLSearchParams();
-        q.set('status', status);
-        q.set('limit', '200');
-        // Egyesített „betegút" nézet: aktív kezelések (gondozás kizárva),
-        // a kezelés kezdete szerint növekvő sorrendben.
-        if (!patientId) q.set('activeOnly', '1');
-        if (patientId) q.set('patientId', patientId);
-        if (episodeId) q.set('episodeId', episodeId);
-        q.set('ordering', 'start_asc');
-        if (providerId) q.set('providerId', providerId);
-        const s = searchDebounced.trim();
-        if (s) q.set('search', s);
-        const res = await fetch(`/api/treatment-plan-timeline?${q.toString()}`, {
+        const res = await fetch(`/api/treatment-plan-timeline?${query}`, {
           credentials: 'include',
           signal: ac.signal,
         });
@@ -91,9 +94,45 @@ export function useTimelineData({ status, providerId, searchDebounced, patientId
         if (!ac.signal.aborted) setLoading(false);
       }
     })();
-    return () => ac.abort();
-  }, [status, providerId, searchDebounced, patientId, episodeId, enabled, refreshTrigger]);
+    return () => {
+      ac.abort();
+      nextPage.current?.abort();
+      nextPage.current = null;
+    };
+  }, [query, enabled, refreshTrigger]);
+
+  const loadMore = async () => {
+    if (!enabled || loading || nextPage.current || meta?.nextOffset == null) return;
+    const controller = new AbortController();
+    nextPage.current = controller;
+    setLoadingMore(true);
+    setMoreError(false);
+    try {
+      const res = await fetch(`/api/treatment-plan-timeline?${query}&offset=${meta.nextOffset}`, {
+        credentials: 'include', signal: controller.signal,
+      });
+      if (!res.ok) throw new Error('Nem sikerült betölteni');
+      const data = await res.json();
+      if (controller.signal.aborted) return;
+      const next = normalizeEpisodes(data.episodes);
+      const seen = new Set(episodes.map(e => e.episodeId));
+      const combined = [...episodes, ...next.filter(e => !seen.has(e.episodeId))];
+      const legend = [...(meta.stageLegend ?? []), ...(data.meta?.stageLegend ?? [])];
+      setEpisodes(combined);
+      setMeta({
+        ...meta, ...data.meta, counts: undefined,
+        stageLegend: Array.from(new Map(legend.map(entry => [entry.code, entry])).values()),
+      });
+    } catch {
+      if (!controller.signal.aborted) setMoreError(true);
+    } finally {
+      if (nextPage.current === controller) {
+        nextPage.current = null;
+        setLoadingMore(false);
+      }
+    }
+  };
 
   const sharedEpisodes = useMemo(() => episodes.map((ep) => withAftercareTimeline(ep, careWorkspace ?? localCare)), [episodes, careWorkspace, localCare]);
-  return { episodes: sharedEpisodes, meta, loading, error, careError };
+  return { episodes: sharedEpisodes, meta, loading, error, careError, loadMore, loadingMore, moreError };
 }

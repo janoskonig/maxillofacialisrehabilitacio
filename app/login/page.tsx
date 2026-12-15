@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { User, Lock, Eye, EyeOff, UserX } from 'lucide-react';
 import Link from 'next/link';
+import { resetUserSession } from '@/lib/auth';
 import { resumeStaffPage } from '@/lib/staff-return';
 import { Logo } from '@/components/Logo';
 
@@ -54,6 +55,7 @@ export default function Login() {
       }
 
       // Sikeres bejelentkezés
+      resetUserSession();
       router.replace(resumeStaffPage(data.user?.role));
     } catch (err) {
       console.error('Login error:', err);
@@ -84,19 +86,19 @@ export default function Login() {
             <form className="space-y-6" onSubmit={handleSubmit}>
               <div>
                 <label htmlFor="email" className="form-label">
-                  Felhasználónév
+                  E-mail-cím
                 </label>
                 <div className="mt-1 relative">
                   <input
                     id="email"
                     name="email"
-                    type="text"
+                    type="email"
                     autoComplete="username"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     className="form-input pl-10"
-                    placeholder="vezeteknev.keresztnev"
+                    placeholder="vezeteknev.keresztnev@pelda.hu"
                   />
                   <User className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 dark:text-gray-500 w-4 h-4" />
                 </div>
@@ -204,11 +206,11 @@ export default function Login() {
       {/* Footer */}
       <div className="mt-8 text-center space-y-2">
         <div className="flex justify-center gap-4 text-xs">
-          <Link href="/privacy" className="text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-300 transition-colors">
+          <Link href="/privacy-hu" className="text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-300 transition-colors">
             Adatvédelem
           </Link>
           <span className="text-gray-300 dark:text-gray-700">|</span>
-          <Link href="/terms" className="text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-300 transition-colors">
+          <Link href="/terms-hu" className="text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-300 transition-colors">
             Felhasználási feltételek
           </Link>
         </div>

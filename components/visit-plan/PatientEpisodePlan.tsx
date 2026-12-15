@@ -18,6 +18,7 @@ interface Props {
   refreshTrigger?: number;
   focused?: boolean;
   workPhaseId?: string;
+  requestedStep?: { code: string; pool?: string };
   appointmentId?: string;
 }
 

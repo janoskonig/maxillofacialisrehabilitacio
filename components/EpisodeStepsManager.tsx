@@ -102,6 +102,7 @@ export interface EpisodeStepsManagerProps {
   dentalStatus?: DentalStatus;
   caseTitle?: string | null;
   workPhaseId?: string;
+  requestedStep?: { code: string; pool?: string };
   planner?: boolean;
   carePathwayId: string | null;
   carePathwayName?: string | null;
@@ -179,12 +180,13 @@ export function EpisodeStepsManager({
   refreshTrigger,
   presentation = 'editor',
   appointmentId, clinicalTreatments = [],
-  patientName, dentalStatus, caseTitle, workPhaseId, planner = false,
+  patientName, dentalStatus, caseTitle, workPhaseId, requestedStep, planner = false,
   onManageAppointments,
 }: EpisodeStepsManagerProps) {
   const { showToast, confirm } = useToast();
   const [expanded, setExpanded] = useState(true);
   const [editingPlan, setEditingPlan] = useState(false);
+  const [stepTarget, setStepTarget] = useState(requestedStep);
   const [requestedPhase, setRequestedPhase] = useState(workPhaseId);
   const [returnVisitId, setReturnVisitId] = useState<string>();
   const [compactList, setCompactList] = useState(false);
@@ -617,6 +619,7 @@ export function EpisodeStepsManager({
     focusPalette();
   };
   const startEditing=(visitId?:string)=>{
+    setStepTarget(undefined);
     setRequestedPhase(undefined);
     if(visitId)activateVisit(visitId);
     setEditingPlan(true);
@@ -642,14 +645,29 @@ export function EpisodeStepsManager({
     status={dentalStatus} patientName={patientName || 'Beteg'}
     visit={editingPlan ? plannerVisits.find(v => v.id === board.activeVisitId) : undefined}
   />;
-  const linkedVisit = requestedPhase && board.groups.find(g => g.phases.some(p => p.id === requestedPhase))?.visit.id;
+  const matchingVisits = stepTarget ? visibleGroups.filter(group => group.primaries.some(p =>
+    p.status === 'pending' && p.stepCode === stepTarget.code && (!stepTarget.pool || p.pool === stepTarget.pool)
+  )) : [];
+  const linkedVisit = requestedPhase
+    ? visibleGroups.find(g => g.phases.some(p => p.id === requestedPhase && p.status !== 'skipped'))?.visit.id
+    : matchingVisits.length === 1 ? matchingVisits[0].visit.id : undefined;
   if (board.loadError) return <div role="alert" className="rounded-xl border p-4 text-sm">
     {board.loadError} <button type="button" className="min-h-11 underline" onClick={()=>void board.reload()}>Újrapróbálás</button>
   </div>;
-  if (!board.loading && requestedPhase && !linkedVisit) {
+  if (!board.loading && (requestedPhase || stepTarget) && !linkedVisit) {
     return <div role="alert" className="card my-4 text-sm">
-      A kiválasztott munkafázis nem található a kezelés alkalmai között.
-      <button type="button" className="ml-3 text-medical-primary underline" onClick={() => setRequestedPhase(undefined)}>Teljes terv megnyitása</button>
+      {matchingVisits.length > 1 ? <>
+        <p>Több alkalomhoz tartozik ilyen munkafázis. Válassza ki a kívánt alkalmat.</p>
+        {matchingVisits.map(group => (
+          <button key={group.visit.id} type="button" className="btn-secondary m-1" onClick={() => {
+            setStepTarget(undefined);
+            setReturnVisitId(group.visit.id);
+          }}>
+            {visibleGroups.indexOf(group) + 1}. alkalom {group.visit.label}
+          </button>
+        ))}
+      </> : 'A kiválasztott munkafázis nem található a kezelés alkalmai között.'}
+      <button type="button" className="ml-3 text-medical-primary underline" onClick={() => { setRequestedPhase(undefined); setStepTarget(undefined); }}>Teljes terv megnyitása</button>
     </div>;
   }
   if (presentation === 'workspace' && !editingPlan && canPlan && !appointmentId && rebookVisitId === undefined && !compactList && !board.loading) {

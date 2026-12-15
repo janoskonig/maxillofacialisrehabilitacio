@@ -8,6 +8,7 @@ import { CapacityForecastChart } from '@/components/charts/CapacityForecastChart
 import { IntakeWaitingList } from '@/components/widgets/IntakeRecommendationBadge';
 import { ObstacleWaitingList } from '@/components/ObstacleWaitingList';
 import { TreatmentPlannerLauncher } from '@/components/TreatmentPlannerLauncher';
+import { buildWorklistUrl } from '@/lib/build-worklist-url';
 import { AppShell } from '@/components/layout/AppShell';
 import { BarChart3, ClipboardList, PauseCircle, TrendingUp } from 'lucide-react';
 
@@ -22,6 +23,7 @@ type Tab = (typeof tabs)[number]['id'];
 export default function TreatmentPlansPage() {
   const router = useRouter();
   const [user, setUser] = useState<(AuthUser & { restrictedView?: boolean }) | null>(null);
+  const [linkFailed, setLinkFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<Tab>('waiting');
 
@@ -46,6 +48,25 @@ export default function TreatmentPlansPage() {
       .finally(() => setLoading(false));
   }, [router]);
 
+  // Older bookmarks have an episode ID only. Resolve its owner after authentication.
+  useEffect(() => {
+    if (!user) return;
+    const query = new URLSearchParams(window.location.search);
+    const id = query.get('episodeId');
+    if (!id) return;
+    const controller = new AbortController();
+    fetch('/api/episodes/' + encodeURIComponent(id), { credentials: 'include', signal: controller.signal })
+      .then(async res => res.ok ? (await res.json()).episode : null)
+      .then(episode => {
+        if (controller.signal.aborted) return;
+        if (episode?.id !== id || !episode.patientId) { setLinkFailed(true); return; }
+        router.replace(buildWorklistUrl(episode.patientId, id, query.get('stepCode') || '',
+          query.get('pool') || 'work', query.get('workPhaseId')));
+      })
+      .catch(() => { if (!controller.signal.aborted) setLinkFailed(true); });
+    return () => controller.abort();
+  }, [router, user]);
+
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-screen">
@@ -57,7 +78,8 @@ export default function TreatmentPlansPage() {
   if (!user) return null;
 
   return (
-    <AppShell title="Kezelési tervek" backTo="/" maxWidth="xl">
+    <AppShell authenticatedUser={user} title="Kezelési tervek" backTo="/" maxWidth="xl">
+      {linkFailed && <p role="alert">A hivatkozott kezelés nem elérhető. Válasszon kezelést a tervezőben.</p>}
       <div className="space-y-4">
         {user.role !== 'beutalo_orvos' && !user.restrictedView && <TreatmentPlannerLauncher />}
         <nav className="grid grid-cols-4 border-b border-gray-200 dark:border-gray-800 sm:flex" aria-label="Kezelési tervek nézetei">

@@ -48,14 +48,14 @@ export function StatCard({ label, value, delta, icon: Icon, tone = 'primary', cl
       <span className={`absolute left-0 top-0 h-full w-1 ${ACCENT[tone]}`} aria-hidden />
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <p className="text-body-sm font-semibold text-gray-500 dark:text-gray-400 truncate">{label}</p>
+          <p className="text-body-sm font-semibold text-gray-500 dark:text-gray-400 break-words">{label}</p>
           <p className="mt-1 text-2xl md:text-3xl font-bold tabular-nums text-gray-900 dark:text-gray-50 leading-none">
             {value}
           </p>
           {delta && <p className={`mt-1.5 text-xs font-medium ${DELTA_COLOR[tone]}`}>{delta}</p>}
         </div>
         {Icon && (
-          <div className={`flex-shrink-0 p-2 rounded-lg ${ICON_WRAP[tone]}`}>
+          <div className={`hidden sm:block flex-shrink-0 p-2 rounded-lg ${ICON_WRAP[tone]}`}>
             <Icon className="w-5 h-5" />
           </div>
         )}

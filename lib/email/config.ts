@@ -38,6 +38,8 @@ export interface EmailAttachment {
 }
 
 export interface SendEmailOptions {
+  /** Distinguish an intentional skip from successful submission to SMTP. */
+  onSkipped?: (reason: 'blocked' | 'dry_run') => void;
   to: string | string[];
   subject: string;
   html: string;
@@ -170,12 +172,14 @@ export async function sendEmail(options: SendEmailOptions): Promise<void> {
   if (options.patientId) {
     const contactAllowed = await canContactPatient(options.patientId);
     if (!contactAllowed) {
+      options.onSkipped?.('blocked');
       console.warn(`[Email] Betegnek szánt levél kihagyva (nem kontaktálható): patientId=${options.patientId}`);
       return;
     }
   }
 
   if (isEmailDryRun()) {
+    options.onSkipped?.('dry_run');
     const to = Array.isArray(options.to) ? options.to.join(', ') : options.to;
     console.log(`[Email DRY-RUN] NEM küldött levél — to=${to} subject="${options.subject}"`);
     return;

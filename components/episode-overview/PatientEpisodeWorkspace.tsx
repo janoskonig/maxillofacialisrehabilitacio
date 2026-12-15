@@ -43,13 +43,15 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
   const [selected,setSelected]=useState<string|null>(initialEpisodeId??null),[loading,setLoading]=useState(true),[error,setError]=useState('');
   const [editing,setEditing]=useState(initiallyEditing),[creating,setCreating]=useState(initiallyCreating),[clinicalAction,setClinicalAction]=useState<'register'|'status'>('register'),[registering,setRegistering]=useState(false),[registrationDirty,setRegistrationDirty]=useState(false),[registrationSaving,setRegistrationSaving]=useState(false),[planRefresh,setPlanRefresh]=useState(0);
   const [creationState,setCreationState]=useState(idle),[contextState,setContextState]=useState(idle),[clinicalState,setClinicalState]=useState(idle),[planState,setPlanState]=useState(idle),[records,setRecords]=useState<Record<string,EpisodeTreatmentPlanRecord>>({});
-  const dirty=creationState.dirty||contextState.dirty||clinicalState.dirty||planState.dirty||registrationDirty;
+  const [ohipDirty,setOhipDirty]=useState(false);
+  const dirty=ohipDirty||creationState.dirty||contextState.dirty||clinicalState.dirty||planState.dirty||registrationDirty;
   const saving=creationState.saving||contextState.saving||clinicalState.saving||planState.saving||registrationSaving;
   const canEdit=role==='admin'||role==='fogpótlástanász';
   const [appointmentId,setAppointmentId]=useState(initialAppointmentId);
   const [settingsRevision,setSettingsRevision]=useState(0);
   const [editContext, setEditContext]=useState(false);
   const {episode:active,issue}=resolveTreatment(episodes,selected,appointmentId,data?.appointments);
+  useEffect(()=>{setOhipDirty(false);},[active?.id]);
   async function navigate(href:string){if(await canLeave())router.push(href);}
   const load=useCallback(async(signal?:AbortSignal)=>{
     const [profile,ep,clinical]=await Promise.all([read<{patient:Patient}>(`/api/patients/${patientId}`,signal),read<{episodes:PatientEpisode[]}>(`/api/patients/${patientId}/episodes`,signal),read<ClinicalWorkspace>(`/api/patients/${patientId}/prosthesis-lifecycle`,signal)]);
@@ -168,7 +170,7 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
         <Link className="mt-3 inline-block text-sm font-medium underline" href={episodeOverviewHref(patientId,active.id)} onClick={async e=>{e.preventDefault();if(await canLeave())router.push(episodeOverviewHref(patientId,active.id));}}>Kezelési terv megnyitása</Link>
       </section>
       <EpisodeClinicalReviewPanel key={`clinical-${active.id}`} patientId={patientId} episodeId={active.id} canEdit={['admin','fogpótlástanász','beutalo_orvos'].includes(role)} states={data.states} onStateChange={setClinicalState} onSaved={()=>{void refreshEpisodes();}}/>
-      <details className="rounded-2xl border bg-white p-4 dark:border-slate-700 dark:bg-slate-950"><summary className="cursor-pointer text-sm font-medium">Életminőség-felmérések · OHIP-14</summary><div className="mt-3"><OHIP14Section key={`ohip-${active.id}`} patientId={patientId} episodeId={active.id} isViewOnly={!canEdit}/></div></details>
+      <details className="rounded-2xl border bg-white p-4 dark:border-slate-700 dark:bg-slate-950"><summary className="cursor-pointer text-sm font-medium">Életminőség-felmérések · OHIP-14</summary><div className="mt-3"><OHIP14Section key={`ohip-${active.id}`} patientId={patientId} episodeId={active.id} isViewOnly={!canEdit} onDirtyChange={setOhipDirty}/></div></details>
 
     </>:<>
       <div id="kezelesi-terv" className="min-w-0 scroll-mt-24 space-y-4">

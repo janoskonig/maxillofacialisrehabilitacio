@@ -207,7 +207,7 @@ function CookiePreferences({ inHeader = false }: { inHeader?: boolean }) {
   }
 
   return (
-    <div className="fixed bottom-0 left-0 right-0 z-[9999] p-4 max-md:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px)+0.25rem)]">
+    <div role="region" aria-label="Sütik és adatvédelem" className="bg-gray-50 p-3 dark:bg-gray-950">
       {choices}
     </div>
   );

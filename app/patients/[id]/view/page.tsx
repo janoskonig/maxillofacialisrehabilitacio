@@ -12,7 +12,7 @@ import { calendarVisitHref, visitTime } from '@/lib/appointment-navigation';
 import { getCurrentUser, type AuthUser } from '@/lib/auth';
 import type { Patient, PatientStageEntry } from '@/lib/types';
 import { canNavigateAway } from '@/hooks/useUnsavedNavigation';
-import { AppShell } from '@/components/layout/AppShell';
+import { AppShell, type BeforeLeave } from '@/components/layout/AppShell';
 import { PatientHeaderBar } from '@/components/PatientHeaderBar';
 import { PatientOverviewTab } from '@/components/PatientOverviewTab';
 import { treatmentPlannerHref, treatmentWorkspaceHref } from '@/lib/treatment-workspace';
@@ -103,7 +103,9 @@ function PatientView() {
   const highlightDocumentId = searchParams.get('documentId');
   const [patient, setPatient] = useState<Patient | null>(null);
   const [loading, setLoading] = useState(true);
-  const [patientEmail, setPatientEmail] = useState<string | null>(null);
+  const beforeLeave = useRef<BeforeLeave | null>(null);
+  const [completenessRevision, setCompletenessRevision] = useState(0);
+  const refreshCompleteness = useCallback(() => setCompletenessRevision(value => value + 1), []);
   const [activeTab, setActiveTab] = useState<TabType>('attekintes');
   // A közvetlenül megnyitott fülek előtt ne induljon el az áttekintés összes lekérése.
   const [loadedTabs, setLoadedTabs] = useState<Set<TabType>>(new Set());
@@ -142,7 +144,6 @@ function PatientView() {
           const data = await response.json();
           if (signal.aborted) return;
           setPatient(data.patient);
-          setPatientEmail(data.patient?.email || null);
           setAuthenticatedUser(user);
         } catch (error) {
           if (signal.aborted) return;
@@ -308,6 +309,7 @@ function PatientView() {
   return (
     <AppShell
       title="Betegkarton"
+      beforeLeaveRef={beforeLeave}
       authenticatedUser={authenticatedUser}
       backTo="/patients"
       maxWidth="xl"
@@ -321,10 +323,11 @@ function PatientView() {
         patient={patient}
         currentStage={stages.data?.timeline?.currentStage ?? null}
         canSeeRegistration={userRole !== 'technikus'}
-        canSeeNextStep={isSchedulingRole && !selectedAppointment}
+        canSeeNextStep={canPlan}
+        completenessRevision={completenessRevision}
         episodeId={episodeContextId}
         onImpersonate={userRole === 'admin' ? handleImpersonate : undefined}
-        onEditDetails={() => handleTabChange('torzsadatok')}
+        onEditDetails={userRole === 'technikus' && activeTab === 'attekintes' ? undefined : () => handleTabChange('torzsadatok')}
         onOpenPlan={isSchedulingRole ? () => navigate(treatmentHref + '#kezelesi-terv') : undefined}
         canAssignDoctor={userRole === 'admin' || userRole === 'fogpótlástanász'}
         onGoToScheduling={openScheduling}
@@ -375,6 +378,8 @@ function PatientView() {
             unsavedChangesRef={unsaved}
             patient={patient}
             isViewOnly={userRole === 'technikus'}
+            beforeLeaveRef={beforeLeave}
+            onCompletenessChange={refreshCompleteness}
             onSave={handleSavePatient}
             onPatientRefreshed={handleSavePatient}
             onCancel={handleBack}
@@ -390,7 +395,7 @@ function PatientView() {
           <PatientCommunicationTab
             patientId={patient.id}
             patientName={patient.nev || null}
-            patientEmail={patientEmail}
+            patientEmail={patient.email || null}
             userRole={userRole}
           />
         )}
@@ -400,6 +405,8 @@ function PatientView() {
             unsavedChangesRef={unsaved}
             patient={patient}
             isViewOnly={userRole === 'technikus'}
+            beforeLeaveRef={beforeLeave}
+            onCompletenessChange={refreshCompleteness}
             onSave={handleSavePatient}
             onPatientRefreshed={handleSavePatient}
             onCancel={handleBack}

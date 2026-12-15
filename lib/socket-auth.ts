@@ -1,4 +1,5 @@
 import { jwtVerify } from 'jose';
+import { isPortalAccountActive } from './patient-portal-auth';
 import { getDbPool } from './db';
 
 const JWT_SECRET = new TextEncoder().encode(
@@ -58,12 +59,13 @@ export async function verifySocketAuth(
       try {
         const { payload } = await jwtVerify(patientSession, JWT_SECRET);
         
-        if (payload.type === 'patient_portal' && payload.patientId) {
+        if (payload.type === 'patient_portal' && typeof payload.patientId === 'string'
+            && await isPortalAccountActive(payload.patientId)) {
           return {
-            userId: payload.patientId as string,
+            userId: payload.patientId,
             email: '',
             userType: 'patient',
-            patientId: payload.patientId as string,
+            patientId: payload.patientId,
           };
         }
       } catch {

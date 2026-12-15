@@ -50,7 +50,7 @@ export interface CancelAppointmentDialogProps {
   onPlainCancel: () => Promise<OperationResult>;
   onCancelWithOffer: (params: CancelWithOfferParams) => Promise<OperationResult>;
   /** Sikeres művelet után (a hívó pl. alert-et mutat). */
-  onDone?: (mode: CancelMode) => void;
+  onDone?: (mode: CancelMode, notifications?: OperationResult['notifications']) => void;
 }
 
 const MAX_ALTERNATIVES = 3;
@@ -184,7 +184,8 @@ export function CancelAppointmentDialog({
             })
           : await onPlainCancel();
       if (result.success) {
-        onDone?.(mode);
+        if (result.notifications) onDone?.(mode, result.notifications);
+        else onDone?.(mode);
         onClose();
       } else {
         setError(result.error || 'Hiba történt a lemondáskor');
@@ -262,7 +263,7 @@ export function CancelAppointmentDialog({
             >
               <div className="font-medium text-gray-900 dark:text-gray-100">Csak lemondás</div>
               <div className="text-xs text-gray-600 dark:text-gray-400 mt-0.5">
-                A beteg és a fogpótlástanász e-mail értesítést kap, az időpont felszabadul.
+                Az időpont felszabadul. Az e-mailes értesítés eredménye mentés után látható.
               </div>
             </button>
             <button

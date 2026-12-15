@@ -299,7 +299,10 @@ export function usePatientThread({
   };
 
   const handleSendMessage = async (quickReply?: string) => {
-    if (!key || !patientId || !viewerId || !isActive()) return;
+    if (!key || !patientId || !viewerId || !isActive()) {
+      if (quickReply !== undefined) throw new Error('A beszélgetés már nem aktív.');
+      return;
+    }
     const text = (quickReply ?? newMessage).trim();
     const images = quickReply === undefined ? pendingImages.images : [];
     if (!text && !images.length) return;
@@ -329,7 +332,12 @@ export function usePatientThread({
     updateRows(prev => [...prev, ...batch.map(({ row, file }) =>
       file ? { ...row, message: [row.message, file.name].filter(Boolean).join('\n') } : row,
     )]);
-    for (const job of batch) await submit(job);
+    for (const job of batch) {
+      await submit(job);
+      // The retry bubble retains the uploaded marker. Let the requesting
+      // dialog distinguish a successful upload from a failed chat delivery.
+      if (quickReply !== undefined && !job.saved) throw new Error('Az üzenet küldése sikertelen.');
+    }
   };
 
   const retryFailedMessage = async (failed: PatientThreadMessage) => {

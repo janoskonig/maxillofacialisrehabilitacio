@@ -9,23 +9,23 @@ export function ToastContainer() {
 
   return (
     <>
-      {toasts.map((toast, index) => (
+      {toasts.length > 0 && (
         <div
-          key={toast.id}
-          style={{
-            bottom: `calc(${16 + index * 80}px + var(--toast-clearance, 0px))`,
-          }}
-          className="fixed right-2 sm:right-4 left-2 sm:left-auto z-[60] max-w-sm sm:max-w-md"
+          style={{ bottom: 'calc(max(var(--form-bottom-inset, 0px), var(--toast-clearance, 0px)) + 12px)' }}
+          className="fixed right-2 sm:right-4 left-2 sm:left-auto z-[60] max-w-md grid gap-2 max-h-[45dvh] overflow-y-auto"
         >
-          <Toast
-            message={toast.message}
-            type={toast.type}
-            isVisible={true}
-            onClose={() => removeToast(toast.id)}
-            duration={toast.duration}
-          />
+          {toasts.map(toast => (
+            <Toast
+              key={toast.id}
+              message={toast.message}
+              type={toast.type}
+              isVisible
+              onClose={() => removeToast(toast.id)}
+              duration={toast.duration}
+            />
+          ))}
         </div>
-      ))}
+      )}
       {confirmDialog && (
         <ConfirmDialog
           message={confirmDialog.message}

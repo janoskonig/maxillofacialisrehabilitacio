@@ -50,6 +50,8 @@ export interface CreateAppointmentParams {
   workPhaseId?: string | null;
   /** Planner snapshot. null means no pending appointment, omitted keeps legacy rebooking. */
   expectedAppointmentId?: string | null;
+  /** Staff API bookings recheck eligibility even without a planner snapshot. */
+  requireActivePatient?: boolean;
   /** Canonical recall task linked atomically to this control appointment. */
   recallTaskId?: string | null;
 }
@@ -157,7 +159,7 @@ export async function createAppointment(
     //    A `FOR KEY SHARE` pontosan az a zár, amit az FK úgyis felvesz, tehát ez
     //    sorrendet állít anélkül, hogy bármilyen új blokkolást vezetne be.
     const plannerBooking = expectedAppointmentId !== undefined;
-    if (plannerBooking) {
+    if (plannerBooking || params.requireActivePatient) {
       // A KEY SHARE nem védené a halal_datum mezőt a tranzakció végéig.
       const patient = await client.query('SELECT halal_datum FROM patients WHERE id = $1 FOR SHARE', [patientId]);
       if (!patient.rows.length) {

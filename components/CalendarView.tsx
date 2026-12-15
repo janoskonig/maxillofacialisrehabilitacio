@@ -2,33 +2,16 @@
 
 import { clinicDay } from '@/lib/appointment-navigation';
 import { useState, useEffect, useMemo, useRef } from 'react';
-import Link from 'next/link';
-import { format, startOfMonth, endOfMonth, addMonths, subMonths, addWeeks, subWeeks, addDays, subDays, startOfWeek, endOfWeek, eachDayOfInterval, isSameMonth, isToday, isSameDay } from 'date-fns';
+import { format, startOfMonth, endOfMonth, addMonths, subMonths, addWeeks, subWeeks, addDays, subDays, startOfWeek, endOfWeek, eachDayOfInterval, isSameMonth, isSameDay } from 'date-fns';
 import { hu } from 'date-fns/locale';
-import { Calendar, ChevronLeft, ChevronRight, Calendar as CalendarIcon, Settings as SettingsIcon } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Calendar as CalendarIcon } from 'lucide-react';
 import { MonthView } from './MonthView';
 import { WeekView } from './WeekView';
 import { DayView } from './DayView';
 import { CalendarFilters } from './CalendarFilters';
-import { getAppointmentStatusDisplay } from '@/lib/appointment-status-display';
+import { calendarStatuses, clinicToday, type CalendarAppointment as Appointment } from '@/lib/calendar-view';
 
 type ViewType = 'month' | 'week' | 'day';
-
-interface Appointment {
-  id: string;
-  startTime: string;
-  previousStartTime?: string | null;
-  timePrecision?:'day'|'exact'|null;
-  patientName: string | null;
-  patientTaj: string | null;
-  dentistEmail: string;
-  dentistName?: string | null;
-  appointmentStatus?: 'cancelled_by_doctor' | 'cancelled_by_patient' | 'completed' | 'no_show' | null;
-  isLate?: boolean;
-  cim?: string | null;
-  teremszam?: string | null;
-  appointmentType?: 'elso_konzultacio' | 'munkafazis' | 'kontroll' | null;
-}
 
 interface CalendarViewProps {
   onAppointmentClick?: (appointment: Appointment) => void;
@@ -230,7 +213,7 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
     }
   };
 
-  if (loading && appointments.length === 0) {
+  if (loading && !ready) {
     return (
       <div className="card p-8 text-center">
         <CalendarIcon className="w-12 h-12 text-gray-400 dark:text-gray-600 mx-auto mb-4 animate-pulse" />
@@ -271,7 +254,7 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
 
         <div className="flex items-center gap-2 flex-wrap min-w-0">
           {/* View type switcher */}
-          <div className="flex rounded-lg border border-gray-300 dark:border-gray-700 divide-x divide-gray-300 dark:divide-gray-700 overflow-hidden flex-1 sm:flex-initial">
+          <div className="flex rounded-lg border border-gray-300 dark:border-gray-700 divide-x divide-gray-300 dark:divide-gray-700 overflow-hidden basis-full sm:basis-auto sm:flex-initial">
             <button
               aria-pressed={viewType === 'month'} onClick={() => setViewType('month')}
               className={`min-h-11 flex-1 px-3 py-1.5 text-sm font-medium transition-colors ${
@@ -330,6 +313,7 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
         </div>
       </div>
 
+      {loading && <p role="status" className="p-3 text-center">Időpontok betöltése…</p>}
       {missing && <p role="status">A hivatkozott időpont ebben a nézetben nem található.</p>}
       {/* Error message */}
       {error && (
@@ -347,18 +331,6 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
             onDateClick={handleDateClick}
           />
           <CalendarLegend />
-          <Link
-            href="/settings"
-            className="card !p-3 flex items-center gap-2 hover:border-medical-primary/30 transition-colors"
-          >
-            <span className="p-1.5 rounded-md bg-medical-primary/10 text-medical-primary flex-shrink-0">
-              <SettingsIcon className="w-4 h-4" />
-            </span>
-            <span className="text-xs leading-snug text-gray-600 dark:text-gray-400">
-              <span className="font-semibold text-gray-800 dark:text-gray-200">Google Naptár szinkron</span>
-              <br />beállítása a Beállításokban
-            </span>
-          </Link>
         </aside>
 
         <div className="min-w-0">
@@ -432,7 +404,7 @@ function MiniMonth({
       <div className="grid grid-cols-7 gap-0.5">
         {days.map((day, i) => {
           const inMonth = isSameMonth(day, currentDate);
-          const today = isToday(day);
+          const today = isSameDay(day, clinicToday());
           const selected = isSameDay(day, currentDate);
           const has = (appointmentsByDate[format(day, 'yyyy-MM-dd')] || []).length > 0;
           return (
@@ -463,13 +435,7 @@ function MiniMonth({
 
 // Státusz-jelmagyarázat a naptár-blokkok színkódjához (az egységes display-helperből).
 function CalendarLegend() {
-  const items = [
-    getAppointmentStatusDisplay(null, false),
-    getAppointmentStatusDisplay('completed'),
-    getAppointmentStatusDisplay(null, true),
-    getAppointmentStatusDisplay('no_show'),
-    getAppointmentStatusDisplay('cancelled_by_doctor'),
-  ];
+  const items = calendarStatuses;
   return (
     <div className="card !p-3">
       <p className="text-xs font-bold text-gray-700 dark:text-gray-300 mb-2">Jelmagyarázat</p>

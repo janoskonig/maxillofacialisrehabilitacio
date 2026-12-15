@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useRef } from 'react';
 import { Loader2, AlertTriangle } from 'lucide-react';
 import { Patient } from '@/lib/types';
 import { Section } from '../mobile/PatientFormSectionNavigation';
@@ -41,6 +42,26 @@ export function StickySubmitBar({
   autoSaveError = null,
   onRetryAutoSave,
 }: StickySubmitBarProps) {
+  const barRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const bar = barRef.current;
+    if (!bar) return;
+    const root = document.documentElement;
+    const measure = () => {
+      const height = Math.max(0, window.innerHeight - bar.getBoundingClientRect().top);
+      root.style.setProperty('--form-bottom-inset', height + 'px');
+    };
+    measure();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    observer?.observe(bar);
+    window.addEventListener('resize', measure);
+    return () => {
+      window.removeEventListener('resize', measure);
+      observer?.disconnect();
+      root.style.removeProperty('--form-bottom-inset');
+    };
+  }, []);
+
   const hasError = autoSaveError !== null && !isSaving && !isAutoSaving;
 
   if (scoped) {
@@ -69,7 +90,8 @@ export function StickySubmitBar({
 
   return (
     <div
-      className={`fixed left-0 right-0 z-[55] backdrop-blur-sm px-3 sm:px-6 md:px-8 max-md:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] md:bottom-0 pb-[env(safe-area-inset-bottom,0px)] ${
+      ref={barRef}
+      className={`fixed left-0 md:left-60 right-0 z-[55] backdrop-blur-sm px-3 sm:px-6 md:px-8 max-md:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] md:bottom-0 pb-[env(safe-area-inset-bottom,0px)] ${
         hasError
           ? 'bg-red-50/95 dark:bg-red-950/90 border-t-2 border-red-400 dark:border-red-600 shadow-[0_-4px_12px_-2px_rgba(220,38,38,0.15)]'
           : 'bg-white/95 dark:bg-gray-900/95 border-t border-gray-200 dark:border-gray-800 shadow-[0_-4px_12px_-2px_rgba(0,0,0,0.06)]'
@@ -158,6 +180,7 @@ export function StickySubmitBar({
           <button
             type="button"
             onClick={handleCancel}
+            disabled={isSaving || isAutoSaving}
             className="btn-secondary text-xs sm:text-sm px-3 sm:px-5 py-2 sm:py-2.5 mobile-touch-target flex-1 sm:flex-none"
             data-patient-form-cancel
           >

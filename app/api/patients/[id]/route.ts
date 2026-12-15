@@ -206,7 +206,8 @@ async function executePatientUpdate(
   userEmail: string,
   ifMatch: string | null,
   correlationId: string,
-  scope: 'profile' | 'documents' | null
+  scope: 'profile' | 'documents' | null,
+  changeDeathDate: boolean
 ): Promise<PatientUpdateResult> {
   const casToken = ifMatch ? parseLockToken(ifMatch) : null;
   if (ifMatch && !casToken) {
@@ -242,7 +243,7 @@ async function executePatientUpdate(
       ['torvenyesKepviseloKapcsolat','torvenyes_kepviselo_kapcsolat'],
       ['torvenyesKepviseloEmail','torvenyes_kepviselo_email'],
     ] as const;
-    const selected = scope==='profile' ? profileColumns.filter(([key])=>patient[key]!==undefined) : [];
+    const selected = scope==='profile' ? profileColumns.filter(([key]) => patient[key] !== undefined && (key !== 'halalDatum' || changeDeathDate)) : [];
     const assignments = selected.map(([,column],i)=>`${column}=$${i+4},`).join(' ');
     const casResult = scope ? await client.query(
       `UPDATE patients SET ${assignments} updated_by=$2, updated_at=GREATEST(
@@ -252,7 +253,7 @@ async function executePatientUpdate(
           AND ${SKIP_UPDATED_AT_TRIGGER}
        RETURNING updated_at`, [patientId,userEmail,casToken,...selected.map(([key])=>patient[key]||null)]
     ) : await client.query(
-      `UPDATE patients SET nev=$2, taj=$3, telefonszam=$4, szuletesi_datum=$5, nem=$6, email=$7, cim=$8, varos=$9, iranyitoszam=$10, kezeleoorvos=$11, kezeleoorvos_intezete=$12, felvetel_datuma=$13, halal_datum=$14, torvenyes_kepviselo_nev=$15, torvenyes_kepviselo_kapcsolat=$16, torvenyes_kepviselo_email=$17,
+      `UPDATE patients SET nev=$2, taj=$3, telefonszam=$4, szuletesi_datum=$5, nem=$6, email=$7, cim=$8, varos=$9, iranyitoszam=$10, kezeleoorvos=$11, kezeleoorvos_intezete=$12, felvetel_datuma=$13, halal_datum=CASE WHEN $20::boolean THEN $14::date ELSE halal_datum END, torvenyes_kepviselo_nev=$15, torvenyes_kepviselo_kapcsolat=$16, torvenyes_kepviselo_email=$17,
              updated_at = GREATEST(
                date_trunc('milliseconds', clock_timestamp()),
                date_trunc('milliseconds', updated_at) + interval '1 millisecond'
@@ -262,7 +263,7 @@ async function executePatientUpdate(
           AND ($19::timestamptz IS NULL OR updated_at IS NULL OR date_trunc('milliseconds', updated_at) = $19::timestamptz)
           AND ${SKIP_UPDATED_AT_TRIGGER}
        RETURNING updated_at`,
-      [patientId, patient.nev, patient.taj||null, patient.telefonszam||null, patient.szuletesiDatum||null, patient.nem||null, patient.email||null, patient.cim||null, patient.varos||null, patient.iranyitoszam||null, patient.kezeleoorvos||null, patient.kezeleoorvosIntezete||null, patient.felvetelDatuma||null, patient.halalDatum||null, patient.torvenyesKepviseloNev||null, patient.torvenyesKepviseloKapcsolat||null, patient.torvenyesKepviseloEmail||null, userEmail, casToken]
+      [patientId, patient.nev, patient.taj||null, patient.telefonszam||null, patient.szuletesiDatum||null, patient.nem||null, patient.email||null, patient.cim||null, patient.varos||null, patient.iranyitoszam||null, patient.kezeleoorvos||null, patient.kezeleoorvosIntezete||null, patient.felvetelDatuma||null, patient.halalDatum||null, patient.torvenyesKepviseloNev||null, patient.torvenyesKepviseloKapcsolat||null, patient.torvenyesKepviseloEmail||null, userEmail, casToken, changeDeathDate]
     );
     // A skip-flag tranzakció-lokális: a gyermektáblák írása előtt vissza kell adni
     // a triggernek a saját dolgát.
@@ -289,7 +290,7 @@ async function executePatientUpdate(
     // recall/egyéb epizódfeladatot és nyitott ütemezési szándékot ugyanebben
     // a tranzakcióban lezárunk. A DB-trigger ugyanezt az invariánst védi a
     // nem alkalmazáson keresztüli írásoknál; a művelet idempotens.
-    if (scope !== 'documents' && patient.halalDatum) {
+    if (changeDeathDate && patient.halalDatum) {
       await closePatientCareOnDeath(client, patientId);
     }
 
@@ -368,6 +369,7 @@ async function executePatientUpdate(
 
 function normalizeDate(val: unknown): string {
   if (!val) return '';
+  if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val)) return val;
   try {
     const date = new Date(val as string);
     if (isNaN(date.getTime())) return String(val).trim();
@@ -786,13 +788,13 @@ export const PUT = authedHandler(async (req, { auth, params, correlationId }) =>
     const patientId = params.id;
 
     const body = await req.json();
+    if (auth.role === 'technikus') {
+      return NextResponse.json({ error: 'A betegkarton csak olvasható.' }, { status: 403 });
+    }
     const parsed = patientSchema.parse(body);
     const scope = req.headers.get('x-patient-section');
     if (scope !== null && scope !== 'profile' && scope !== 'documents') {
       return NextResponse.json({error:'Érvénytelen kartonrész.'},{status:400});
-    }
-    if (scope && auth.role==='technikus') {
-      return NextResponse.json({error:'A klinikai karton nem szerkeszthető.'},{status:403});
     }
 
     const pool = getDbPool();
@@ -847,6 +849,28 @@ export const PUT = authedHandler(async (req, { auth, params, correlationId }) =>
     const permResponse = await checkEditPermission(pool, role, userEmail, oldPatient, correlationId);
     if (permResponse) return permResponse;
 
+    // Ordinary chart saves do not own this field. Even a client with a stale
+    // partial record cannot clear it by omitting the value.
+    const recordedDate = normalizeDate(oldPatient.halal_datum) || null;
+    const requestedDate = validatedPatient.halalDatum || null;
+    const changeDeathDate = scope !== 'documents' && 'halalDatum' in body && requestedDate !== recordedDate;
+    if (changeDeathDate) {
+      const confirmed = req.headers.get('x-confirmed-death-date');
+      if (saveSource !== 'manual' || !parseLockToken(ifMatch) || confirmed !== (requestedDate ?? 'clear')) {
+        return NextResponse.json({ error: 'A halálozás módosításához külön megerősítés szükséges.' }, { status: 400 });
+      }
+      const birthDate = validatedPatient.szuletesiDatum || normalizeDate(oldPatient.szuletesi_datum);
+      const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Budapest' });
+      if (requestedDate && (!/^\d{4}-\d{2}-\d{2}$/.test(requestedDate)
+        || !Number.isFinite(Date.parse(requestedDate))
+        || new Date(requestedDate).toISOString().slice(0, 10) !== requestedDate
+        || requestedDate > today || (birthDate && requestedDate < birthDate))) {
+        return NextResponse.json({ error: 'Érvénytelen halálozási dátum.' }, { status: 400 });
+      }
+    } else {
+      validatedPatient.halalDatum = recordedDate;
+    }
+
     // 5. TAJ uniqueness
     const tajResponse = await checkTajUniqueness(pool, validatedPatient.taj, oldPatient.taj, patientId, correlationId);
     if (tajResponse) return tajResponse;
@@ -859,7 +883,8 @@ export const PUT = authedHandler(async (req, { auth, params, correlationId }) =>
       userEmail,
       ifMatch,
       correlationId,
-      scope
+      scope,
+      changeDeathDate
     );
 
     if (!updateResult.ok) {

@@ -42,6 +42,9 @@ import { CancelAppointmentDialog } from './CancelAppointmentDialog';
 import type { WorklistItemBackend } from '@/lib/worklist-types';
 import { APPOINTMENT_TYPE_OPTIONS, getAppointmentTypeLabel } from '@/lib/appointment-constants';
 import { HistoricalAppointmentForm } from './HistoricalAppointmentForm';
+import { canCancelAppointment, canMoveAppointment, canDownloadCalendar, outcomePatch } from '@/lib/appointment-actions';
+import { NotificationNotice, type NotificationNoticeData } from './appointments/NotificationNotice';
+import { OutcomeCorrection } from './appointments/OutcomeCorrection';
 import { groupPatientAppointments } from '@/lib/patient-appointment-groups';
 
 interface AppointmentBookingSectionProps {
@@ -129,6 +132,9 @@ export function AppointmentBookingSection({
     deltaMs: number;
     intents: SlotIntentForCascade[];
   } | null>(null);
+  const [notice, setNotice] = useState<NotificationNoticeData | null>(null);
+  useEffect(() => { setNotice(null); }, [patientId]);
+  const [correctionReason, setCorrectionReason] = useState('');
   const [statusForm, setStatusForm] = useState<{
     appointmentStatus: AppointmentStatus | null;
     completionNotes: string;
@@ -216,7 +222,7 @@ export function AppointmentBookingSection({
       setCustomTeremszam('');
       setSelectedAppointmentType(fixedAppointmentType ?? null);
       onBooked?.(result.appointmentId);
-      alert('Időpont sikeresen lefoglalva! A fogpótlástanász értesítést kapott.');
+      alert('Időpont sikeresen lefoglalva!');
     } else {
       alert(result.error || 'Hiba történt az időpont foglalásakor');
     }
@@ -238,7 +244,7 @@ export function AppointmentBookingSection({
   const handleModifyAppointment = (appointment: Appointment) => {
     setEditingAppointment(appointment);
     setNewModifyDateTime(null);
-    setNewModifyTeremszam('');
+    setNewModifyTeremszam(appointment.teremszam ?? '');
     setNewModifyAppointmentType(appointment.appointmentType || null);
   };
 
@@ -253,12 +259,12 @@ export function AppointmentBookingSection({
       return;
     }
 
-    if (!confirm('Biztosan módosítani szeretné ezt az időpontot? A fogpótlástanász és a beteg értesítést kap.')) return;
+    if (!confirm('Biztosan módosítani szeretné ezt az időpontot?')) return;
 
     const result = await modifyAppointment(editingAppointment.id, {
       startTime: newModifyDateTime,
-      teremszam: newModifyTeremszam.trim() || null,
-      appointmentType: newModifyAppointmentType || null,
+      ...(newModifyTeremszam !== (editingAppointment.teremszam ?? '') && { teremszam: newModifyTeremszam.trim() || null }),
+      ...(newModifyAppointmentType !== (editingAppointment.appointmentType ?? null) && { appointmentType: newModifyAppointmentType }),
     });
 
     if (result.success) {
@@ -271,7 +277,7 @@ export function AppointmentBookingSection({
       setNewModifyDateTime(null);
       setNewModifyTeremszam('');
       setNewModifyAppointmentType(null);
-      alert('Időpont sikeresen módosítva! A fogpótlástanász és a beteg (ha van email-címe) értesítést kapott.');
+      setNotice({ patientId: editingAppointment.patientId, result: 'Időpont módosítva.', notifications: result.notifications });
 
       if (episodeId && deltaMs !== 0) {
         try {
@@ -323,6 +329,7 @@ export function AppointmentBookingSection({
   };
 
   const handleEditStatus = useCallback((appointment: Appointment) => {
+    setCorrectionReason('');
     setEditingStatus(appointment);
     setStatusForm({
       appointmentStatus: appointment.appointmentStatus || null,
@@ -481,30 +488,20 @@ export function AppointmentBookingSection({
       return;
     }
 
-    const goesToCancelOrNoShow =
-      statusForm.appointmentStatus === 'cancelled_by_doctor' ||
-      statusForm.appointmentStatus === 'cancelled_by_patient' ||
-      statusForm.appointmentStatus === 'no_show';
-
-    if (
-      editingStatus.appointmentStatus === 'completed' &&
-      goesToCancelOrNoShow
-    ) {
-      const ok = confirm(
-        'Az időpont korábban „sikeresen teljesült”-nek volt jelezve. ' +
-          'Lemondásra vagy „nem jelent meg” státuszra állításkor a hozzá kötött munkafázis ' +
-          '(ha van epizód kötés) visszaáll várakozóra (pending), és új időpont foglalható. Folytatod?'
-      );
-      if (!ok) return;
+    if (editingStatus.appointmentStatus === 'completed' && statusForm.appointmentStatus !== 'completed' &&
+        !correctionReason) {
+      alert('Adja meg a helyesbítés indokát.');
+      return;
     }
-
+    const patch = outcomePatch(editingStatus, { ...statusForm, correctionReason });
+    if (!Object.keys(patch).length) {
+      setEditingStatus(null);
+      return;
+    }
     const result = await updateAppointmentStatus(editingStatus.id, {
-      appointmentStatus: statusForm.appointmentStatus,
-      completionNotes: statusForm.appointmentStatus === 'completed' ? statusForm.completionNotes : null,
-      isLate: statusForm.isLate,
-      appointmentType: statusForm.appointmentType,
+      ...patch,
+      ...(editingStatus.rowVersion && { expectedVersion: editingStatus.rowVersion }),
     });
-
     if (result.success) {
       setEditingStatus(null);
       setStatusForm({
@@ -579,9 +576,11 @@ export function AppointmentBookingSection({
 
   const wrapperClass = standalone ? 'pt-2' : 'border-t pt-6 mt-6';
 
+  const noticePanel = <NotificationNotice notice={notice} dismiss={() => setNotice(null)} />;
   if (loading) {
     return (
       <div className={wrapperClass}>
+        {noticePanel}
         <p className="text-gray-500 dark:text-gray-400 text-sm">Betöltés...</p>
       </div>
     );
@@ -589,6 +588,7 @@ export function AppointmentBookingSection({
 
   return (
     <div className={wrapperClass}>
+      {noticePanel}
       {/* Modification Modal */}
       {editingAppointment && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
@@ -640,6 +640,7 @@ export function AppointmentBookingSection({
                   Időpont típusa
                 </label>
                 <select
+                  disabled={editingAppointment.isRecallLinked}
                   value={newModifyAppointmentType || ''}
                   onChange={(e) => setNewModifyAppointmentType(e.target.value as any || null)}
                   className="form-input w-full"
@@ -758,20 +759,17 @@ export function AppointmentBookingSection({
         <CancelAppointmentDialog
           appointment={cancelDialogAppointment}
           availableSlots={availableSlots}
-          canOffer={userRole === 'admin' || userRole === 'fogpótlástanász'}
+          canOffer={!cancelDialogAppointment.patientDeceased && (userRole === 'admin' || userRole === 'fogpótlástanász')}
           canCreateSlot={userRole === 'admin' || userRole === 'fogpótlástanász'}
           defaultCim={DEFAULT_CIM}
           pool={pool === 'work' && !episodeId ? 'consult' : pool}
           onClose={() => setCancelDialogAppointment(null)}
           onPlainCancel={() => cancelAppointment(cancelDialogAppointment.id)}
           onCancelWithOffer={(params) => cancelAppointmentWithOffer(cancelDialogAppointment.id, params)}
-          onDone={(mode) => {
-            alert(
-              mode === 'offer'
-                ? 'Időpont lemondva, az új ajánlat e-mailben elment a betegnek (jóváhagyásra vár).'
-                : 'Időpont sikeresen lemondva!'
-            );
-          }}
+          onDone={(mode, notifications) => setNotice({
+            patientId: cancelDialogAppointment.patientId, notifications,
+            result: mode === 'offer' ? 'Időpont lemondva. Az új ajánlat jóváhagyásra vár.' : 'Időpont lemondva.',
+          })}
         />
       )}
       {/* Status Edit Modal */}
@@ -806,18 +804,19 @@ export function AppointmentBookingSection({
                   Státusz
                 </label>
                 <select
+                  disabled={editingStatus.appointmentStatus === 'unsuccessful'}
+                  aria-label="Státusz"
                   value={statusForm.appointmentStatus || ''}
                   onChange={(e) => {
                     const value = e.target.value || null;
                     setStatusForm({
                       ...statusForm,
                       appointmentStatus: value as any,
-                      completionNotes: value === 'completed' ? statusForm.completionNotes : '',
                     });
                   }}
                   className="form-input w-full"
                 >
-                  <option value="">Nincs státusz (normál időpont)</option>
+                  <option value="" disabled={editingStatus.appointmentStatus === 'completed'}>Nincs státusz (normál időpont)</option>
                   <option value="cancelled_by_doctor">Lemondta az orvos</option>
                   <option value="cancelled_by_patient">Lemondta a beteg</option>
                   <option value="completed">Sikeresen teljesült</option>
@@ -827,20 +826,14 @@ export function AppointmentBookingSection({
                   </option>
                 </select>
               </div>
-              {editingStatus.appointmentStatus === 'completed' &&
-                (statusForm.appointmentStatus === 'cancelled_by_doctor' ||
-                  statusForm.appointmentStatus === 'cancelled_by_patient' ||
-                  statusForm.appointmentStatus === 'no_show') && (
-                  <div className="text-xs text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-2 rounded">
-                    Mentéskor a kapcsolódó munkafázis (ha az időpont epizódhoz kötött és a fázis
-                    ehhez a foglaláshoz volt kötve) <strong>pending</strong> állapotba kerül — új
-                    próba foglalható a munkalistán.
-                  </div>
-                )}
-              {statusForm.appointmentStatus === 'completed' && (
+              {editingStatus.appointmentStatus === 'completed' && statusForm.appointmentStatus !== 'completed' && (
+                <OutcomeCorrection reason={correctionReason} onChange={setCorrectionReason}
+                  releaseSlot={statusForm.appointmentStatus !== 'no_show'} />
+              )}
+              {statusForm.appointmentStatus && (
                 <div>
                   <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                    Mi történt? <span className="text-red-600 dark:text-red-300">*</span>
+                    {statusForm.appointmentStatus === 'completed' ? <>Mi történt? <span className="text-red-600 dark:text-red-300">*</span></> : 'Megjegyzés'}
                   </label>
                   <textarea
                     value={statusForm.completionNotes}
@@ -856,6 +849,7 @@ export function AppointmentBookingSection({
                   Időpont típusa
                 </label>
                 <select
+                  disabled={editingStatus.isRecallLinked}
                   value={statusForm.appointmentType || ''}
                   onChange={(e) => setStatusForm({ ...statusForm, appointmentType: e.target.value as any || null })}
                   className="form-input w-full"
@@ -1345,7 +1339,7 @@ export function AppointmentBookingSection({
                         </div>
                       )}
                       {(() => {
-                        if (appointment.isLate) {
+                        if (appointment.isLate && !appointment.appointmentStatus) {
                           return (
                             <div className="flex items-center gap-1 mt-1 text-orange-600 dark:text-orange-300">
                               <ClockIcon className="w-3 h-3" />
@@ -1409,28 +1403,31 @@ export function AppointmentBookingSection({
                         }
                         return null;
                       })()}
+                      {appointment.appointmentStatus && appointment.appointmentStatus !== 'completed' && appointment.completionNotes && (
+                        <p className="mt-1 whitespace-pre-wrap break-words text-xs">{appointment.completionNotes}</p>
+                      )}
                     </div>
                   </div>
                 </div>
                 <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
-                  <button
+                  {canDownloadCalendar(appointment) && (<button
                     onClick={() => handleDownloadCalendar(appointment.id)}
                     className="text-sm text-blue-600 dark:text-blue-300 hover:text-blue-800 flex items-center gap-1"
                     title="Naptár fájl letöltése"
                   >
                     <Download className="w-4 h-4" />
                     .ics
-                  </button>
+                  </button>)}
                   {!isViewOnly && (userRole === 'beutalo_orvos' || userRole === 'admin' || userRole === 'fogpótlástanász') && (
                     <>
-                      <button
+                      {canMoveAppointment(appointment) && (<button
                         onClick={() => handleModifyAppointment(appointment)}
                         className="text-sm text-blue-600 dark:text-blue-300 hover:text-blue-800 flex items-center gap-1"
                         title="Időpont módosítása"
                       >
                         <Edit2 className="w-4 h-4" />
                         Módosítás
-                      </button>
+                      </button>)}
                       {appointment.episodeId && (
                         <button
                           onClick={() => handleOpenReassign(appointment)}
@@ -1480,14 +1477,14 @@ export function AppointmentBookingSection({
                         className="px-2 py-1 text-xs text-teal-800 hover:bg-teal-100 rounded dark:text-teal-200 dark:hover:bg-teal-950">
                         Vizitdokumentáció
                       </Link>}
-                      <button
+                      {canCancelAppointment(appointment) && (<button
                         onClick={() => handleCancelAppointment(appointment)}
                         className="text-sm text-red-600 dark:text-red-300 hover:text-red-800 flex items-center gap-1"
                         title="Időpont lemondása (opcionálisan új ajánlattal)"
                       >
                         <X className="w-4 h-4" />
                         Lemondás
-                      </button>
+                      </button>)}
                     </>
                   )}
                 </div>

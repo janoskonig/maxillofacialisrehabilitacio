@@ -1,8 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { canNavigateAway } from '@/hooks/useUnsavedNavigation';
-import { useRouter } from 'next/navigation';
 import { Search, UserRound, CornerDownLeft } from 'lucide-react';
 import { visibleGroups, visibleFooter, type Role } from '@/lib/navigation';
 import { useModalA11y } from '@/hooks/useModalA11y';
@@ -24,6 +22,7 @@ interface PaletteItem {
 
 interface CommandPaletteProps {
   role: Role;
+  onNavigate: (path: string) => void;
 }
 
 /**
@@ -31,8 +30,7 @@ interface CommandPaletteProps {
  * Nyilakkal választható, Enter megnyitja; Esc zár. A nav-célok a központi
  * lib/navigation registry szerep-szűrt listájából jönnek.
  */
-export function CommandPalette({ role }: CommandPaletteProps) {
-  const router = useRouter();
+export function CommandPalette({ role, onNavigate }: CommandPaletteProps) {
   const [open, setOpen] = useState(false);
   const [booking, setBooking] = useState(false);
   const [query, setQuery] = useState('');
@@ -142,12 +140,12 @@ export function CommandPalette({ role }: CommandPaletteProps) {
   );
 
   const openItem = useCallback(
-    async (item: PaletteItem | undefined) => {
+    (item: PaletteItem | undefined) => {
       if (!item) return;
       setOpen(false);
-      if (await canNavigateAway()) router.push(item.href);
+      onNavigate(item.href);
     },
-    [router]
+    [onNavigate]
   );
 
   useEffect(() => {
@@ -177,11 +175,12 @@ export function CommandPalette({ role }: CommandPaletteProps) {
           <input
             ref={inputRef}
             role="combobox"
+            aria-autocomplete="list"
             aria-expanded="true"
             aria-controls="patient-search-list"
             aria-activedescendant={items[highlight] ? 'search-result-' + highlight : undefined}
             value={query}
-            onChange={e => { setPatients([]); setQuery(e.target.value); }}
+            onChange={e => { setPatients([]); setFailed(false); setHighlight(0); setQuery(e.target.value); }}
             onKeyDown={e => {
               if (e.key === 'ArrowDown') {
                 e.preventDefault();

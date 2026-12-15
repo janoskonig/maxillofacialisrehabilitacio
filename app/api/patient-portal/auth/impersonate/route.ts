@@ -20,7 +20,7 @@ export const POST = roleHandler(['admin'], async (req, { correlationId, auth }) 
   const pool = getDbPool();
 
   const patientResult = await pool.query(
-    'SELECT id, nev, email, taj FROM patients WHERE id = $1',
+    "SELECT id, nev, email, taj FROM patients WHERE id = $1 AND intake_status IS DISTINCT FROM 'DELETED'",
     [patientId]
   );
 

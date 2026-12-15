@@ -61,9 +61,14 @@ export function guardDraftHistory(allow: () => Promise<boolean>) {
       restoring = null;
       if (asking) return;
       asking = true;
+      const restoredUrl = window.location.href;
+      const restoredIndex = source;
       void allow().then(ok => {
         asking = false;
-        if (!ok || !active || restoring !== null) return;
+        if (!ok || restoring !== null) return;
+        // A successful flush can clear the last dirty form and unregister this
+        // guard. Replay only on the same entry and never bypass a new guard.
+        if (window.location.href !== restoredUrl || position() !== restoredIndex || (!active && armed)) return;
         replay = (source ?? 0) + distance;
         window.history.go(distance);
       });

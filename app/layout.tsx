@@ -62,11 +62,11 @@ export default function RootLayout({
               <ToastProvider>
                 <FeedbackProvider>
                   <GlobalErrorHandler />
+                  <CookieConsent />
                   {children}
                   <FeedbackModal />
                   <ToastContainer />
                   <PWARegister />
-                  <CookieConsent />
                 </FeedbackProvider>
               </ToastProvider>
             </SocketProvider>

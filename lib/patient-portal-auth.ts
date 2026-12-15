@@ -5,6 +5,14 @@ const TOKEN_LENGTH = 32; // 32 bytes = 64 hex characters
 const MAGIC_LINK_EXPIRY_HOURS = 48;
 const EMAIL_VERIFICATION_EXPIRY_HOURS = 168; // 7 days
 
+/** Closing an account invalidates still-unexpired sessions on other devices. */
+export async function isPortalAccountActive(patientId: string): Promise<boolean> {
+  const { rows } = await getDbPool().query(
+    'SELECT intake_status FROM patients WHERE id = $1', [patientId],
+  );
+  return rows.length === 1 && rows[0].intake_status !== 'DELETED';
+}
+
 /**
  * Generate a secure random token for patient portal
  */
@@ -104,6 +112,8 @@ export async function verifyPortalToken(
          SET used_at = CURRENT_TIMESTAMP
          WHERE token = $1 AND token_type = $2
            AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP
+           AND EXISTS (SELECT 1 FROM patients WHERE id = patient_portal_tokens.patient_id
+                       AND intake_status IS DISTINCT FROM 'DELETED')
          RETURNING patient_id`,
         [token, tokenType]
       );
@@ -117,7 +127,9 @@ export async function verifyPortalToken(
       `SELECT patient_id, used_at
        FROM patient_portal_tokens
        WHERE token = $1 AND token_type = $2
-         AND expires_at > CURRENT_TIMESTAMP`,
+         AND expires_at > CURRENT_TIMESTAMP
+         AND EXISTS (SELECT 1 FROM patients WHERE id = patient_portal_tokens.patient_id
+                     AND intake_status IS DISTINCT FROM 'DELETED')`,
       [token, tokenType]
     );
 

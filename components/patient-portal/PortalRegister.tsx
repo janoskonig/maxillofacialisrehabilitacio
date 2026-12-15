@@ -5,16 +5,19 @@ import { Mail, CreditCard, User, Loader2, Phone, Calendar, MapPin, AlertTriangle
 import Link from 'next/link';
 import { useToast } from '@/contexts/ToastContext';
 import { tajHasChecksumError } from '@/lib/taj-validation';
-import { requiresGuardian } from '@/lib/legal/legal-capacity';
+import { portalRequiresGuardian, portalToday } from '@/lib/patient-portal-birth-date';
 import { CURRENT_PRIVACY_POLICY_VERSION } from '@/lib/legal/policy-version';
 
-export function PortalRegister() {
-  const [email, setEmail] = useState('');
-  const [taj, setTaj] = useState('');
+export function PortalRegister({ email, taj, onBack, onSuccess }: {
+  email: string;
+  taj: string;
+  onBack: () => void;
+  onSuccess: () => void;
+}) {
   const [nev, setNev] = useState('');
   const [telefonszam, setTelefonszam] = useState('');
   const [szuletesiDatum, setSzuletesiDatum] = useState('');
-  const [nem, setNem] = useState<'ferfi' | 'no' | ''>('');
+  const [nem, setNem] = useState<'ferfi' | 'no' | 'nem_ismert' | ''>('');
   const [cim, setCim] = useState('');
   const [varos, setVaros] = useState('');
   const [iranyitoszam, setIranyitoszam] = useState('');
@@ -27,7 +30,7 @@ export function PortalRegister() {
   const [loading, setLoading] = useState(false);
   const { showToast } = useToast();
 
-  const isMinor = requiresGuardian(szuletesiDatum || null);
+  const isMinor = portalRequiresGuardian(szuletesiDatum);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -72,9 +75,9 @@ export function PortalRegister() {
           iranyitoszam: iranyitoszam.trim() || undefined,
           beutaloOrvos: beutaloOrvos.trim() || undefined,
           beutaloIndokolas: beutaloIndokolas.trim() || undefined,
-          torvenyesKepviseloNev: torvenyesKepviseloNev.trim() || undefined,
-          torvenyesKepviseloKapcsolat: torvenyesKepviseloKapcsolat.trim() || undefined,
-          torvenyesKepviseloEmail: torvenyesKepviseloEmail.trim() || undefined,
+          torvenyesKepviseloNev: (isMinor && torvenyesKepviseloNev.trim()) || undefined,
+          torvenyesKepviseloKapcsolat: (isMinor && torvenyesKepviseloKapcsolat.trim()) || undefined,
+          torvenyesKepviseloEmail: (isMinor && torvenyesKepviseloEmail.trim()) || undefined,
           privacyConsent: true,
           privacyPolicyVersion: CURRENT_PRIVACY_POLICY_VERSION,
         }),
@@ -86,22 +89,7 @@ export function PortalRegister() {
         throw new Error(data.error || 'Hiba történt');
       }
 
-      showToast(
-        'Regisztráció sikeres! Kérjük, ellenőrizze email címét a megerősítő linkhez.',
-        'success'
-      );
-      // Reset form
-      setEmail('');
-      setTaj('');
-      setNev('');
-      setTelefonszam('');
-      setSzuletesiDatum('');
-      setNem('');
-      setCim('');
-      setVaros('');
-      setIranyitoszam('');
-      setBeutaloOrvos('');
-      setBeutaloIndokolas('');
+      onSuccess();
     } catch (error) {
       console.error('Error registering:', error);
       showToast(
@@ -122,6 +110,7 @@ export function PortalRegister() {
         Regisztráljon a páciens portálra. Emailben megerősítő linket küldünk.
       </p>
 
+      <button type="button" className="btn-secondary mb-4" onClick={onBack} disabled={loading}>Vissza az e-mail-cím és a TAJ-szám módosításához</button>
       <form onSubmit={handleSubmit} className="space-y-4">
         {/* Required Fields */}
         <div>
@@ -133,7 +122,7 @@ export function PortalRegister() {
             id="reg-email"
             type="email"
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            readOnly
             className="form-input mobile-touch-target"
             placeholder="pelda@email.hu"
             required
@@ -150,7 +139,7 @@ export function PortalRegister() {
             id="reg-taj"
             type="text"
             value={taj}
-            onChange={(e) => setTaj(e.target.value)}
+            readOnly
             className={`form-input mobile-touch-target ${tajHasChecksumError(taj) ? 'border-amber-400' : ''}`}
             placeholder="123-456-789"
             required
@@ -186,10 +175,10 @@ export function PortalRegister() {
           />
         </div>
 
-        {/* Optional Personal Information */}
+        {/* Personal Information */}
         <div className="border-t pt-4">
           <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">
-            Személyes adatok (opcionális):
+            Személyes adatok
           </p>
 
           <div className="space-y-4">
@@ -212,13 +201,15 @@ export function PortalRegister() {
             <div>
               <label htmlFor="reg-szuletesi" className="form-label flex items-center gap-2">
                 <Calendar className="w-4 h-4" />
-                Születési dátum
+                Születési dátum *
               </label>
               <input
                 id="reg-szuletesi"
                 type="date"
+                required
+                max={portalToday()}
                 value={szuletesiDatum}
-                onChange={(e) => setSzuletesiDatum(e.target.value)}
+                onChange={(e) => { setSzuletesiDatum(e.target.value); setPrivacyConsent(false); }}
                 className="form-input mobile-touch-target"
                 disabled={loading}
               />
@@ -227,18 +218,20 @@ export function PortalRegister() {
             <div>
               <label htmlFor="reg-nem" className="form-label flex items-center gap-2">
                 <User className="w-4 h-4" />
-                Nem
+                Nem *
               </label>
               <select
                 id="reg-nem"
+                required
                 value={nem}
-                onChange={(e) => setNem(e.target.value as 'ferfi' | 'no' | '')}
+                onChange={(e) => setNem(e.target.value as typeof nem)}
                 className="form-input mobile-touch-target"
                 disabled={loading}
               >
                 <option value="">Válasszon...</option>
                 <option value="ferfi">Férfi</option>
                 <option value="no">Nő</option>
+                <option value="nem_ismert">Nem ismert</option>
               </select>
             </div>
 
@@ -292,47 +285,6 @@ export function PortalRegister() {
           </div>
         </div>
 
-        {/* Referring Doctor Information */}
-        <div className="border-t pt-4">
-          <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">
-            Beutaló orvos adatai (opcionális):
-          </p>
-
-          <div className="space-y-4">
-            <div>
-              <label htmlFor="reg-beutalo-orvos" className="form-label flex items-center gap-2">
-                <User className="w-4 h-4" />
-                Beutaló orvos neve
-              </label>
-              <input
-                id="reg-beutalo-orvos"
-                type="text"
-                value={beutaloOrvos}
-                onChange={(e) => setBeutaloOrvos(e.target.value)}
-                className="form-input mobile-touch-target"
-                placeholder="Dr. Kovács János"
-                disabled={loading}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="reg-beutalo-indokolas" className="form-label flex items-center gap-2">
-                <User className="w-4 h-4" />
-                Beutalás indoka
-              </label>
-              <textarea
-                id="reg-beutalo-indokolas"
-                value={beutaloIndokolas}
-                onChange={(e) => setBeutaloIndokolas(e.target.value)}
-                className="form-input mobile-touch-target"
-                placeholder="Beutalás indokának leírása..."
-                rows={3}
-                disabled={loading}
-              />
-            </div>
-          </div>
-        </div>
-
         {/* Legal guardian (minors) */}
         {isMinor && (
           <div className="border-t pt-4 space-y-4">
@@ -347,6 +299,7 @@ export function PortalRegister() {
               </label>
               <input
                 id="reg-kepviselo-nev"
+                required
                 type="text"
                 value={torvenyesKepviseloNev}
                 onChange={(e) => setTorvenyesKepviseloNev(e.target.value)}
@@ -387,6 +340,47 @@ export function PortalRegister() {
             </div>
           </div>
         )}
+
+        {/* Referring Doctor Information */}
+        <div className="border-t pt-4">
+          <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-3">
+            Beutaló orvos adatai (opcionális):
+          </p>
+
+          <div className="space-y-4">
+            <div>
+              <label htmlFor="reg-beutalo-orvos" className="form-label flex items-center gap-2">
+                <User className="w-4 h-4" />
+                Beutaló orvos neve
+              </label>
+              <input
+                id="reg-beutalo-orvos"
+                type="text"
+                value={beutaloOrvos}
+                onChange={(e) => setBeutaloOrvos(e.target.value)}
+                className="form-input mobile-touch-target"
+                placeholder="Dr. Kovács János"
+                disabled={loading}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="reg-beutalo-indokolas" className="form-label flex items-center gap-2">
+                <User className="w-4 h-4" />
+                Beutalás indoka
+              </label>
+              <textarea
+                id="reg-beutalo-indokolas"
+                value={beutaloIndokolas}
+                onChange={(e) => setBeutaloIndokolas(e.target.value)}
+                className="form-input mobile-touch-target"
+                placeholder="Beutalás indokának leírása..."
+                rows={3}
+                disabled={loading}
+              />
+            </div>
+          </div>
+        </div>
 
         {/* Privacy notice acknowledgement */}
         <div className="border-t pt-4">
@@ -429,11 +423,3 @@ export function PortalRegister() {
     </div>
   );
 }
-
-
-
-
-
-
-
-

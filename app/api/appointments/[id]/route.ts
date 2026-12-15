@@ -1,9 +1,13 @@
+import { canCancelAppointment, canMoveAppointment, visitDuration } from '@/lib/appointment-actions';
+import { withMailRetries } from '@/lib/appointment-notification-retry';
+import { trackNotification } from '@/lib/appointment-notifications';
+import type { PoolClient } from 'pg';
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
 import { authedHandler } from '@/lib/api/route-handler';
 import { sendAppointmentCancellationNotification, sendAppointmentCancellationNotificationToPatient, sendAppointmentModificationNotification, sendAppointmentModificationNotificationToPatient } from '@/lib/email';
 import { generateIcsFile } from '@/lib/calendar';
-import { deleteGoogleCalendarEvent, updateGoogleCalendarEvent, createGoogleCalendarEvent } from '@/lib/google-calendar';
+import { deleteGoogleCalendarEvent, createGoogleCalendarEvent } from '@/lib/google-calendar';
 import { logger } from '@/lib/logger';
 import { logActivity } from '@/lib/activity';
 import { isAppointmentType } from '@/lib/appointment-constants';
@@ -13,6 +17,32 @@ import {
   findEwpForAppointmentRevert,
   revertWorkPhaseLinkToPending,
 } from '@/lib/episode-work-phase-revert-lookup';
+
+// Recheck the visit and its slot together under lock. A completed outcome or
+// a replacement offer arriving between the first read and the write wins.
+async function lockOpenVisit(client: PoolClient, appointment: {
+  id: string; old_time_slot_id?: string; time_slot_id?: string; patient_id: string;
+  old_start_time?: string | Date; start_time?: string | Date;
+  row_version: string; approval_status: string | null; time_slot_user_id: string;
+}) {
+  const locked = await client.query(
+    `SELECT a.id FROM appointments a
+       JOIN available_time_slots s ON s.id = a.time_slot_id
+      WHERE a.id = $1 AND a.time_slot_id = $2 AND a.patient_id = $3
+        AND a.xmin::text = $4
+        AND a.approval_status IS NOT DISTINCT FROM $5::varchar
+        AND s.user_id = $6 AND s.status = 'booked' AND s.start_time > NOW()
+        AND date_trunc('milliseconds', s.start_time) = $7
+        AND a.appointment_status IS NULL
+        AND NOT EXISTS (SELECT 1 FROM retrospective_appointment_records hr WHERE hr.appointment_id = a.id)
+        AND NOT EXISTS (SELECT 1 FROM episode_work_phases wp WHERE wp.appointment_id = a.id AND wp.status = 'completed')
+      FOR UPDATE OF a, s`,
+    [appointment.id, appointment.old_time_slot_id ?? appointment.time_slot_id, appointment.patient_id,
+      appointment.row_version, appointment.approval_status, appointment.time_slot_user_id,
+      appointment.old_start_time ?? appointment.start_time],
+  );
+  return !!locked.rowCount;
+}
 
 // Update an appointment (change time slot)
 export const dynamic = 'force-dynamic';
@@ -30,7 +60,7 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
     const body = await req.json();
     const { timeSlotId, startTime, teremszam, appointmentType } = body;
 
-    if (appointmentType !== undefined && !isAppointmentType(appointmentType)) {
+    if (appointmentType !== undefined && appointmentType !== null && !isAppointmentType(appointmentType)) {
       return NextResponse.json(
         { error: 'Érvénytelen időpont típus érték', code: 'INVALID_APPOINTMENT_TYPE' },
         { status: 400 }
@@ -57,6 +87,10 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
         a.dentist_email,
         a.google_calendar_event_id,
         a.appointment_type,
+        a.approval_status, a.appointment_status, a.duration_minutes, a.xmin::text AS row_version,
+        ats.teremszam as old_room, ats.cim as old_location,
+        ats.duration_minutes as old_slot_duration,
+        hr.recorded_at,
         EXISTS (
           SELECT 1 FROM episode_tasks et
            WHERE et.appointment_id = a.id AND et.task_type = 'recall_due'
@@ -64,13 +98,14 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
         ats.start_time as old_start_time,
         ats.user_id as time_slot_user_id,
         ats.source as old_time_slot_source,
-        p.nev as patient_name,
+        p.halal_datum, p.nev as patient_name,
         p.taj as patient_taj,
         p.email as patient_email,
         u.email as time_slot_user_email
       FROM appointments a
       JOIN available_time_slots ats ON a.time_slot_id = ats.id
       JOIN patients p ON a.patient_id = p.id
+      LEFT JOIN retrospective_appointment_records hr ON hr.appointment_id = a.id
       JOIN users u ON ats.user_id = u.id
       WHERE a.id = $1`,
       [id]
@@ -99,9 +134,29 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
       );
     }
 
+    const closedPatient = () => NextResponse.json({
+      error: 'Elhunyt beteg időpontja nem helyezhető át.', code: 'PATIENT_DECEASED',
+    }, { status: 409 });
+    if (appointment.halal_datum != null) return closedPatient();
+    if (appointment.approval_status === 'pending') {
+      // The ordinary move sends a confirmed booking and a calendar event.
+      // A replacement proposal must instead use cancel-and-offer.
+      return NextResponse.json(
+        { error: 'A páciens még nem fogadta el az időpontot. Módosításhoz vonja vissza az ajánlatot, és ajánljon fel új időpontot.', code: 'OFFER_PENDING' },
+        { status: 409 }
+      );
+    }
+
+    if (!canMoveAppointment({
+      startTime: appointment.old_start_time, appointmentStatus: appointment.appointment_status,
+      approvalStatus: appointment.approval_status, recordedAt: appointment.recorded_at,
+    })) {
+      return NextResponse.json({ error: 'Csak nyitott, jövőbeli foglalás helyezhető át.', code: 'APPOINTMENT_NOT_OPEN' }, { status: 409 });
+    }
+    const durationMinutes = visitDuration(appointment.duration_minutes);
     let newTimeSlot: any;
     let newStartTime: Date;
-    let finalTimeSlotId: string;
+    let finalTimeSlotId: string = timeSlotId;
 
     // If startTime is provided, create a new time slot
     if (startTime) {
@@ -109,7 +164,7 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
       const now = new Date();
 
       // Validate that start time is in the future
-      if (startDate <= now) {
+      if (!Number.isFinite(startDate.getTime()) || startDate <= now) {
         return NextResponse.json(
           { error: 'Az időpont csak jövőbeli dátum lehet' },
           { status: 400 }
@@ -118,42 +173,12 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
 
       newStartTime = startDate;
 
-      // Get the dentist user ID from the current appointment's time slot
-      const dentistUserResult = await pool.query(
-        `SELECT ats.user_id, u.email as dentist_email
-         FROM available_time_slots ats
-         LEFT JOIN users u ON ats.user_id = u.id
-         WHERE ats.id = $1`,
-        [appointment.old_time_slot_id]
-      );
-
-      if (dentistUserResult.rows.length === 0) {
-        return NextResponse.json(
-          { error: 'Nem található fogpótlástanász az időponthoz' },
-          { status: 404 }
-        );
-      }
-
-      const dentistUserId = dentistUserResult.rows[0].user_id;
-      const dentistEmail = dentistUserResult.rows[0].dentist_email;
-      const DEFAULT_CIM = '1088 Budapest, Szentkirályi utca 47';
-
-      // Create new time slot
-      const newSlotResult = await pool.query(
-        `INSERT INTO available_time_slots (user_id, start_time, status, cim, teremszam, slot_purpose)
-         VALUES ($1, $2, 'booked', $3, $4, $5)
-         RETURNING id, start_time, cim, teremszam`,
-        [dentistUserId, startTime, DEFAULT_CIM, teremszam || null, appointment.is_recall_linked ? 'control' : null]
-      );
-
-      finalTimeSlotId = newSlotResult.rows[0].id;
+      // Defer creating the new slot until the old visit is locked.
       newTimeSlot = {
-        id: finalTimeSlotId,
-        start_time: startTime,
-        dentist_email: dentistEmail,
-        dentist_user_id: dentistUserId,
-        cim: DEFAULT_CIM,
-        teremszam: teremszam || null,
+        start_time: startTime, dentist_email: appointment.time_slot_user_email,
+        dentist_user_id: appointment.time_slot_user_id,
+        cim: appointment.old_location || '1088 Budapest, Szentkirályi utca 47',
+        teremszam: teremszam === undefined ? appointment.old_room : teremszam || null,
       };
     } else if (timeSlotId) {
       // Use existing time slot (legacy support)
@@ -176,7 +201,7 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
       newStartTime = new Date(newTimeSlot.start_time);
       finalTimeSlotId = timeSlotId;
 
-      if (newTimeSlot.status !== 'available') {
+      if (newTimeSlot.status !== 'available' || (newTimeSlot.state && newTimeSlot.state !== 'free')) {
         return NextResponse.json(
           { error: 'Az új időpont már le van foglalva' },
           { status: 400 }
@@ -223,9 +248,38 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      // Meglévő slotra áthelyezésnél a cél-sloton ülhet egy lemondott foglalás
-      // sora (UNIQUE time_slot_id) — az UPDATE előtt el kell takarítani.
-      if (!startTime) {
+      const currentPatient = await client.query(
+        'SELECT halal_datum, email FROM patients WHERE id = $1 FOR SHARE', [appointment.patient_id],
+      );
+      if (!currentPatient.rows.length || currentPatient.rows[0].halal_datum != null ||
+          currentPatient.rows[0].email !== appointment.patient_email) {
+        await client.query('ROLLBACK');
+        if (currentPatient.rows[0]?.halal_datum != null) return closedPatient();
+        return NextResponse.json({ error: 'A beteg adatai megváltoztak. Frissítse az adatlapot.' }, { status: 409 });
+      }
+      if (!await lockOpenVisit(client, appointment)) {
+        await client.query('ROLLBACK');
+        return NextResponse.json({ error: 'Az időpont megváltozott vagy lezárult. Frissítse a listát.' }, { status: 409 });
+      }
+      if (startTime) {
+        const created = await client.query(
+          `INSERT INTO available_time_slots (user_id, start_time, status, state, cim, teremszam, slot_purpose, duration_minutes)
+           VALUES ($1, $2, 'booked', 'booked', $3, $4, $5, $6) RETURNING id`,
+          [newTimeSlot.dentist_user_id, newStartTime, newTimeSlot.cim, newTimeSlot.teremszam,
+            appointment.is_recall_linked ? 'control' : null, durationMinutes],
+        );
+        finalTimeSlotId = created.rows[0].id;
+      } else {
+        const target = await client.query(
+          `SELECT id FROM available_time_slots WHERE id = $1 AND user_id = $2
+            AND status = 'available' AND COALESCE(state, 'free') = 'free' AND start_time > NOW()
+            AND date_trunc('milliseconds', start_time) = $3 AND slot_purpose IS NOT DISTINCT FROM $4 FOR UPDATE`,
+          [finalTimeSlotId, newTimeSlot.dentist_user_id, newStartTime, newTimeSlot.slot_purpose],
+        );
+        if (!target.rowCount) {
+          await client.query('ROLLBACK');
+          return NextResponse.json({ error: 'A kiválasztott idősáv megváltozott. Frissítse a listát.' }, { status: 409 });
+        }
         await purgeCancelledAppointmentsOnSlot(client, finalTimeSlotId, {
           exceptAppointmentId: id,
           changedBy: auth.email,
@@ -279,31 +333,32 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
 
       const updatedAppointment = updateResult.rows[0];
 
-      // Send email notifications and update Google Calendar event (parallel)
-      const newEndTime = new Date(newStartTime);
-      newEndTime.setMinutes(newEndTime.getMinutes() + 30); // 30 minutes duration
-      
-      try {
-        const icsFile = await generateIcsFile({
-          patientName: appointment.patient_name,
-          patientTaj: appointment.patient_taj,
-          startTime: newStartTime,
-          surgeonName: appointment.created_by,
-          dentistName: newTimeSlot.dentist_email,
-        });
+      // All post-commit results are independent. Mail failure must not undo the move.
+      const newEndTime = new Date(newStartTime.getTime() + durationMinutes * 60_000);
+      const icsFile = generateIcsFile({
+        patientName: null, patientTaj: null, startTime: newStartTime, durationMinutes,
+        surgeonName: appointment.created_by, dentistName: newTimeSlot.dentist_email,
+      }).catch(error => {
+        logger.error('Failed to generate appointment attachment:', error);
+        return null;
+      });
+      const attachment = async () => {
+        const file = await icsFile;
+        if (!file) throw new Error('Appointment attachment unavailable');
+        return file;
+      };
 
-        // Promise.all() használata: email és Google Calendar párhuzamosan
-        await Promise.all([
-          // Email küldés
+      const [dentist, patient] = await Promise.all([
+        trackNotification(newTimeSlot.dentist_email ? async onSkipped =>
           sendAppointmentModificationNotification(
-            newTimeSlot.dentist_email,
-            appointment.patient_name,
-            appointment.patient_taj,
-            oldStartTime,
-            newStartTime,
-            auth.email,
-            icsFile
-          ),
+            newTimeSlot.dentist_email, appointment.patient_name, appointment.patient_taj,
+            oldStartTime, newStartTime, auth.email, await attachment(), onSkipped,
+          ) : null),
+        trackNotification(appointment.patient_email?.trim() ? async onSkipped =>
+          sendAppointmentModificationNotificationToPatient(
+            appointment.patient_email, appointment.patient_name, oldStartTime, newStartTime,
+            newTimeSlot.dentist_email, await attachment(), appointment.patient_id, onSkipped,
+          ) : null),
           // Google Calendar esemény frissítése
           (async () => {
             try {
@@ -338,8 +393,7 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
                   const szabadCalId = appointment.old_time_slot_source === 'google_calendar'
                     ? oldSourceCalId
                     : targetCalendarId;
-                  const oldEndTime = new Date(oldStartTime);
-                  oldEndTime.setMinutes(oldEndTime.getMinutes() + 30);
+                  const oldEndTime = new Date(oldStartTime.getTime() + visitDuration(appointment.old_slot_duration) * 60_000);
                   const szabadEventId = await createGoogleCalendarEvent(
                     appointment.time_slot_user_id,
                     {
@@ -367,8 +421,8 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
               const newEventId = await createGoogleCalendarEvent(
                 newTimeSlot.dentist_user_id,
                 {
-                  summary: `${appointment.patient_name || 'Név nélküli beteg'} - Betegfogadás`,
-                  description: `Beteg: ${appointment.patient_name || 'Név nélküli'}\nTAJ: ${appointment.patient_taj || 'Nincs megadva'}\nBeutaló orvos: ${appointment.created_by}`,
+                  summary: 'Betegfogadás',
+                  description: 'Maxillofaciális rehabilitáció',
                   startTime: newStartTime,
                   endTime: newEndTime,
                   location: 'Maxillofaciális Rehabilitáció',
@@ -388,41 +442,16 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
               // Nem blokkolja az időpont módosítását
             }
           })(),
-        ]);
-      } catch (emailError) {
-        logger.error('Failed to send modification email to dentist:', emailError);
-        // Don't fail the request if email fails
-      }
-
-      // Send email to patient if email is available
-      if (appointment.patient_email && appointment.patient_email.trim() !== '') {
-        try {
-          const icsFile = await generateIcsFile({
-            patientName: appointment.patient_name,
-            patientTaj: appointment.patient_taj,
-            startTime: newStartTime,
-            surgeonName: appointment.created_by,
-            dentistName: newTimeSlot.dentist_email,
-          });
-
-          await sendAppointmentModificationNotificationToPatient(
-            appointment.patient_email,
-            appointment.patient_name,
-            oldStartTime,
-            newStartTime,
-            newTimeSlot.dentist_email,
-            icsFile,
-            appointment.patient_id,
-          );
-        } catch (emailError) {
-          logger.error('Failed to send modification email to patient:', emailError);
-          // Don't fail the request if email fails
-        }
-      }
+      ]);
 
       await logActivity(req, auth.email, 'appointment_modified', `Appointment ${id}: ${appointment.patient_name || 'N/A'}, old: ${oldStartTime.toISOString()}, new: ${newStartTime.toISOString()}`);
 
-      return NextResponse.json({ appointment: updatedAppointment });
+      const notifications = await withMailRetries(client, auth, { dentist, patient }, {
+        kind: 'move', appointmentId: id, slotId: finalTimeSlotId, patientId: appointment.patient_id,
+        dentistId: newTimeSlot.dentist_user_id, dentistEmail: newTimeSlot.dentist_email,
+        patientEmail: appointment.patient_email, oldStart: oldStartTime, newStart: newStartTime,
+      });
+      return NextResponse.json({ appointment: updatedAppointment, notifications });
     } catch (error) {
       await client.query('ROLLBACK').catch(() => {});
       throw error;
@@ -454,7 +483,8 @@ export const DELETE = authedHandler(async (req, { auth, params }) => {
         a.created_by,
         a.dentist_email,
         a.google_calendar_event_id,
-        a.approval_status,
+        a.approval_status, a.appointment_status, hr.recorded_at,
+        a.xmin::text AS row_version,
         a.alternative_time_slot_ids,
         a.step_code,
         a.work_phase_id,
@@ -469,6 +499,7 @@ export const DELETE = authedHandler(async (req, { auth, params }) => {
       FROM appointments a
       JOIN available_time_slots ats ON a.time_slot_id = ats.id
       JOIN patients p ON a.patient_id = p.id
+      LEFT JOIN retrospective_appointment_records hr ON hr.appointment_id = a.id
       JOIN users u ON ats.user_id = u.id
       WHERE a.id = $1`,
       [id]
@@ -490,16 +521,22 @@ export const DELETE = authedHandler(async (req, { auth, params }) => {
       );
     }
 
-    // Check if appointment is in the future (optional, but good practice)
     const startTime = new Date(appointment.start_time);
-    if (startTime <= new Date()) {
-      // Still allow cancellation, but could warn
+    if (!canCancelAppointment({
+      startTime, appointmentStatus: appointment.appointment_status,
+      approvalStatus: appointment.approval_status, recordedAt: appointment.recorded_at,
+    })) {
+      return NextResponse.json({ error: 'Csak nyitott, jövőbeli foglalás mondható le.', code: 'APPOINTMENT_NOT_OPEN' }, { status: 409 });
     }
 
     // Start transaction
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      if (!await lockOpenVisit(client, appointment)) {
+        await client.query('ROLLBACK');
+        return NextResponse.json({ error: 'Az időpont megváltozott. Frissítse a listát.' }, { status: 409 });
+      }
       // A lemondott/törölt recall-időpont feladata újra foglalhatóvá válik.
       await client.query(
         `UPDATE episode_tasks
@@ -522,7 +559,7 @@ export const DELETE = authedHandler(async (req, { auth, params }) => {
         if (
           ewp &&
           ewp.appointmentId === id &&
-          (ewp.status === 'scheduled' || ewp.status === 'completed')
+          ewp.status === 'scheduled'
         ) {
           await revertWorkPhaseLinkToPending(client, {
             ewpId: ewp.id,
@@ -575,18 +612,17 @@ export const DELETE = authedHandler(async (req, { auth, params }) => {
 
       await client.query('COMMIT');
 
-      // Send cancellation email notifications and delete Google Calendar event (parallel)
-      try {
-        await Promise.all([
-          // Email küldés
+      const [dentist, patient] = await Promise.all([
+        trackNotification(appointment.dentist_email ? onSkipped =>
           sendAppointmentCancellationNotification(
-            appointment.dentist_email,
-            appointment.patient_name,
-            appointment.patient_taj,
-            startTime,
-            auth.email
-          ),
-          // Google Calendar esemény kezelése (ha van event ID) — auth hiba esetén nem blokkoljuk a törlést
+            appointment.dentist_email, appointment.patient_name, appointment.patient_taj,
+            startTime, auth.email, null, onSkipped,
+          ) : null),
+        trackNotification(appointment.patient_email?.trim() ? onSkipped =>
+          sendAppointmentCancellationNotificationToPatient(
+            appointment.patient_email, appointment.patient_name, startTime,
+            appointment.dentist_email, appointment.patient_id, onSkipped,
+          ) : null),
           releaseGoogleCalendarEventForCancelledSlot(pool, {
             timeSlotId: appointment.time_slot_id,
             timeSlotUserId: appointment.time_slot_user_id,
@@ -596,31 +632,16 @@ export const DELETE = authedHandler(async (req, { auth, params }) => {
             logPrefix: '[Appointment Cancellation]',
             freedDescription: 'Szabad időpont (lemondás után felszabadult)',
           }),
-        ]);
-      } catch (emailError) {
-        logger.error('Failed to send cancellation email to dentist:', emailError);
-        // Don't fail the request if email fails
-      }
-
-      // Send email to patient if email is available
-      if (appointment.patient_email && appointment.patient_email.trim() !== '') {
-        try {
-          await sendAppointmentCancellationNotificationToPatient(
-            appointment.patient_email,
-            appointment.patient_name,
-            startTime,
-            appointment.dentist_email,
-            appointment.patient_id,
-          );
-        } catch (emailError) {
-          logger.error('Failed to send cancellation email to patient:', emailError);
-          // Don't fail the request if email fails
-        }
-      }
+      ]);
 
       await logActivity(req, auth.email, 'appointment_cancelled', `Appointment ${id}: ${appointment.patient_name || 'N/A'}, time: ${startTime.toISOString()}`);
 
-      return NextResponse.json({ success: true });
+      const notifications = await withMailRetries(client, auth, { dentist, patient }, {
+        kind: 'cancel', appointmentId: id, slotId: appointment.time_slot_id, patientId: appointment.patient_id,
+        dentistId: appointment.time_slot_user_id, dentistEmail: appointment.dentist_email,
+        patientEmail: appointment.patient_email, oldStart: startTime,
+      });
+      return NextResponse.json({ success: true, notifications });
     } catch (error) {
       await client.query('ROLLBACK').catch(() => {});
       throw error;

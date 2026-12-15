@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { User, Mail, Phone, MapPin, Calendar, CreditCard, Edit2, Save, X, Building, FileText, Download, Trash2, AlertTriangle } from 'lucide-react';
 import { format } from 'date-fns';
@@ -12,6 +12,9 @@ import { PrivacyNoticeCard } from '@/components/patient-portal/PrivacyNoticeCard
 import { DisplayScaleCard } from '@/components/patient-portal/DisplayScaleCard';
 import { HealthHabitsCard } from '@/components/patient-portal/HealthHabitsCard';
 import { QuestionnaireReminderOptOutCard } from '@/components/QuestionnaireReminderOptOutCard';
+import { portalBirthDate as birthDate, portalToday, validPortalBirthDate } from '@/lib/patient-portal-birth-date';
+
+const genderLabels: Record<string, string> = { ferfi: 'Férfi', no: 'Nő', nem_ismert: 'Nem ismert' };
 
 interface Patient {
   id: string;
@@ -40,12 +43,9 @@ export function PatientProfileView() {
   const [exporting, setExporting] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
-  useEffect(() => {
-    fetchPatientData();
-  }, []);
-
-  const fetchPatientData = async () => {
+  const fetchPatientData = useCallback(async () => {
     try {
       setLoading(true);
       const response = await fetch('/api/patient-portal/patient', {
@@ -66,7 +66,11 @@ export function PatientProfileView() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [router, showToast]);
+
+  useEffect(() => {
+    fetchPatientData();
+  }, [fetchPatientData]);
 
   const handleEdit = () => {
     setEditing(true);
@@ -87,8 +91,8 @@ export function PatientProfileView() {
       return;
     }
 
-    if (!editedPatient.szuletesiDatum) {
-      showToast('A születési dátum megadása kötelező', 'error');
+    if (!validPortalBirthDate(birthDate(editedPatient.szuletesiDatum))) {
+      showToast('Adjon meg érvényes születési dátumot.', 'error');
       return;
     }
 
@@ -109,7 +113,7 @@ export function PatientProfileView() {
         body: JSON.stringify({
           nev: editedPatient.nev?.trim(),
           telefonszam: editedPatient.telefonszam?.trim() || null,
-          szuletesiDatum: editedPatient.szuletesiDatum || null,
+          szuletesiDatum: birthDate(editedPatient.szuletesiDatum) || null,
           nem: editedPatient.nem || null,
           cim: editedPatient.cim?.trim() || null,
           varos: editedPatient.varos?.trim() || null,
@@ -169,6 +173,7 @@ export function PatientProfileView() {
   };
 
   const handleDeleteAccount = async () => {
+    setDeleteError('');
     setDeleting(true);
     try {
       const response = await fetch('/api/patient-portal/my-account', {
@@ -185,16 +190,12 @@ export function PatientProfileView() {
       }
 
       showToast(data.message, 'success');
-      router.push('/patient-portal');
+      router.replace('/patient-portal');
     } catch (error) {
-      console.error('Delete error:', error);
-      showToast(
-        error instanceof Error ? error.message : 'Hiba történt a fiók törlése során',
-        'error'
-      );
+      setDeleteError(error instanceof Error && !(error instanceof TypeError)
+        ? error.message : 'A törlés eredménye nem ellenőrizhető. Ellenőrizze a kapcsolatot és próbálja újra.');
     } finally {
       setDeleting(false);
-      setShowDeleteConfirm(false);
     }
   };
 
@@ -242,13 +243,14 @@ export function PatientProfileView() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
           {/* Name */}
           <div>
-            <label className="form-label flex items-center gap-2">
+            <label htmlFor="profile-nev" className="form-label flex items-center gap-2">
               <User className="w-4 h-4" />
               Név <span className="text-red-500 dark:text-red-400">*</span>
             </label>
             {editing ? (
               <input
                 type="text"
+                id="profile-nev"
                 value={editedPatient.nev || ''}
                 onChange={(e) => setEditedPatient({ ...editedPatient, nev: e.target.value })}
                 className="form-input"
@@ -283,13 +285,14 @@ export function PatientProfileView() {
 
           {/* Phone */}
           <div>
-            <label className="form-label flex items-center gap-2">
+            <label htmlFor="profile-telefonszam" className="form-label flex items-center gap-2">
               <Phone className="w-4 h-4" />
               Telefonszám
             </label>
             {editing ? (
               <input
                 type="tel"
+                id="profile-telefonszam"
                 value={editedPatient.telefonszam || ''}
                 onChange={(e) => setEditedPatient({ ...editedPatient, telefonszam: e.target.value })}
                 className="form-input"
@@ -303,24 +306,25 @@ export function PatientProfileView() {
 
           {/* Birth Date */}
           <div>
-            <label className="form-label flex items-center gap-2">
+            <label htmlFor="profile-szuletesiDatum" className="form-label flex items-center gap-2">
               <Calendar className="w-4 h-4" />
               Születési dátum <span className="text-red-500 dark:text-red-400">*</span>
             </label>
             {editing ? (
               <input
                 type="date"
-                value={editedPatient.szuletesiDatum ? editedPatient.szuletesiDatum.split('T')[0] : ''}
+                id="profile-szuletesiDatum"
+                value={birthDate(editedPatient.szuletesiDatum)}
                 onChange={(e) => setEditedPatient({ ...editedPatient, szuletesiDatum: e.target.value })}
                 className="form-input"
                 required
                 disabled={saving}
-                max={new Date().toISOString().split('T')[0]}
+                max={portalToday()}
               />
             ) : (
               <p className="text-gray-900 dark:text-gray-100 font-medium">
-                {patient.szuletesiDatum
-                  ? format(new Date(patient.szuletesiDatum), 'yyyy. MMMM d.', { locale: hu })
+                {validPortalBirthDate(birthDate(patient.szuletesiDatum))
+                  ? format(new Date(birthDate(patient.szuletesiDatum) + 'T12:00:00'), 'yyyy. MMMM d.', { locale: hu })
                   : '-'}
               </p>
             )}
@@ -328,12 +332,13 @@ export function PatientProfileView() {
 
           {/* Gender */}
           <div>
-            <label className="form-label flex items-center gap-2">
+            <label htmlFor="profile-nem" className="form-label flex items-center gap-2">
               <User className="w-4 h-4" />
               Nem <span className="text-red-500 dark:text-red-400">*</span>
             </label>
             {editing ? (
               <select
+                id="profile-nem"
                 value={editedPatient.nem || ''}
                 onChange={(e) => setEditedPatient({ ...editedPatient, nem: e.target.value })}
                 className="form-input"
@@ -341,26 +346,25 @@ export function PatientProfileView() {
                 disabled={saving}
               >
                 <option value="">Válasszon...</option>
-                <option value="ferfi">Férfi</option>
-                <option value="no">Nő</option>
-                <option value="nem_ismert">Nem ismert</option>
+                {Object.entries(genderLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
               </select>
             ) : (
               <p className="text-gray-900 dark:text-gray-100 font-medium">
-                {patient.nem === 'ferfi' ? 'Férfi' : patient.nem === 'no' ? 'Nő' : patient.nem || '-'}
+                {genderLabels[patient.nem ?? ''] ?? '–'}
               </p>
             )}
           </div>
 
           {/* Address Street */}
           <div>
-            <label className="form-label flex items-center gap-2">
+            <label htmlFor="profile-cim" className="form-label flex items-center gap-2">
               <MapPin className="w-4 h-4" />
               Cím (utca, házszám)
             </label>
             {editing ? (
               <input
                 type="text"
+                id="profile-cim"
                 value={editedPatient.cim || ''}
                 onChange={(e) => setEditedPatient({ ...editedPatient, cim: e.target.value })}
                 className="form-input"
@@ -374,10 +378,11 @@ export function PatientProfileView() {
 
           {/* City */}
           <div>
-            <label className="form-label">Város</label>
+            <label htmlFor="profile-varos" className="form-label">Város</label>
             {editing ? (
               <input
                 type="text"
+                id="profile-varos"
                 value={editedPatient.varos || ''}
                 onChange={(e) => setEditedPatient({ ...editedPatient, varos: e.target.value })}
                 className="form-input"
@@ -391,10 +396,11 @@ export function PatientProfileView() {
 
           {/* Postal Code */}
           <div>
-            <label className="form-label">Irányítószám</label>
+            <label htmlFor="profile-iranyitoszam" className="form-label">Irányítószám</label>
             {editing ? (
               <input
                 type="text"
+                id="profile-iranyitoszam"
                 value={editedPatient.iranyitoszam || ''}
                 onChange={(e) => setEditedPatient({ ...editedPatient, iranyitoszam: e.target.value })}
                 className="form-input"
@@ -427,13 +433,14 @@ export function PatientProfileView() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
             {/* Referring Doctor */}
             <div>
-              <label className="form-label flex items-center gap-2">
+              <label htmlFor="profile-beutaloOrvos" className="form-label flex items-center gap-2">
                 <Building className="w-4 h-4" />
                 Beutaló orvos neve
               </label>
               {editing ? (
                 <input
                   type="text"
+                  id="profile-beutaloOrvos"
                   value={editedPatient.beutaloOrvos || ''}
                   onChange={(e) => setEditedPatient({ ...editedPatient, beutaloOrvos: e.target.value })}
                   className="form-input"
@@ -447,12 +454,13 @@ export function PatientProfileView() {
 
             {/* Referral Reason */}
             <div className="md:col-span-2">
-              <label className="form-label flex items-center gap-2">
+              <label htmlFor="profile-beutaloIndokolas" className="form-label flex items-center gap-2">
                 <FileText className="w-4 h-4" />
                 Beutalás indoka
               </label>
               {editing ? (
                 <textarea
+                  id="profile-beutaloIndokolas"
                   value={editedPatient.beutaloIndokolas || ''}
                   onChange={(e) => setEditedPatient({ ...editedPatient, beutaloIndokolas: e.target.value })}
                   className="form-input"
@@ -541,7 +549,7 @@ export function PatientProfileView() {
           </button>
 
           <button
-            onClick={() => setShowDeleteConfirm(true)}
+            onClick={() => { setDeleteError(''); setShowDeleteConfirm(true); }}
             className="flex items-center justify-center gap-2 text-sm py-2 px-4 border border-red-300 dark:border-red-700 text-red-600 dark:text-red-300 rounded-md hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
           >
             <Trash2 className="w-4 h-4" />
@@ -556,15 +564,14 @@ export function PatientProfileView() {
               <div className="flex-1">
                 <h3 className="text-sm font-semibold text-red-800 dark:text-red-300">Fiók törlése</h3>
                 <p className="text-xs sm:text-sm text-red-700 dark:text-red-300 mt-1">
-                  A fiók törlésével a személyes adatai (email, telefon, cím) anonimizálva lesznek, 
-                  és a jövőbeli időpontjai törlésre kerülnek. 
+                  A törlés után nem tud belépni a portálra. Töröljük az adatlapjáról az e-mail-címét,
+                  telefonszámát és lakcímét, és lemondjuk a jövőbeli időpontjait.
                 </p>
                 <p className="text-xs sm:text-sm text-red-700 dark:text-red-300 mt-2 font-medium">
-                  A magyar egészségügyi törvény (1997. évi CLIV. tv.) szerint az egészségügyi 
-                  nyilvántartásokat az utolsó kezeléstől számított 30 évig meg kell őrizni. 
-                  Ezek az adatok korlátozott hozzáféréssel megőrzésre kerülnek.
+                  A betegkarton, az azonosító adatok és a korábbi ellátások dokumentációja megmarad.
                 </p>
-                <div className="flex gap-2 mt-3">
+                {deleteError && <p role="alert" className="text-sm text-red-800 dark:text-red-200 mt-3">{deleteError}</p>}
+                <div className="flex flex-wrap gap-2 mt-3">
                   <button
                     onClick={handleDeleteAccount}
                     disabled={deleting}

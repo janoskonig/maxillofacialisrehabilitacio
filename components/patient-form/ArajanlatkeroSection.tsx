@@ -1,6 +1,7 @@
 'use client';
 
 import { Dispatch, SetStateAction, useState } from 'react';
+import { civilDay } from '@/lib/patient-form-values';
 import { formatDateForInput } from '@/lib/dateUtils';
 import { FileText, Download, Send, Trash2, Plus, CheckCircle, AlertCircle, Pencil, Save } from 'lucide-react';
 import { DatePicker } from '../DatePicker';
@@ -356,7 +357,7 @@ export function ArajanlatkeroSection({
                     }
 
                     try {
-                      const datuma = formatDateForInput(newQuoteDatuma.toISOString().split('T')[0]);
+                      const datuma = civilDay(newQuoteDatuma);
                       const response = await fetch(`/api/patients/${patientId}/lab-quote-requests`, {
                         method: 'POST',
                         headers: {

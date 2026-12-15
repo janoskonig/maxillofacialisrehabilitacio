@@ -11,6 +11,8 @@ import {
   AlertCircle,
   Plus,
 } from 'lucide-react';
+import { NotificationNotice, type NotificationNoticeData } from './appointments/NotificationNotice';
+import { APPOINTMENT_TYPE_OPTIONS, type AppointmentType } from '@/lib/appointment-constants';
 import { Patient } from '@/lib/types';
 import { formatDateTime, toLocalISOString, digitsOnly } from '@/lib/dateUtils';
 import { DateTimePicker } from './DateTimePicker';
@@ -109,8 +111,8 @@ function OfferStatusChip({
 // A feltételes időpont-ajánlatok kezelése (korábban az AppointmentBooking
 // `mode === 'conditional'` ága). Két nézete van:
 //
-// - Beteg-scope (`patientId` prop megvan): EGY kártya — „Betegnek küldött
-//   időpont-ajánlatok" — a fejlécben lecsukható „Új ajánlat küldése" űrlappal
+// - Beteg-scope (`patientId` prop megvan): EGY kártya — „A beteg időpontajánlatai”
+//   — a fejlécben lecsukható „Új ajánlat küldése" űrlappal
 //   és egyetlen, állapot-chipes listával (Várakozik / Elfogadva / Elutasítva).
 //   Oszlopok: időpont, kiküldve, állapot (a beteg kartonján állunk, a
 //   Beteg/Email/TAJ oszlopok itt zajok).
@@ -131,7 +133,12 @@ export function ConditionalAppointmentOffers({
   const [loading, setLoading] = useState(true);
   const [selectedPatient, setSelectedPatient] = useState<string>('');
   const [selectedSlot, setSelectedSlot] = useState<string>('');
-  const isLoadingRef = useRef(false);
+  const requestId = useRef(0);
+  const [offerPage, setOfferPage] = useState(1);
+  const [moreOffers, setMoreOffers] = useState(false);
+  const [offersLoading, setOffersLoading] = useState(false);
+  const [offerError, setOfferError] = useState(false);
+  const [notice, setNotice] = useState<NotificationNoticeData | null>(null);
 
   const [offers, setOffers] = useState<ConditionalOffer[]>([]);
   const [alternativeSlots, setAlternativeSlots] = useState<string[]>([]);
@@ -140,9 +147,7 @@ export function ConditionalAppointmentOffers({
   const [showNewSlotForm, setShowNewSlotForm] = useState(false);
   const [newSlotDateTime, setNewSlotDateTime] = useState<Date | null>(null);
   const [newSlotTeremszam, setNewSlotTeremszam] = useState<string>('');
-  const [selectedAppointmentType, setSelectedAppointmentType] = useState<
-    'elso_konzultacio' | 'munkafazis' | 'kontroll' | null
-  >(null);
+  const [selectedAppointmentType, setSelectedAppointmentType] = useState<AppointmentType | null>(null);
   const [creatingNewSlot, setCreatingNewSlot] = useState(false);
 
   const patientScope = Boolean(propPatientId);
@@ -184,9 +189,8 @@ export function ConditionalAppointmentOffers({
       }
 
       const now = new Date();
-      const fourHoursFromNow = new Date(now.getTime() - 4 * 60 * 60 * 1000);
       const futureSlots = allSlots.filter(
-        (slot: TimeSlot) => new Date(slot.startTime) >= fourHoursFromNow,
+        (slot: TimeSlot) => new Date(slot.startTime) > now,
       );
       setAvailableSlots(futureSlots);
     } catch (error) {
@@ -209,39 +213,48 @@ export function ConditionalAppointmentOffers({
     }
   }, [propPatientId]);
 
-  const loadOffers = useCallback(async () => {
+  const loadOffers = useCallback(async (page = 1) => {
+    const current = ++requestId.current;
+    setOffersLoading(true);
+    setOfferError(false);
+    if (page === 1) {
+      setOffers([]);
+      setOfferPage(1);
+      setMoreOffers(false);
+    }
     try {
-      const url = propPatientId
-        ? `/api/appointments?patientId=${propPatientId}`
-        : '/api/appointments';
-      const response = await fetch(url, { credentials: 'include' });
-      if (response.ok) {
-        const data = await response.json();
-        const all = data.appointments || [];
-        // approval_status NULL = normál időpont; csak a feltételes ajánlatok kellenek.
-        setOffers(
-          all.filter((apt: ConditionalOffer) =>
-            apt.approvalStatus === 'pending' ||
-            apt.approvalStatus === 'approved' ||
-            apt.approvalStatus === 'rejected',
-          ),
-        );
-      }
-    } catch (error) {
-      console.error('Error loading appointments:', error);
+      const query = new URLSearchParams({ offersOnly: 'true', page: String(page), limit: '50' });
+      if (propPatientId) query.set('patientId', propPatientId);
+      const response = await fetch(`/api/appointments?${query}`, { credentials: 'include' });
+      if (!response.ok) throw new Error('Offer list request failed');
+      const data = await response.json();
+      if (current !== requestId.current) return;
+      const rows: ConditionalOffer[] = data.appointments ?? [];
+      setOffers(previous => {
+        const byId = new Map((page === 1 ? [] : previous).map(offer => [offer.id, offer]));
+        for (const offer of rows) {
+          // A cached or mixed appointment list can also include ordinary visits.
+          if (offer.approvalStatus === 'approved' || offer.approvalStatus === 'pending' || offer.approvalStatus === 'rejected') {
+            byId.set(offer.id, offer);
+          }
+        }
+        return Array.from(byId.values());
+      });
+      setOfferPage(page);
+      setMoreOffers(page < (data.pagination?.totalPages ?? 1));
+    } catch {
+      if (current === requestId.current) setOfferError(true);
+    } finally {
+      if (current === requestId.current) setOffersLoading(false);
     }
   }, [propPatientId]);
 
   const loadData = useCallback(async () => {
-    if (isLoadingRef.current) return;
-
+    setLoading(true);
     try {
-      isLoadingRef.current = true;
-      setLoading(true);
       await Promise.all([loadAvailableSlots(), loadOffers(), loadPatients()]);
     } finally {
       setLoading(false);
-      isLoadingRef.current = false;
     }
   }, [loadAvailableSlots, loadOffers, loadPatients]);
 
@@ -250,6 +263,7 @@ export function ConditionalAppointmentOffers({
   // =========================================================================
 
   useEffect(() => {
+    setNotice(null);
     if (propPatientId) setSelectedPatient(propPatientId);
   }, [propPatientId]);
 
@@ -297,7 +311,7 @@ export function ConditionalAppointmentOffers({
 
     if (
       !confirm(
-        'Biztosan létre szeretné hozni ezt a feltételes időpontot? A páciens emailben értesítést kap és jóváhagyhatja vagy elvetheti az időpontot.',
+        'Biztosan létre szeretné hozni ezt a feltételes időpontot? A páciens jóváhagyhatja vagy elvetheti az időpontot.',
       )
     )
       return;
@@ -323,7 +337,8 @@ export function ConditionalAppointmentOffers({
         setSelectedAppointmentType(null);
         setShowOfferForm(false);
         onBookingComplete?.();
-        alert('Feltételes időpont sikeresen létrehozva! A páciens emailben értesítést kapott.');
+        const { notifications } = await response.json().catch(() => ({}));
+        setNotice({ patientId: effectivePatientId, result: 'Az ajánlat elkészült. Jóváhagyásra vár.', notifications });
       } else {
         const data = await response.json();
         alert(data.error || 'Hiba történt a feltételes időpont létrehozásakor');
@@ -408,16 +423,6 @@ export function ConditionalAppointmentOffers({
   const availableSlotsOnly = useMemo(
     () => availableSlots.filter((slot) => slot.status === 'available'),
     [availableSlots],
-  );
-
-  // Beteg-scope lista: a legutóbb kiküldött ajánlat legyen felül (az API a slot
-  // start_time szerint rendez, amivel a régi elutasított ajánlatok kerülnének előre).
-  const offersByCreatedDesc = useMemo(
-    () =>
-      [...offers].sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-      ),
-    [offers],
   );
 
   const pendingOffers = useMemo(
@@ -518,9 +523,7 @@ export function ConditionalAppointmentOffers({
           disabled={creating}
         >
           <option value="">Nincs megadva</option>
-          <option value="elso_konzultacio">Első konzultáció</option>
-          <option value="munkafazis">Munkafázis</option>
-          <option value="kontroll">Kontroll</option>
+          {APPOINTMENT_TYPE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>
       </div>
 
@@ -592,9 +595,11 @@ export function ConditionalAppointmentOffers({
   // Loading state
   // =========================================================================
 
+  const noticePanel = <NotificationNotice notice={notice} dismiss={() => setNotice(null)} />;
   if (loading) {
     return (
       <div className="card text-center py-8">
+        {noticePanel}
         <p className="text-gray-500 dark:text-gray-400">Betöltés...</p>
       </div>
     );
@@ -604,14 +609,26 @@ export function ConditionalAppointmentOffers({
   // Beteg-scope: EGY kártya — ajánlatküldés + egységes lista
   // =========================================================================
 
+  const offerControls = (
+    <div className="my-2 text-sm">
+      {offerError && <p role="alert">Az ajánlatok betöltése nem sikerült.</p>}
+      {offersLoading ? <p role="status">Ajánlatok betöltése…</p> : (offerError || moreOffers) && (
+        <button type="button" className="btn-secondary" onClick={() => loadOffers(moreOffers ? offerPage + 1 : 1)}>
+          {offerError ? 'Újrapróbálás' : 'Korábbi ajánlatok betöltése'}
+        </button>
+      )}
+    </div>
+  );
+
   if (patientScope) {
     return (
       <div className="card border-l-4 border-blue-500">
+        {noticePanel}
         <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
           <div className="flex items-center gap-2 min-w-0">
             <Mail className="w-5 h-5 text-blue-500 dark:text-blue-400 flex-shrink-0" />
             <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">
-              Betegnek küldött időpont-ajánlatok
+              A beteg időpontajánlatai
             </h3>
           </div>
           <button
@@ -625,8 +642,7 @@ export function ConditionalAppointmentOffers({
           </button>
         </div>
         <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
-          A beteg e-mailben kapja meg az ajánlott időpontot, és jóváhagyhatja, elvetheti vagy új
-          időpontot kérhet.
+          A beteg e-mailben jóváhagyhatja vagy elvetheti az ajánlatot, illetve új időpontot kérhet.
         </p>
 
         {!hasPatientEmail && (
@@ -645,6 +661,7 @@ export function ConditionalAppointmentOffers({
           <div className="mb-6 p-4 bg-gray-50 dark:bg-gray-800/50 border border-gray-200 dark:border-gray-700 rounded-lg space-y-4">
             {renderSlotAndOptionsFields()}
             <button
+              type="button"
               onClick={handleCreatePendingAppointment}
               disabled={!selectedSlot || creating || creatingNewSlot || !hasPatientEmail}
               className="btn-primary w-full"
@@ -654,8 +671,8 @@ export function ConditionalAppointmentOffers({
           </div>
         )}
 
-        <MobileTable
-          items={offersByCreatedDesc}
+        {(offers.length > 0 || (!offersLoading && !offerError)) && <MobileTable
+          items={offers}
           renderRow={(offer) => (
             <>
               <td className="px-6 py-4 whitespace-nowrap">
@@ -686,7 +703,7 @@ export function ConditionalAppointmentOffers({
                 <OfferStatusChip status={offer.approvalStatus} appointmentStatus={offer.appointmentStatus} />
               </div>
               <MobileKeyValueGrid
-                items={[{ key: 'Kiküldve', value: new Date(offer.createdAt).toLocaleString('hu-HU') }]}
+                items={[{ key: 'Létrehozva', value: new Date(offer.createdAt).toLocaleString('hu-HU') }]}
               />
             </div>
           )}
@@ -695,18 +712,19 @@ export function ConditionalAppointmentOffers({
             <div className="text-center py-8">
               <Calendar className="w-12 h-12 text-gray-400 dark:text-gray-500 mx-auto mb-4" />
               <p className="text-gray-500 dark:text-gray-400">
-                Ennek a betegnek még nincs kiküldött időpont-ajánlata.
+                Ennek a betegnek még nincs időpontajánlata.
               </p>
             </div>
           }
           renderHeader={() => (
             <>
               <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Időpont</th>
-              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Kiküldve</th>
+              <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Létrehozva</th>
               <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Állapot</th>
             </>
           )}
-        />
+        />}
+        {offerControls}
       </div>
     );
   }
@@ -717,6 +735,7 @@ export function ConditionalAppointmentOffers({
 
   return (
     <div className="space-y-6">
+      {noticePanel}
       {/* Űrlap-kártya */}
       <div className="card p-6 border-l-4 border-blue-500">
         <div className="flex items-center gap-2 mb-4">
@@ -754,6 +773,7 @@ export function ConditionalAppointmentOffers({
           </div>
           {renderSlotAndOptionsFields()}
           <button
+            type="button"
             onClick={handleCreatePendingAppointment}
             disabled={
               !selectedPatient ||
@@ -769,6 +789,7 @@ export function ConditionalAppointmentOffers({
         </div>
       </div>
 
+      {offerControls}
       {/* Jóváhagyásra váró időpontok */}
       <div className="card">
         <div className="flex items-center gap-2 mb-4">

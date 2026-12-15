@@ -92,11 +92,7 @@ export function usePatientConflictResolution(
         setShowConflictBanner(false);
         setShowConflictModal(false);
         setConflictError(null);
-        // Kimondjuk, hogy ez felülírja a helyi állapotot: a fogazati státusz és az
-        // implantátumok is a szerver verziójára állnak, tehát a még nem mentett
-        // odontogram-jelölések elvesznek. Korábban ez „Adatok frissítve" volt, és a
-        // veszteség némán történt.
-        showToast('Adatok frissítve a szerverről — a nem mentett odontogram-módosítások elvesztek', 'success');
+        showToast('A szerveren mentett adatok betöltve.', 'success');
       } else {
         showToast('Hiba az adatok frissítésekor', 'error');
       }

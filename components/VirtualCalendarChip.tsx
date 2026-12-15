@@ -35,7 +35,7 @@ export function VirtualCalendarChip({ item, onClick, compact = false }: VirtualC
     `${item.durationMinutes} perc`,
     item.pool,
     item.assignedProviderName ? `Orvos: ${item.assignedProviderName}` : null,
-    'Még nem foglalt – foglalás a munkalistából',
+    'Még nem foglalt – foglalás a tervezőben',
   ]
     .filter(Boolean)
     .join('\n');

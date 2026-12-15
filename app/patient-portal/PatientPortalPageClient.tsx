@@ -53,16 +53,8 @@ export default function PatientPortalPageClient() {
         </div>
       </header>
 
-      <main className="flex-1 flex items-center justify-center py-6 sm:py-8 px-3 sm:px-4 lg:px-8">
+      <main className="flex-1 flex items-start sm:items-center justify-center py-3 sm:py-8 px-3 sm:px-4 lg:px-8">
         <div className="w-full max-w-md">
-          <div className="mb-4 sm:mb-6">
-            <div className="bg-green-50 dark:bg-green-950/40 border border-green-200 dark:border-green-800 rounded-lg p-3 sm:p-4">
-              <p className="text-xs sm:text-sm text-green-900 dark:text-green-200 font-medium">
-                Ha Ön páciens, kérem kattintson az alábbi linkre és kövesse az utasításokat.
-              </p>
-            </div>
-          </div>
-
           <PortalLogin />
 
           <div className="mt-4 sm:mt-6 text-center text-xs sm:text-sm text-gray-600 dark:text-gray-400">

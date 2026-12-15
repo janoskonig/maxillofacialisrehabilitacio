@@ -61,36 +61,34 @@ export default function AdminPage() {
   }
 
   return (
-    <AppShell
+    <AppShell authenticatedUser={currentUser ?? undefined}
       title="Adminisztráció"
       backTo="/"
       maxWidth="full"
-      actions={
-        <div className="flex rounded-lg border border-gray-200 dark:border-gray-800 overflow-hidden">
+    >
+      {currentUser?.role === 'admin' && <div role="group" aria-label="Adminisztrációs területek" className="grid gap-px grid-cols-2 lg:grid-cols-4 mb-5 bg-gray-200 dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-800 overflow-hidden">
           {currentUser?.role === 'admin' && (
-            <button onClick={() => setAdminTab('felhasznalok')} className={`px-4 py-2 text-sm font-medium transition-colors ${effectiveTab === 'felhasznalok' ? 'bg-medical-primary text-white' : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/50'}`}>
+            <button aria-pressed={effectiveTab === 'felhasznalok'} onClick={() => setAdminTab('felhasznalok')} className={`px-1.5 sm:px-4 py-2 min-h-11 justify-center text-sm font-medium transition-colors ${effectiveTab === 'felhasznalok' ? 'bg-medical-primary text-white' : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/50'}`}>
               Felhasználók
             </button>
           )}
-          <button onClick={() => setAdminTab('folyamatok')} className={`px-4 py-2 text-sm font-medium transition-colors flex items-center gap-1 ${effectiveTab === 'folyamatok' ? 'bg-medical-primary text-white' : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/50'}`}>
-            <Settings className="w-4 h-4" />
+          <button aria-pressed={effectiveTab === 'folyamatok'} onClick={() => setAdminTab('folyamatok')} className={`px-1.5 sm:px-4 py-2 min-h-11 justify-center text-sm font-medium transition-colors flex items-center gap-1 ${effectiveTab === 'folyamatok' ? 'bg-medical-primary text-white' : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/50'}`}>
+            <Settings className="hidden sm:block w-4 h-4" />
             Folyamatok
           </button>
           {currentUser?.role === 'admin' && (
-            <button onClick={() => setAdminTab('merge')} className={`px-4 py-2 text-sm font-medium transition-colors flex items-center gap-1 ${effectiveTab === 'merge' ? 'bg-medical-primary text-white' : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/50'}`}>
-              <Users className="w-4 h-4" />
+            <button aria-pressed={effectiveTab === 'merge'} onClick={() => setAdminTab('merge')} className={`px-1.5 sm:px-4 py-2 min-h-11 justify-center text-sm font-medium transition-colors flex items-center gap-1 ${effectiveTab === 'merge' ? 'bg-medical-primary text-white' : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/50'}`}>
+              <Users className="hidden sm:block w-4 h-4" />
               Összevonás
             </button>
           )}
           {currentUser?.role === 'admin' && (
-            <button onClick={() => setAdminTab('integritas')} className={`px-4 py-2 text-sm font-medium transition-colors flex items-center gap-1 ${effectiveTab === 'integritas' ? 'bg-medical-primary text-white' : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/50'}`}>
-              <ShieldAlert className="w-4 h-4" />
+            <button aria-pressed={effectiveTab === 'integritas'} onClick={() => setAdminTab('integritas')} className={`px-1.5 sm:px-4 py-2 min-h-11 justify-center text-sm font-medium transition-colors flex items-center gap-1 ${effectiveTab === 'integritas' ? 'bg-medical-primary text-white' : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/50'}`}>
+              <ShieldAlert className="hidden sm:block w-4 h-4" />
               Ütemezési integritás
             </button>
           )}
-        </div>
-      }
-    >
+      </div>}
       {effectiveTab === 'integritas' ? (
           <section className="card" aria-labelledby="section-scheduling-integrity">
             <div className="mb-4">

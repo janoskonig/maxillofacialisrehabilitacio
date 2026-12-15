@@ -4,6 +4,7 @@
 // számítás és a kapcsolódó mezők egy helyen éljenek.
 
 import type { Pool } from 'pg';
+import { clinicDateKey } from '@/lib/datetime';
 
 export interface TodaysAppointmentRow {
   id: string;
@@ -27,10 +28,12 @@ export interface TodaysAppointmentRow {
   typeLabel: string | null;
   episodeId: string | null;
   stepCode: string | null;
+  pool?: string | null;
   workPhaseId: string | null;
   attemptNumber: number | null;
   stepLabel: string | null;
   rebookNeeded: boolean | null;
+  canRebook: boolean;
   isDeliveryStep: boolean;
   currentStageCode: string | null;
   currentStageLabel: string | null;
@@ -76,7 +79,8 @@ export const TODAYS_APPOINTMENTS_QUERY = `
     a.type_label as "typeLabel",
     a.episode_id as "episodeId",
     a.step_code as "stepCode",
-    a.work_phase_id as "workPhaseId",
+    a.pool,
+    COALESCE(a.work_phase_id, ewp.resolved_id) as "workPhaseId",
     a.attempt_number as "attemptNumber",
     COALESCE(ewp.custom_label, ewp.work_phase_code, a.step_code) as "stepLabel",
     (
@@ -86,8 +90,10 @@ export const TODAYS_APPOINTMENTS_QUERY = `
     current_stage.stage_code as "currentStageCode",
     current_stage.label_hu as "currentStageLabel",
     COALESCE(stage_options.options, '[]'::jsonb) as "stageOptions",
+    (p.halal_datum IS NULL AND pe.status IS NOT DISTINCT FROM 'open') AS "canRebook",
     (
-      a.episode_id IS NOT NULL
+      p.halal_datum IS NULL AND pe.status = 'open'
+      AND a.episode_id IS NOT NULL
       AND a.appointment_status IN ('no_show','cancelled_by_doctor','cancelled_by_patient','unsuccessful')
       AND EXISTS (
         SELECT 1 FROM episode_work_phases ewp2
@@ -98,8 +104,9 @@ export const TODAYS_APPOINTMENTS_QUERY = `
       AND NOT EXISTS (
         SELECT 1 FROM appointments a2
         WHERE a2.episode_id = a.episode_id
-          AND (a2.work_phase_id = a.work_phase_id
-               OR ((a.work_phase_id IS NULL OR a2.work_phase_id IS NULL) AND a2.step_code = a.step_code))
+          AND (a2.work_phase_id = COALESCE(a.work_phase_id, ewp.resolved_id)
+               OR ((a2.work_phase_id IS NULL OR COALESCE(a.work_phase_id, ewp.resolved_id) IS NULL)
+                   AND a2.step_code = a.step_code))
           AND a2.id <> a.id
           AND (a2.appointment_status IS NULL
                OR a2.appointment_status NOT IN ('cancelled_by_doctor','cancelled_by_patient','no_show','unsuccessful'))
@@ -107,9 +114,9 @@ export const TODAYS_APPOINTMENTS_QUERY = `
     ) as "rebookNeeded"
   FROM appointments a
   JOIN available_time_slots ats ON a.time_slot_id = ats.id
-  LEFT JOIN retrospective_appointment_records hr ON hr.appointment_id = a.id
   JOIN patients p ON a.patient_id = p.id
   LEFT JOIN users u ON a.dentist_email = u.email
+  LEFT JOIN retrospective_appointment_records hr ON hr.appointment_id = a.id
   LEFT JOIN patient_episodes pe ON pe.id = a.episode_id
   LEFT JOIN LATERAL (
     SELECT se.stage_code, sc.label_hu
@@ -131,22 +138,23 @@ export const TODAYS_APPOINTMENTS_QUERY = `
     WHERE sc.reason = pe.reason
   ) stage_options ON true
   LEFT JOIN LATERAL (
-    SELECT COALESCE(NULLIF(btrim(ewp.custom_label), ''), catalog.label_hu) AS custom_label, ewp.work_phase_code
+    SELECT COALESCE(NULLIF(btrim(ewp.custom_label), ''), catalog.label_hu) AS custom_label, ewp.work_phase_code,
+           CASE WHEN ewp.appointment_id = a.id OR COUNT(*) OVER () = 1 THEN ewp.id END AS resolved_id
     FROM episode_work_phases ewp
     LEFT JOIN work_phase_catalog catalog ON catalog.work_phase_code = ewp.work_phase_code
     WHERE ewp.episode_id = a.episode_id
       AND (ewp.id = a.work_phase_id OR (a.work_phase_id IS NULL AND ewp.work_phase_code = a.step_code))
-    ORDER BY (ewp.id = a.work_phase_id) DESC
+    ORDER BY (ewp.appointment_id = a.id) DESC NULLS LAST, ewp.id
     LIMIT 1
   ) ewp ON true
   WHERE ats.start_time >= ($1::date::timestamp AT TIME ZONE 'Europe/Budapest')
     AND ats.start_time < (($1::date + 1)::timestamp AT TIME ZONE 'Europe/Budapest')
+    AND (a.approval_status IS NULL OR a.approval_status = 'approved' OR a.appointment_status IS NOT NULL)
   ORDER BY ats.start_time ASC, a.id
 `;
 
-/** Date boundaries are clinic-local, including 23 and 25 hour days. */
+/** Boundaries are the two local midnights, even for 23- and 25-hour clinic days. */
 export async function fetchTodaysAppointments(pool: Pool, day: Date = new Date()): Promise<TodaysAppointmentRow[]> {
-  const localDay = day.toLocaleDateString('sv-SE', { timeZone: 'Europe/Budapest' });
-  const result = await pool.query(TODAYS_APPOINTMENTS_QUERY, [localDay]);
+  const result = await pool.query(TODAYS_APPOINTMENTS_QUERY, [clinicDateKey(day)]);
   return result.rows as TodaysAppointmentRow[];
 }

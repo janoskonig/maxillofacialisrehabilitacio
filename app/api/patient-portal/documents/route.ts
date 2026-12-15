@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { isValidUUID } from '@/lib/validation';
 import { getDbPool } from '@/lib/db';
 import { verifyPatientPortalSession } from '@/lib/patient-portal-server';
 import { isFtpConfigured, uploadFile, getMaxFileSize } from '@/lib/ftp-client';
@@ -132,9 +133,11 @@ export const POST = apiHandler(async (req, { correlationId }) => {
   const filePath = await uploadFile(patientId, fileBuffer, newFilename);
 
   const tagsJsonb = JSON.stringify(tags);
+  const source = formData.get('sourceMessageId');
+  const sourceId = typeof source === 'string' && isValidUUID(source) ? source.trim() : null;
 
   const result = await pool.query(
-    `INSERT INTO patient_documents (
+    `WITH uploaded AS (INSERT INTO patient_documents (
       patient_id, filename, file_path, file_size, mime_type,
       description, tags, uploaded_by
     ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
@@ -150,7 +153,15 @@ export const POST = apiHandler(async (req, { correlationId }) => {
       uploaded_by as "uploadedBy",
       uploaded_at as "uploadedAt",
       created_at as "createdAt",
-      updated_at as "updatedAt"`,
+      updated_at as "updatedAt"),
+    fulfilled AS (
+      UPDATE user_tasks SET status='done', completed_at=now(),
+          metadata = metadata || jsonb_build_object('documentId', (SELECT id FROM uploaded))
+        WHERE source_message_id=$9 AND task_type='document_upload' AND status='open'
+          AND assignee_kind='patient' AND assignee_patient_id=$1 AND patient_id=$1
+    )
+    SELECT uploaded.*
+    FROM uploaded`,
     [
       patientId,
       newFilename,
@@ -160,6 +171,7 @@ export const POST = apiHandler(async (req, { correlationId }) => {
       description || null,
       tagsJsonb,
       patientEmail,
+      sourceId,
     ]
   );
 

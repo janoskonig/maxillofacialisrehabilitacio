@@ -12,6 +12,7 @@ interface Appointment {
   patientId: string;
   startTime: string;
   previousStartTime?: string | null;
+  timePrecision?: 'day' | 'exact' | null;
   patientName: string | null;
   teremszam?: string | null;
   appointmentStatus?: string | null;

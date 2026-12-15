@@ -34,7 +34,7 @@ export function AlapadatokSection({
   minimalNewPatient = false,
 }: AlapadatokSectionProps) {
   const isTechnikus = userRole === 'technikus';
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(!isViewOnly && minimalNewPatient);
   const req = (key: keyof Patient) =>
     minimalNewPatient
       ? key === 'nev' || key === 'taj'
@@ -68,9 +68,10 @@ export function AlapadatokSection({
       {editing ? (
         <div className="space-y-4">
           <div>
-            <label className={`form-label ${req('nev') ? 'form-label-required' : ''}`}>Név</label>
+            <label htmlFor="patient-nev" className={`form-label ${req('nev') ? 'form-label-required' : ''}`}>Név</label>
             <input
-              {...register('nev')}
+              id="patient-nev"
+              {...register('nev')} aria-required={req('nev')}
               className="form-input"
               placeholder="Teljes név"
               readOnly={isViewOnly}
@@ -81,9 +82,10 @@ export function AlapadatokSection({
           {!isTechnikus && (
             <>
               <div>
-                <label className={`form-label ${req('taj') ? 'form-label-required' : ''}`}>TAJ</label>
+                <label htmlFor="patient-taj" className={`form-label ${req('taj') ? 'form-label-required' : ''}`}>TAJ</label>
                 <input
-                  {...register('taj')}
+                  id="patient-taj"
+                  {...register('taj')} aria-required={req('taj')}
                   onChange={handleTAJChange}
                   className={`form-input ${errors.taj ? 'border-red-500' : tajChecksumWarning ? 'border-amber-400' : ''}`}
                   placeholder="000-000-000"
@@ -102,12 +104,13 @@ export function AlapadatokSection({
                 )}
               </div>
               <div>
-                <label className="form-label">
+                <label htmlFor="patient-telefonszam" className="form-label">
                   Telefonszám
                   {minimalNewPatient && <span className="font-normal text-gray-500 dark:text-gray-400"> (opcionális)</span>}
                 </label>
                 <input
-                  {...register('telefonszam')}
+                  id="patient-telefonszam"
+                  {...register('telefonszam')} type="tel" autoComplete="tel"
                   onChange={handlePhoneChange}
                   className={`form-input ${errors.telefonszam ? 'border-red-500' : ''}`}
                   placeholder="+36..."
@@ -117,7 +120,7 @@ export function AlapadatokSection({
                 <FieldErrorText name="telefonszam" message={errors.telefonszam?.message} />
               </div>
               <div>
-                <label className={`form-label ${req('email') ? 'form-label-required' : ''}`}>
+                <label htmlFor="patient-email" className={`form-label ${req('email') ? 'form-label-required' : ''}`}>
                   Email
                   {minimalNewPatient ? (
                     <span className="font-normal text-gray-500 dark:text-gray-400"> (opcionális)</span>
@@ -126,7 +129,8 @@ export function AlapadatokSection({
                   ) : null}
                 </label>
                 <input
-                  {...register('email')}
+                  id="patient-email"
+                  {...register('email')} aria-required={req('email')}
                   type="email"
                   className={`form-input ${errors.email ? 'border-red-500' : ''}`}
                   placeholder="nev@example.com"

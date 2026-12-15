@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
+import { disconnectUserSockets } from '@/lib/socket-server';
+import { isCrossOriginPortalPost } from '@/lib/patient-portal-session';
 import { getDbPool } from '@/lib/db';
-import { verifyPatientPortalSession, clearPatientPortalSession } from '@/lib/patient-portal-server';
+import { verifyPatientPortalSession, clearPatientPortalSession, getPatientPortalSessionInfo } from '@/lib/patient-portal-server';
 import { apiHandler } from '@/lib/api/route-handler';
 import { writeAuditEvent } from '@/lib/research-registry/audit-events';
 import { logger } from '@/lib/logger';
@@ -26,7 +28,9 @@ export const GET = apiHandler(async (req) => {
     `SELECT p.id, p.nev, p.taj, p.email, p.created_at,
             (SELECT COUNT(*) FROM appointments a 
              JOIN available_time_slots ats ON a.time_slot_id = ats.id 
-             WHERE a.patient_id = p.id AND ats.start_time > NOW()) as upcoming_appointments
+             WHERE a.patient_id = p.id AND ats.start_time > NOW()
+               AND a.appointment_status IS NULL
+               AND a.approval_status IS DISTINCT FROM 'rejected') as upcoming_appointments
      FROM patients p WHERE p.id = $1`,
     [patientId]
   );
@@ -40,7 +44,7 @@ export const GET = apiHandler(async (req) => {
   return NextResponse.json({
     canDelete: true,
     upcomingAppointments: parseInt(patient.upcoming_appointments, 10),
-    retentionNotice: 'A magyar egészségügyi törvény (1997. évi CLIV. törvény) szerint az egészségügyi nyilvántartásokat az utolsó kezeléstől számított 30 évig meg kell őrizni. Az Ön kérésére az adatkezelést korlátozzuk, és az adatokat a törvényi megőrzési időszak letelte után töröljük.',
+    retentionNotice: 'A fiók törlése után a betegkarton és az ellátások dokumentációja megmarad.',
   });
 });
 
@@ -50,7 +54,14 @@ export const GET = apiHandler(async (req) => {
  * Medical records are retained per Hungarian law but processing is restricted.
  */
 export const DELETE = apiHandler(async (req) => {
-  const patientId = await verifyPatientPortalSession(req);
+  if (isCrossOriginPortalPost(req)) {
+    return NextResponse.json({ error: 'Érvénytelen kérés' }, { status: 403 });
+  }
+  const session = await getPatientPortalSessionInfo(req);
+  if (session?.impersonatedBy) {
+    return NextResponse.json({ error: 'Csak a páciens törölheti a fiókját.' }, { status: 403 });
+  }
+  const patientId = session?.patientId;
 
   if (!patientId) {
     return NextResponse.json(
@@ -62,7 +73,7 @@ export const DELETE = apiHandler(async (req) => {
   const body = await req.json().catch(() => ({}));
   const { confirmDeletion } = body as { confirmDeletion?: boolean };
 
-  if (!confirmDeletion) {
+  if (confirmDeletion !== true) {
     return NextResponse.json(
       { error: 'A törlés megerősítése szükséges' },
       { status: 400 }
@@ -86,18 +97,33 @@ export const DELETE = apiHandler(async (req) => {
       await client.query('BEGIN');
       // Cancel upcoming appointments and free time slots
       const appointmentResult = await client.query(
-        `SELECT a.id, a.time_slot_id 
+        `SELECT a.id, a.time_slot_id, a.slot_intent_id
          FROM appointments a
          JOIN available_time_slots ats ON a.time_slot_id = ats.id
-         WHERE a.patient_id = $1 AND ats.start_time > NOW()`,
+         WHERE a.patient_id = $1 AND ats.start_time > NOW()
+           AND a.appointment_status IS NULL
+           AND a.approval_status IS DISTINCT FROM 'rejected'
+         FOR UPDATE OF a, ats`,
         [patientId]
       );
 
       for (const appointment of appointmentResult.rows) {
-        await client.query('DELETE FROM appointments WHERE id = $1', [appointment.id]);
+        // Keep the appointment history and plan audit trail, as for individual cancellations.
         await client.query(
-          'UPDATE available_time_slots SET status = $1 WHERE id = $2',
-          ['available', appointment.time_slot_id]
+          `UPDATE appointments SET appointment_status = 'cancelled_by_patient',
+             completion_notes = 'Páciensportál-fiók törlése', slot_intent_id = NULL,
+             approval_token = NULL, hold_expires_at = NULL WHERE id = $1`,
+          [appointment.id]
+        );
+        if (appointment.slot_intent_id) {
+          await client.query(
+            `UPDATE slot_intents SET state = 'expired', updated_at = NOW()
+               WHERE id = $1 AND state = 'converted'`, [appointment.slot_intent_id]
+          );
+        }
+        await client.query(
+          `UPDATE available_time_slots SET status = 'available', state = 'free' WHERE id = $1`,
+          [appointment.time_slot_id]
         );
       }
 
@@ -147,19 +173,20 @@ export const DELETE = apiHandler(async (req) => {
       client.release();
     }
 
+    disconnectUserSockets(patientId);
     // Clear the portal session cookie
-    await clearPatientPortalSession();
+    await clearPatientPortalSession().catch(error => logger.error('Portal cookie could not be cleared after deletion:', error));
 
     logger.info(`Patient self-service deletion completed for patient ${patientId}`);
 
     return NextResponse.json({
       success: true,
-      message: 'Fiók sikeresen törölve. A személyes adatok anonimizálva lettek. Az egészségügyi nyilvántartásokat a törvényi megőrzési kötelezettség szerint őrizzük meg.',
+      message: 'A portálfiókot töröltük. A betegkarton és a korábbi ellátások dokumentációja megmaradt.',
     });
   } catch (error) {
     logger.error('Error during patient self-service deletion:', error);
     return NextResponse.json(
-      { error: 'Hiba történt a fiók törlése során' },
+      { error: 'A fiók törlése nem sikerült. Próbálja újra, vagy kérje a rendelő segítségét.' },
       { status: 500 }
     );
   }

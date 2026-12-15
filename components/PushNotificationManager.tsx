@@ -41,28 +41,16 @@ export function usePushNotificationManager() {
   const loadPublicKey = useCallback(async () => {
     try {
       const response = await fetch("/api/push/public-key");
-      if (response.ok) {
-        const data = await response.json();
-        if (data.publicKey) {
-          setPublicKey(data.publicKey);
-          setPublicKeyError(null);
-        } else {
-          const errorMsg = "VAPID kulcs nem elérhető. Kérjük, futtassa: npm run vapid:generate";
-          console.error("VAPID public key not found in response");
-          setPublicKeyError(errorMsg);
-        }
-      } else {
-        const errorData = await response.json().catch(() => ({}));
-        const errorMsg = errorData.message || "VAPID kulcs betöltése sikertelen. Kérjük, futtassa: npm run vapid:generate";
-        console.error("Failed to load VAPID public key:", response.status, errorData);
-        setPublicKeyError(errorMsg);
-      }
+      const data = response.ok ? await response.json() : null;
+      if (!data?.publicKey) throw new Error("Missing push key");
+      setPublicKey(data.publicKey);
+      setPublicKeyError(null);
     } catch (error) {
-      const errorMsg = "Hiba történt a VAPID kulcs betöltésekor. Kérjük, ellenőrizze a szerver konfigurációt.";
-      console.error("Error loading VAPID public key:", error);
-      setPublicKeyError(errorMsg);
+      console.error("Error loading push key", error);
+      setPublicKey(null);
+      setPublicKeyError("Az értesítések jelenleg nem érhetők el. Ha a hiba továbbra is fennáll, jelezze a rendszergazdának.");
     }
-  }, [showToast]);
+  }, []);
 
   // Ellenőrizzük a böngésző támogatását
   useEffect(() => {
@@ -122,7 +110,7 @@ export function usePushNotificationManager() {
   // Push subscription létrehozása és regisztrálása
   const subscribe = useCallback(async (): Promise<boolean> => {
     if (!publicKey) {
-      showToast("VAPID kulcs nem elérhető", "error");
+      showToast("Az értesítések jelenleg nem érhetők el.", "error");
       return false;
     }
 

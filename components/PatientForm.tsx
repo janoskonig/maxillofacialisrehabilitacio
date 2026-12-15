@@ -1,9 +1,11 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import type { BeforeLeave } from '@/components/layout/AppShell';
 import { useForm, useWatch, type FieldErrors } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Patient, patientQuickIntakeSchema, patientSchema } from '@/lib/types';
+import { hasReferral, formatPatientPhone } from '@/lib/patient-form-values';
 import { formatDateForInput } from '@/lib/dateUtils';
 import { X, Calendar, User, MapPin, FileText, AlertTriangle, History, ClipboardList } from 'lucide-react';
 import {
@@ -27,7 +29,7 @@ import { useUnsavedNavigation } from '@/hooks/useUnsavedNavigation';
 import { AppointmentBookingSection } from './AppointmentBookingSection';
 import { ConditionalAppointmentBooking } from './ConditionalAppointmentBooking';
 import { ChainBookingCallout } from './ChainBookingCallout';
-import { getCurrentUser } from '@/lib/auth';
+import { useStaffUser } from '@/contexts/StaffUserContext';
 import { savePatient, ApiError } from '@/lib/storage';
 import { tajHasChecksumError } from '@/lib/taj-validation';
 import { isSearchableTaj, type DuplicateMatch } from '@/lib/patient-duplicate-check';
@@ -106,6 +108,8 @@ interface PatientFormProps {
   episodeId?:string|null;
   clinicalReviewId?:string|null;
   patient?: Patient | null;
+  beforeLeaveRef?: React.MutableRefObject<BeforeLeave | null>;
+  onCompletenessChange?: () => void;
   onSave: (patient: Patient, options?: { source: 'auto' | 'manual' }) => void;
   onCancel: () => void;
   isViewOnly?: boolean;
@@ -122,6 +126,61 @@ interface PatientFormProps {
   onPatientRefreshed?: (patient: Patient) => void;
 }
 
+// Define sections
+const allSections: Section[] = [
+  { id: 'alapadatok', label: 'Alapadatok', icon: <User className="w-4 h-4" /> },
+  { id: 'szemelyes', label: 'Személyes adatok', icon: <MapPin className="w-4 h-4" /> },
+  { id: 'beutalo', label: 'Beutaló', icon: <FileText className="w-4 h-4" /> },
+  { id: 'anamnezis', label: 'Anamnézis', icon: <Calendar className="w-4 h-4" /> },
+  { id: 'betegvizsgalat', label: 'Betegvizsgálat', icon: <Calendar className="w-4 h-4" /> },
+  { id: 'ohip14', label: 'OHIP-14', icon: <ClipboardList className="w-4 h-4" /> },
+  { id: 'adminisztracio', label: 'Dokumentumok és adminisztráció', icon: <FileText className="w-4 h-4" /> },
+  { id: 'idopont', label: 'Időpont', icon: <Calendar className="w-4 h-4" /> },
+  { id: 'stadium', label: 'Stádium', icon: <Calendar className="w-4 h-4" /> },
+];
+
+// Map fields to sections
+const fieldToSectionMap: Record<string, string> = {
+  // alapadatok
+  nev: 'alapadatok',
+  taj: 'alapadatok',
+  telefonszam: 'alapadatok',
+  // szemelyes
+  szuletesiDatum: 'szemelyes',
+  nem: 'szemelyes',
+  email: 'alapadatok',
+  cim: 'szemelyes',
+  varos: 'szemelyes',
+  iranyitoszam: 'szemelyes',
+  torvenyesKepviseloNev: 'szemelyes',
+  torvenyesKepviseloKapcsolat: 'szemelyes',
+  torvenyesKepviseloEmail: 'szemelyes',
+  // beutalo
+  beutaloOrvos: 'beutalo',
+  beutaloIntezmeny: 'beutalo',
+  beutaloIndokolas: 'beutalo',
+  mutetIdeje: 'anamnezis',
+  szovettaniDiagnozis: 'anamnezis',
+  nyakiBlokkdisszekcio: 'beutalo',
+  // anamnezis
+  alkoholfogyasztas: 'anamnezis',
+  dohanyzasSzam: 'anamnezis',
+  kezelesreErkezesIndoka: 'anamnezis',
+  maxilladefektusVan: 'anamnezis',
+  brownFuggolegesOsztaly: 'anamnezis',
+  brownVizszintesKomponens: 'anamnezis',
+  mandibuladefektusVan: 'anamnezis',
+  kovacsDobakOsztaly: 'anamnezis',
+  maxillaDefektusRaszter: 'anamnezis',
+  mandibulaDefektusRaszter: 'anamnezis',
+  nyelvmozgásokAkadályozottak: 'anamnezis',
+  gombocosBeszed: 'anamnezis',
+  nyalmirigyAllapot: 'anamnezis',
+  tnmStaging: 'anamnezis',
+  // betegvizsgalat - fogazati státusz mezők (sok, de a legfontosabbak)
+  // Note: betegvizsgalat section has many fields, we'll count all errors that don't belong to other sections
+};
+
 export function PatientForm({
   unsavedChangesRef,
   episodeId=null,clinicalReviewId=null,
@@ -133,6 +192,8 @@ export function PatientForm({
   minimalNewPatient = false,
   highlightDocumentId = null,
   onPatientRefreshed,
+  beforeLeaveRef,
+  onCompletenessChange,
 }: PatientFormProps) {
   const router = useRouter();
   const { confirm: confirmDialog, showToast } = useToast();
@@ -145,8 +206,9 @@ export function PatientForm({
     return showOnlySections.includes(sectionId);
   };
   
-  const [userRole, setUserRole] = useState<string>('');
-  const [canSeeTasks,setCanSeeTasks] = useState(false);
+  const staff = useStaffUser();
+  const userRole = staff?.role ?? '';
+  const canSeeTasks = userRole !== 'technikus' && !!staff?.intezmeny?.trim();
   const [kezeloorvosOptions, setKezeloorvosOptions] = useState<Array<{ name: string; intezmeny: string | null }>>([]);
   const [doctorOptions, setDoctorOptions] = useState<Array<{ name: string; intezmeny: string | null }>>([]);
   const [institutionOptions, setInstitutionOptions] = useState<string[]>([]);
@@ -188,24 +250,14 @@ export function PatientForm({
   // State for "vanBeutalo" toggle (default true if bármely beutaló-adat van, or always true for new patients if surgeon role)
   // Note: userRole might not be loaded yet, so we'll update it in useEffect
   // Note: kezelesreErkezesIndoka is independent, not part of beutaló
-  const initialVanBeutalo = !!(patient?.beutaloOrvos || patient?.beutaloIntezmeny);
+  const initialVanBeutalo = hasReferral(patient);
   const [vanBeutalo, setVanBeutalo] = useState(initialVanBeutalo);
 
-  // Get user role and load kezelőorvos options
   useEffect(() => {
-    const checkRole = async () => {
-      const user = await getCurrentUser();
-      if (user) {
-        setUserRole(user.role);
-        setCanSeeTasks(user.role!=='technikus' && !!user.intezmeny?.trim());
-        // If surgeon role and new patient, set vanBeutalo to true
-        if (user.role === 'beutalo_orvos' && isNewPatient && !initialVanBeutalo) {
-          setVanBeutalo(true);
-        }
-      }
-    };
-    checkRole();
-  }, [isNewPatient, initialVanBeutalo]);
+    if (userRole === 'beutalo_orvos' && isNewPatient && !initialVanBeutalo) {
+      setVanBeutalo(true);
+    }
+  }, [userRole, isNewPatient, initialVanBeutalo]);
 
   // Load kezelőorvos options from API
   useEffect(() => {
@@ -256,30 +308,28 @@ export function PatientForm({
     loadInstitutionOptions();
   }, []);
 
-  // Load active (open) episode for context banner + appointment booking
+  // The legacy booking section requires an unambiguous active episode.
   useEffect(() => {
-    if (!patientId) {
+    if (!patientId || saveScope || currentPatient?.halalDatum) {
       setActiveEpisodeId(null);
       return;
     }
+    let cancelled = false;
     const loadEpisodes = async () => {
       try {
         const res = await fetch(`/api/patients/${patientId}/episodes`, { credentials: 'include' });
-        if (!res.ok) {
-          setActiveEpisodeId(null);
-          return;
-        }
+        if (!res.ok) throw new Error('Az epizódok nem tölthetők be.');
         const data = await res.json();
-        const episodes = data.episodes ?? [];
-        const openEpisode = episodes.find((e: { status?: string }) => e.status === 'open');
-        // Use open episode for booking; if none open, use most recent (API orders by opened_at DESC) so episodeId is available for work pool
-        setActiveEpisodeId(openEpisode?.id ?? episodes[0]?.id ?? null);
+        const open = (data.episodes ?? []).filter((entry: { status?: string }) => entry.status === 'open');
+        const selected = episodeId ? open.find((entry: { id: string }) => entry.id === episodeId) : open.length === 1 ? open[0] : null;
+        if (!cancelled) setActiveEpisodeId(selected?.id ?? null);
       } catch {
-        setActiveEpisodeId(null);
+        if (!cancelled) setActiveEpisodeId(null);
       }
     };
-    loadEpisodes();
-  }, [patientId]);
+    void loadEpisodes();
+    return () => { cancelled = true; };
+  }, [patientId, saveScope, episodeId, currentPatient?.halalDatum]);
 
   // Load doctor options from API (for beutaló orvos autocomplete)
   useEffect(() => {
@@ -339,7 +389,6 @@ export function PatientForm({
     handleSubmit,
     formState: { errors, isDirty, dirtyFields },
     setValue,
-    setError,
     watch,
     reset,
     getValues,
@@ -422,13 +471,17 @@ export function PatientForm({
   const formValues = useWatch({ control });
 
   // ----- Conflict resolution hook -----
+  const resetBaselineRef = useRef<() => void>();
   const applyRefreshedPatient = useCallback((refreshed: Patient) => {
     // A reset() csak az RHF-mezőket írja; a fogtérkép és az implantátumok külön
     // state-ben élnek. Enélkül az „Adatok frissítése" friss tokent adna ELAVULT
     // fogtérképpel, és a következő mentés felülírná a szerver vetítését.
+    resetBaselineRef.current?.();
+    setVanBeutalo(hasReferral(refreshed));
+    onPatientRefreshed?.(refreshed);
     setFogak((refreshed.meglevoFogak || {}) as Record<string, ToothStatus>);
     setImplantatumok((refreshed.meglevoImplantatumok || {}) as Record<string, string>);
-  }, []);
+  }, [onPatientRefreshed]);
 
   const conflict = usePatientConflictResolution({
     patientId,
@@ -438,13 +491,7 @@ export function PatientForm({
     applyRefreshedPatient,
   });
 
-  /**
-   * A `patient` prop-ból érkező objektumra ráteszi a nálunk lévő tokent, ha az
-   * frissebb. A prop csak az `onSave`-en át frissül, a fog-lezárás viszont nem megy
-   * át azon — enélkül a prop-szinkronizáló effekt (ami minden `savingSource`-váltásnál
-   * kétszer is lefut) csendben visszaléptetné a tokent egy régebbire, és a következő
-   * mentés indokolatlan 409-be futna.
-   */
+  // Preserve the newer token if a parent render precedes the tooth update.
   const preserveNewerLockToken = useCallback((incoming: Patient): Patient => {
     const held = currentPatientRef.current?.updatedAt;
     const heldToken = parseLockToken(held);
@@ -486,32 +533,36 @@ export function PatientForm({
     [updateCurrentPatient, onPatientRefreshed]
   );
 
+  // Don't commit a draft while the user is deciding whether to discard it.
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+
   // ----- Auto-save hook -----
   const {
     savingSource,
     lastSavedAt,
     lastAutoSaveError,
     performSave,
+    hasUnsavedChanges,
+    resetSaveBaseline,
+    flushPendingSave,
     fogakRef,
     implantatumokRef,
     vanBeutaloRef,
   } = usePatientAutoSave({
     saveScope,
-    patientId: patient?.id ?? currentPatient?.id,
+    pauseAutoSave: confirmingDiscard,
+    patientId: patient?.id,
     currentPatientRef,
     isViewOnly,
     getValues,
-    reset,
     trigger,
     formValues,
-    isDirty,
-    dirtyFields,
+    // React Hook Form can report isDirty while mounting empty optional fields
+    // after a reset. Only field edits can start the first automatic write.
+    isDirty: isDirty && Object.keys(dirtyFields).length > 0,
     fogak,
     implantatumok,
     vanBeutalo,
-    setFogak,
-    setImplantatumok,
-    setVanBeutalo,
     updateCurrentPatient,
     onSave,
     showToast,
@@ -521,31 +572,18 @@ export function PatientForm({
     saveValidator: patientValidationSchema,
   });
 
-  // Sync patient prop -> form + currentPatient (skip during auto-save)
-  useEffect(() => {
-    if (!patient || isViewOnly) {
-      if (!patient && !isViewOnly) {
-        reset({
-          radioterapia: false,
-          chemoterapia: false,
-          nemIsmertPoziciokbanImplantatum: false,
-          felsoFogpotlasVan: null, // tri-state: nincs adat (nem alapból „nincs")
-          felsoFogpotlasElegedett: null, // tri-state: nincs adat
-          alsoFogpotlasVan: null,
-          alsoFogpotlasElegedett: null,
-          kezelesiTervFelso: [],
-          kezelesiTervAlso: [],
-          kezelesiTervArcotErinto: [],
-        }, { keepDirty: false, keepDefaultValues: false });
-      }
-      updateCurrentPatient(patient || null);
-      return;
-    }
+  resetBaselineRef.current = resetSaveBaseline;
 
+  // defaultValues initializes intake once. Saving and failed requests never
+  // reinitialize the draft or replace newer edits with an older response.
+  useEffect(() => {
+    if (!patient) return;
     if (previousPatientIdRef.current !== patient.id) {
       previousPatientIdRef.current = patient.id || null;
-      // Never carry an indication from the previous patient across a route change.
       updateCurrentPatient(patient);
+      setVanBeutalo(hasReferral(patient));
+      setImplantatumok(patient.meglevoImplantatumok || {});
+      setFogak((patient.meglevoFogak || {}) as Record<string, ToothStatus>);
       reset({
         ...patient,
         szuletesiDatum: formatDateForInput(patient.szuletesiDatum),
@@ -567,45 +605,9 @@ export function PatientForm({
       return;
     }
 
-    if (savingSource && previousPatientIdRef.current === patient.id) {
-      updateCurrentPatient(preserveNewerLockToken({
-        ...patient,
-        kezelesreErkezesIndoka: patient.kezelesreErkezesIndoka ?? currentPatientRef.current?.kezelesreErkezesIndoka ?? null,
-      }));
-      return;
-    }
+    updateCurrentPatient(preserveNewerLockToken(patient));
+  }, [patient, reset, preserveNewerLockToken, updateCurrentPatient]);
 
-    updateCurrentPatient(preserveNewerLockToken({
-      ...patient,
-      kezelesreErkezesIndoka: patient.kezelesreErkezesIndoka ?? currentPatientRef.current?.kezelesreErkezesIndoka ?? null,
-    }));
-  }, [patient?.id, patient?.updatedAt, isViewOnly, reset, savingSource, preserveNewerLockToken]);
-
-  // Sync implantatumok/fogak from patient prop (skip during auto-save)
-  useEffect(() => {
-    if (!patient) {
-      setImplantatumok({});
-      setFogak({});
-      return;
-    }
-
-    if (previousPatientIdRef.current !== patient.id) {
-      setImplantatumok(patient.meglevoImplantatumok || {});
-      setFogak((patient.meglevoFogak || {}) as Record<string, ToothStatus>);
-      return;
-    }
-
-    if (savingSource && previousPatientIdRef.current === patient.id) {
-      return;
-    }
-
-    if (!previousPatientIdRef.current && patient.id) {
-      setImplantatumok(patient.meglevoImplantatumok || {});
-      setFogak((patient.meglevoFogak || {}) as Record<string, ToothStatus>);
-    }
-  }, [patient?.id, patient?.updatedAt, patient?.meglevoImplantatumok, patient?.meglevoFogak, savingSource]);
-
-  // Watch individual fields to ensure we catch all changes
   const nevValue = watch('nev');
   const tajValue = watch('taj');
   const telefonszamValue = watch('telefonszam');
@@ -741,7 +743,9 @@ export function PatientForm({
         normalized[toothNumber] = normalizedValue;
       }
     });
-    setValue('meglevoFogak', normalized);
+    setValue('meglevoFogak', normalized, {
+      shouldDirty: normalizeObject(fogak) !== normalizeObject(currentPatientRef.current?.meglevoFogak || {}),
+    });
   }, [fogak, setValue]);
 
   // KEZELÉSI TERV listák kezelése (treatmentTypeCode = treatment_types.code)
@@ -902,20 +906,11 @@ export function PatientForm({
   }, []);
 
   // Manual submit - használja a RHF data paramétert
-  const onSubmit = async (data: Patient) => {
-    // Check for validation errors before submitting
-    const hasErrors = errors && Object.keys(errors).length > 0;
-    if (hasErrors) {
-      // Scroll to first invalid field
-      scrollToFirstInvalid();
-      announceFormErrors(errors);
-      showToast('Kérjük, javítsa ki a hibákat az űrlapban', 'error');
-      return;
-    }
-
+  const onSubmit = async () => {
+    if (isViewOnly || savingSource === 'manual' || confirmingDiscard) return;
     setErrorAnnouncement('');
     try {
-      await performSave('manual', data);
+      await performSave('manual', getValues());
     } catch (error) {
       // Error already handled in performSave
     }
@@ -942,152 +937,16 @@ export function PatientForm({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isViewOnly]);
 
-  // Save patient silently (without alert) - used for document upload
-  const savePatientSilently = useCallback(async (): Promise<string | null> => {
-    // Get current form values
-    const formData = getValues();
-    
-    // Normalize fogak data
-    const normalizedFogak: Record<string, { status?: 'D' | 'F' | 'M'; description?: string }> = {};
-    Object.entries(fogak).forEach(([toothNumber, value]) => {
-      const normalizedValue = normalizeToothData(value);
-      if (normalizedValue) {
-        normalizedFogak[toothNumber] = normalizedValue;
-      }
-    });
-    
-    // Prepare patient data
-    // If vanBeutalo is false, clear beutaló fields
-    const patientData: Patient = {
-      ...formData,
-      id: currentPatient?.id,
-      meglevoImplantatumok: implantatumok,
-      meglevoFogak: normalizedFogak,
-      // Clear beutaló fields if vanBeutalo is false
-      beutaloOrvos: vanBeutalo ? formData.beutaloOrvos : null,
-      beutaloIntezmeny: vanBeutalo ? formData.beutaloIntezmeny : null,
-      beutaloIndokolas: vanBeutalo ? formData.beutaloIndokolas : null,
-    };
-    
-    // Validate using schema
-    const validatedPatient = patientSchema.parse(patientData);
-    
-    // Save patient directly via API (bypassing onSave callback to avoid alert)
-    const savedPatient = await savePatient({...validatedPatient,updatedAt:currentPatientRef.current?.updatedAt||validatedPatient.updatedAt}, {scope:saveScope});
-    
-    // Update local state (both state and ref)
-    updateCurrentPatient(savedPatient);
-    
-    // Update vanBeutalo state based on saved patient data
-    const savedVanBeutalo = !!(savedPatient.beutaloOrvos || savedPatient.beutaloIntezmeny || savedPatient.kezelesreErkezesIndoka);
-    setVanBeutalo(savedVanBeutalo);
-    
-    // Update implantatumok and fogak state with saved values
-    if (savedPatient.meglevoImplantatumok) {
-      setImplantatumok(savedPatient.meglevoImplantatumok);
-    }
-    if (savedPatient.meglevoFogak) {
-      setFogak(savedPatient.meglevoFogak as Record<string, ToothStatus>);
-    }
-    
-    // Reset form dirty state
-    reset(savedPatient ? {
-      ...savedPatient,
-      szuletesiDatum: formatDateForInput(savedPatient.szuletesiDatum),
-      mutetIdeje: formatDateForInput(savedPatient.mutetIdeje),
-      felvetelDatuma: formatDateForInput(savedPatient.felvetelDatuma),
-      kezelesiTervFelso: ensureArray(savedPatient.kezelesiTervFelso).map(item => ({
-        ...item,
-        tervezettAtadasDatuma: formatDateForInput(item.tervezettAtadasDatuma as string | null | undefined)
-      })),
-      kezelesiTervAlso: ensureArray(savedPatient.kezelesiTervAlso).map(item => ({
-        ...item,
-        tervezettAtadasDatuma: formatDateForInput(item.tervezettAtadasDatuma as string | null | undefined)
-      })),
-      kezelesiTervArcotErinto: ensureArray(savedPatient.kezelesiTervArcotErinto).map(item => ({
-        ...item,
-        tervezettAtadasDatuma: formatDateForInput(item.tervezettAtadasDatuma as string | null | undefined)
-      })),
-    } : undefined, { keepDirty: false, keepDefaultValues: false });
-    
-    // Don't call onSave callback to avoid triggering alert
-    // The patient is saved, but we don't want to show the "Beteg mentve" popup
-    
-    return savedPatient.id || null;
-  }, [getValues, fogak, implantatumok, currentPatient, reset, setImplantatumok, setFogak, onSave, vanBeutalo, setVanBeutalo, saveScope]);
-
-  // Save patient for booking - used when booking appointment before saving form
+  // Keep the lock token and the draft in sync when a dependent action saves.
   const savePatientForBooking = useCallback(async (): Promise<Patient> => {
-    // Get current form values
-    const formData = getValues();
-    
-    // Normalize fogak data
-    const normalizedFogak: Record<string, { status?: 'D' | 'F' | 'M'; description?: string }> = {};
-    Object.entries(fogak).forEach(([toothNumber, value]) => {
-      const normalizedValue = normalizeToothData(value);
-      if (normalizedValue) {
-        normalizedFogak[toothNumber] = normalizedValue;
-      }
-    });
-    
-    // Prepare patient data
-    // If vanBeutalo is false, clear beutaló fields
-    const patientData: Patient = {
-      ...formData,
-      id: currentPatient?.id,
-      meglevoImplantatumok: implantatumok,
-      meglevoFogak: normalizedFogak,
-      // Clear beutaló fields if vanBeutalo is false
-      beutaloOrvos: vanBeutalo ? formData.beutaloOrvos : null,
-      beutaloIntezmeny: vanBeutalo ? formData.beutaloIntezmeny : null,
-      beutaloIndokolas: vanBeutalo ? formData.beutaloIndokolas : null,
-    };
-    
-    // Validate using schema
-    const validatedPatient = patientSchema.parse(patientData);
-    
-    // Save patient
-    const savedPatient = await savePatient(validatedPatient);
-    
-    // Update local state (both state and ref)
-    updateCurrentPatient(savedPatient);
-    
-    // Update vanBeutalo state based on saved patient data
-    const savedVanBeutalo = !!(savedPatient.beutaloOrvos || savedPatient.beutaloIntezmeny || savedPatient.kezelesreErkezesIndoka);
-    setVanBeutalo(savedVanBeutalo);
-    
-    // Update implantatumok and fogak state with saved values
-    if (savedPatient.meglevoImplantatumok) {
-      setImplantatumok(savedPatient.meglevoImplantatumok);
-    }
-    if (savedPatient.meglevoFogak) {
-      setFogak(savedPatient.meglevoFogak as Record<string, ToothStatus>);
-    }
-    
-    // Reset form dirty state - this will mark the form as not dirty
-    reset(savedPatient ? {
-      ...savedPatient,
-      szuletesiDatum: formatDateForInput(savedPatient.szuletesiDatum),
-      mutetIdeje: formatDateForInput(savedPatient.mutetIdeje),
-      felvetelDatuma: formatDateForInput(savedPatient.felvetelDatuma),
-      kezelesiTervFelso: ensureArray(savedPatient.kezelesiTervFelso).map(item => ({
-        ...item,
-        tervezettAtadasDatuma: formatDateForInput(item.tervezettAtadasDatuma as string | null | undefined)
-      })),
-      kezelesiTervAlso: ensureArray(savedPatient.kezelesiTervAlso).map(item => ({
-        ...item,
-        tervezettAtadasDatuma: formatDateForInput(item.tervezettAtadasDatuma as string | null | undefined)
-      })),
-      kezelesiTervArcotErinto: ensureArray(savedPatient.kezelesiTervArcotErinto).map(item => ({
-        ...item,
-        tervezettAtadasDatuma: formatDateForInput(item.tervezettAtadasDatuma as string | null | undefined)
-      })),
-    } : undefined, { keepDirty: false, keepDefaultValues: false });
-    
-    return savedPatient;
-  }, [getValues, fogak, implantatumok, currentPatient, reset, setImplantatumok, setFogak, vanBeutalo, setVanBeutalo]);
+    const saved = await performSave('manual', getValues());
+    if (!saved) throw new Error('A beteg mentése sikertelen.');
+    return saved;
+  }, [performSave, getValues]);
 
-  // Helper function to compare field values with normalization
+  const savePatientSilently = useCallback(async () =>
+    (await savePatientForBooking()).id ?? null, [savePatientForBooking]);
+
   const compareFieldValues = useCallback((field: keyof Patient, currentValue: any, originalValue: any): boolean => {
     // Normalize dates for comparison - do this BEFORE normalizeValue
     const dateFields: (keyof Patient)[] = ['szuletesiDatum', 'mutetIdeje', 'felvetelDatuma', 'balesetIdopont','halalDatum'];
@@ -1185,10 +1044,10 @@ export function PatientForm({
       vanBeutalo: 'Van beutaló',
     };
     
-    if (!isNewPatient && referencePatient) {
+    if (referencePatient?.id) {
       // Check vanBeutalo state
       // Note: kezelesreErkezesIndoka is independent, not part of beutaló
-      const savedVanBeutalo = !!(referencePatient.beutaloOrvos || referencePatient.beutaloIntezmeny);
+      const savedVanBeutalo = hasReferral(referencePatient);
       if (vanBeutalo !== savedVanBeutalo) {
         changes.push(fieldNames.vanBeutalo || 'Van beutaló');
       }
@@ -1243,266 +1102,102 @@ export function PatientForm({
           changes.push(fieldName);
         }
       });
-    } else if (isNewPatient && currentPatient?.id) {
-      // For new patients that have been saved, check changes since last save
-      const keyFields: (keyof Patient)[] = [
-          'kortortenetiOsszefoglalo', 'szakorvosiVelemény',
-        'nev', 'taj', 'telefonszam', 'email', 'szuletesiDatum', 'nem',
-        'cim', 'varos', 'iranyitoszam',
-        'beutaloOrvos', 'beutaloIntezmeny', 'beutaloIndokolas', 'mutetIdeje',
-        'szovettaniDiagnozis', 'nyakiBlokkdisszekcio',
-        'radioterapia', 'radioterapiaDozis', 'radioterapiaDatumIntervallum',
-        'chemoterapia', 'chemoterapiaLeiras',
-        'alkoholfogyasztas', 'dohanyzasSzam', 'kezelesreErkezesIndoka',
-        'maxilladefektusVan', 'brownFuggolegesOsztaly', 'brownVizszintesKomponens',
-        'mandibuladefektusVan', 'kovacsDobakOsztaly',
-        'maxillaDefektusRaszter', 'mandibulaDefektusRaszter',
-        'nyelvmozgásokAkadályozottak', 'gombocosBeszed', 'nyalmirigyAllapot',
-        'tnmStaging',
-        'felsoFogpotlasVan', 'felsoFogpotlasMikor', 'felsoFogpotlasKeszito',
-        'felsoFogpotlasElegedett', 'felsoFogpotlasProblema', 'felsoFogpotlasTipus', 'felsoFogpotlasTipusok',
-        'alsoFogpotlasVan', 'alsoFogpotlasMikor', 'alsoFogpotlasKeszito',
-        'alsoFogpotlasElegedett', 'alsoFogpotlasProblema', 'alsoFogpotlasTipus', 'alsoFogpotlasTipusok',
-        'fabianFejerdyProtetikaiOsztalyFelso', 'fabianFejerdyProtetikaiOsztalyAlso',
-        'fabianFejerdyProtetikaiOsztaly',
-        'kezeleoorvos', 'kezeleoorvosIntezete', 'felvetelDatuma',
-        'nemIsmertPoziciokbanImplantatum', 'nemIsmertPoziciokbanImplantatumRészletek',
-        'kezelesiTervFelso', 'kezelesiTervAlso', 'kezelesiTervArcotErinto',
-        'balesetIdopont', 'balesetEtiologiaja', 'balesetEgyeb',
-        'primerMutetLeirasa', 'bno', 'diagnozis',
-        'veleszuletettRendellenessegek', 'veleszuletettMutetekLeirasa'
-      ];
-      
-      // Note: kezelesreErkezesIndoka is independent, not part of beutaló
-      const savedVanBeutalo = !!(currentPatient.beutaloOrvos || currentPatient.beutaloIntezmeny);
-      if (vanBeutalo !== savedVanBeutalo) {
-        changes.push(fieldNames.vanBeutalo || 'Van beutaló');
-      }
-      
-      const implantatumokChanged = normalizeObject(implantatumok) !== normalizeObject(currentPatient.meglevoImplantatumok || {});
-      const fogakChanged = normalizeObject(fogak) !== normalizeObject(currentPatient.meglevoFogak || {});
-      
-      if (implantatumokChanged) {
-        changes.push(fieldNames.meglevoImplantatumok || 'Meglévő implantátumok');
-      }
-      if (fogakChanged) {
-        changes.push(fieldNames.meglevoFogak || 'Meglévő fogak');
-      }
-      
-      keyFields.forEach(field => {
-        const currentValue = formValues[field];
-        const originalValue = currentPatient[field];
-        if (compareFieldValues(field, currentValue, originalValue)) {
-          const fieldName = fieldNames[field] || field;
-          changes.push(fieldName);
-        }
-      });
     }
-    
-    return changes;
-  }, [isViewOnly, patient, currentPatient, implantatumok, fogak, isNewPatient, formValues, compareFieldValues, vanBeutalo]);
 
-  // Check if form has unsaved changes
-  const hasUnsavedChanges = useCallback(() => {
-    if (isViewOnly) return false;
-    
-    // Use currentPatientRef for immediate access (updated synchronously after save)
-    // Fall back to currentPatient state or patient prop
-    const referencePatient = currentPatientRef.current || currentPatient || patient;
-    if (saveScope && referencePatient) {
-      // Unmounted sections can have normalized defaults that differ from their raw values.
-      const fields: (keyof Patient)[] = saveScope === 'documents'
-        ? ['kortortenetiOsszefoglalo','szakorvosiVelemény']
-        : ['nev','taj','telefonszam','email','szuletesiDatum','nem','halalDatum','cim','varos','iranyitoszam',
-           'torvenyesKepviseloNev','torvenyesKepviseloKapcsolat','torvenyesKepviseloEmail'];
-      return fields.some(field=>compareFieldValues(field,formValues[field],referencePatient[field]));
+    return changes;
+  }, [isViewOnly, patient, currentPatient, implantatumok, fogak, formValues, compareFieldValues, vanBeutalo]);
+
+  const [ohipDirty, setOhipDirty] = useState(false);
+
+  const beforeLeave = useCallback<BeforeLeave>(async (reason) => {
+    if (isViewOnly) return true;
+    if (confirmingDiscard) return false;
+    if (isNewPatient && savingSource) {
+      showToast('A beteg mentése még folyamatban van. Várja meg a befejezését.', 'info');
+      return false;
     }
-    
-    // For existing patients: compare current values with original patient data
-    if (!isNewPatient && referencePatient) {
-      // Check if implantatumok or fogak have changed (using normalized comparison)
-      const originalImplantatumok = referencePatient.meglevoImplantatumok || {};
-      const originalFogak = referencePatient.meglevoFogak || {};
-      
-      const implantatumokChanged = normalizeObject(implantatumok) !== normalizeObject(originalImplantatumok);
-      const fogakChanged = normalizeObject(fogak) !== normalizeObject(originalFogak);
-      
-      // If implantatumok or fogak changed, there are unsaved changes
-      if (implantatumokChanged || fogakChanged) {
-        return true;
-      }
-      
-      // Check if vanBeutalo state matches saved patient data
-      // Note: kezelesreErkezesIndoka is independent, not part of beutaló
-      const savedVanBeutalo = !!(referencePatient.beutaloOrvos || referencePatient.beutaloIntezmeny);
-      if (vanBeutalo !== savedVanBeutalo) {
-        return true;
-      }
-      
-      // For form fields, check if there's actual difference (don't rely only on isDirty)
-      // Compare all fields with the saved patient data
-      // Complete list of all Patient schema fields that should be checked
-      const keyFields: (keyof Patient)[] = [
-          'kortortenetiOsszefoglalo', 'szakorvosiVelemény',
-        // Alapadatok
-        'nev', 'taj', 'telefonszam', 'email', 'szuletesiDatum', 'nem',
-        'cim', 'varos', 'iranyitoszam',
-        // Beutaló
-        'beutaloOrvos', 'beutaloIntezmeny', 'beutaloIndokolas', 'mutetIdeje',
-        'szovettaniDiagnozis', 'nyakiBlokkdisszekcio',
-        // Adjuváns terápiák
-        'radioterapia', 'radioterapiaDozis', 'radioterapiaDatumIntervallum',
-        'chemoterapia', 'chemoterapiaLeiras',
-        // Anamnézis és betegvizsgálat
-        'alkoholfogyasztas', 'dohanyzasSzam', 'kezelesreErkezesIndoka',
-        'maxilladefektusVan', 'brownFuggolegesOsztaly', 'brownVizszintesKomponens',
-        'mandibuladefektusVan', 'kovacsDobakOsztaly',
-        'maxillaDefektusRaszter', 'mandibulaDefektusRaszter',
-        'nyelvmozgásokAkadályozottak', 'gombocosBeszed', 'nyalmirigyAllapot',
-        'tnmStaging',
-        // Protézis - felső
-        'felsoFogpotlasVan', 'felsoFogpotlasMikor', 'felsoFogpotlasKeszito',
-        'felsoFogpotlasElegedett', 'felsoFogpotlasProblema', 'felsoFogpotlasTipus', 'felsoFogpotlasTipusok',
-        // Protézis - alsó
-        'alsoFogpotlasVan', 'alsoFogpotlasMikor', 'alsoFogpotlasKeszito',
-        'alsoFogpotlasElegedett', 'alsoFogpotlasProblema', 'alsoFogpotlasTipus', 'alsoFogpotlasTipusok',
-        // Fogazati státusz
-        'fabianFejerdyProtetikaiOsztalyFelso', 'fabianFejerdyProtetikaiOsztalyAlso',
-        'fabianFejerdyProtetikaiOsztaly',
-        'kezeleoorvos', 'kezeleoorvosIntezete', 'felvetelDatuma',
-        'nemIsmertPoziciokbanImplantatum', 'nemIsmertPoziciokbanImplantatumRészletek',
-        // Kezelési terv
-        'kezelesiTervFelso', 'kezelesiTervAlso', 'kezelesiTervArcotErinto',
-        // Trauma
-        'balesetIdopont', 'balesetEtiologiaja', 'balesetEgyeb',
-        // Onkológia
-        'primerMutetLeirasa', 'bno', 'diagnozis',
-        // Veleszületett rendellenesség
-        'veleszuletettRendellenessegek', 'veleszuletettMutetekLeirasa'
-      ];
-        
-      // Special handling for kezelesreErkezesIndoka: if referencePatient doesn't have it,
-      // use form value as reference (because if form has it, it's saved)
-      const referenceKezelesreErkezesIndoka = referencePatient.kezelesreErkezesIndoka ?? formValues.kezelesreErkezesIndoka ?? null;
-        
-      // Check if any key field actually changed
-      const hasActualChange = keyFields.some(field => {
-        const currentValue = formValues[field];
-        // For kezelesreErkezesIndoka, use the special reference value
-        const originalValue = field === 'kezelesreErkezesIndoka' 
-          ? referenceKezelesreErkezesIndoka 
-          : referencePatient[field];
-        const result = compareFieldValues(field, currentValue, originalValue);
-        return result;
+    if (isNewPatient && hasUnsavedChanges) {
+      return confirmDialog('A beteg még nincs elmentve. Kilépéskor a megadott adatok elvesznek.', {
+        title: 'Kilép mentés nélkül?', confirmText: 'Kilépés', cancelText: 'Maradok', type: 'warning',
       });
-        
-      return hasActualChange;
     }
-      
-    // For new patients: check if there's any meaningful data entered that hasn't been saved yet
-    if (isNewPatient) {
-      // If patient was already saved (has ID), check if there are changes since last save
-      if (currentPatient?.id) {
-        // Compare with saved patient - same logic as existing patients
-        const keyFields: (keyof Patient)[] = [
-          'kortortenetiOsszefoglalo', 'szakorvosiVelemény',
-          // Alapadatok
-          'nev', 'taj', 'telefonszam', 'email', 'szuletesiDatum', 'nem',
-          'cim', 'varos', 'iranyitoszam',
-          // Beutaló
-          'beutaloOrvos', 'beutaloIntezmeny', 'beutaloIndokolas', 'mutetIdeje',
-          'szovettaniDiagnozis', 'nyakiBlokkdisszekcio',
-          // Adjuváns terápiák
-          'radioterapia', 'radioterapiaDozis', 'radioterapiaDatumIntervallum',
-          'chemoterapia', 'chemoterapiaLeiras',
-          // Anamnézis és betegvizsgálat
-          'alkoholfogyasztas', 'dohanyzasSzam', 'kezelesreErkezesIndoka',
-          'maxilladefektusVan', 'brownFuggolegesOsztaly', 'brownVizszintesKomponens',
-          'mandibuladefektusVan', 'kovacsDobakOsztaly',
-          'maxillaDefektusRaszter', 'mandibulaDefektusRaszter',
-          'nyelvmozgásokAkadályozottak', 'gombocosBeszed', 'nyalmirigyAllapot',
-          'tnmStaging',
-          // Protézis - felső
-          'felsoFogpotlasVan', 'felsoFogpotlasMikor', 'felsoFogpotlasKeszito',
-          'felsoFogpotlasElegedett', 'felsoFogpotlasProblema', 'felsoFogpotlasTipus', 'felsoFogpotlasTipusok',
-          // Protézis - alsó
-          'alsoFogpotlasVan', 'alsoFogpotlasMikor', 'alsoFogpotlasKeszito',
-          'alsoFogpotlasElegedett', 'alsoFogpotlasProblema', 'alsoFogpotlasTipus', 'alsoFogpotlasTipusok',
-          // Fogazati státusz
-          'fabianFejerdyProtetikaiOsztalyFelso', 'fabianFejerdyProtetikaiOsztalyAlso',
-          'fabianFejerdyProtetikaiOsztaly',
-          'kezeleoorvos', 'kezeleoorvosIntezete', 'felvetelDatuma',
-          'nemIsmertPoziciokbanImplantatum', 'nemIsmertPoziciokbanImplantatumRészletek',
-          // Kezelési terv
-          'kezelesiTervFelso', 'kezelesiTervAlso', 'kezelesiTervArcotErinto',
-          // Trauma
-          'balesetIdopont', 'balesetEtiologiaja', 'balesetEgyeb',
-          // Onkológia
-          'primerMutetLeirasa', 'bno', 'diagnozis',
-          // Veleszületett rendellenesség
-          'veleszuletettRendellenessegek', 'veleszuletettMutetekLeirasa'
-        ];
-        
-        const hasActualChange = keyFields.some(field => {
-          const currentValue = formValues[field];
-          const originalValue = currentPatient[field];
-          return compareFieldValues(field, currentValue, originalValue);
+    if (!await flushPendingSave()) {
+      if (reason === 'logout') {
+        return confirmDialog('A mentés nem sikerült. Ha most kijelentkezik, a nem mentett módosítások elvesznek.', {
+          title: 'Kijelentkezik mentés nélkül?', confirmText: 'Kijelentkezés', cancelText: 'Maradok', type: 'warning',
         });
-        
-        const implantatumokChanged = normalizeObject(implantatumok) !== normalizeObject(currentPatient.meglevoImplantatumok || {});
-        const fogakChanged = normalizeObject(fogak) !== normalizeObject(currentPatient.meglevoFogak || {});
-        
-        // Check if vanBeutalo state matches saved patient data
-        // Note: kezelesreErkezesIndoka is independent, not part of beutaló
-        const savedVanBeutalo = !!(currentPatient.beutaloOrvos || currentPatient.beutaloIntezmeny);
-        const vanBeutaloChanged = vanBeutalo !== savedVanBeutalo;
-        
-        return hasActualChange || implantatumokChanged || fogakChanged || vanBeutaloChanged;
       }
-      
-      // If patient hasn't been saved yet, check if there's any data
-      const importantFields: (keyof Patient)[] = [
-        'nev', 'taj', 'telefonszam', 'email', 'szuletesiDatum', 'nem',
-        'beutaloOrvos', 'beutaloIntezmeny', 'beutaloIndokolas',
-        'kezeleoorvos', 'kezelesreErkezesIndoka'
-      ];
-      
-      const hasImportantData = importantFields.some(field => {
-        const value = formValues[field];
-        if (value === null || value === undefined || value === '') return false;
-        if (typeof value === 'string' && value.trim() === '') return false;
-        return true;
-      });
-      
-      const hasImplantatumokOrFogak = Object.keys(implantatumok).length > 0 || Object.keys(fogak).length > 0;
-      
-      return hasImportantData || hasImplantatumokOrFogak;
+      showToast('A módosítások nem menthetők. Ellenőrizze az adatokat, és próbálja újra a mentést.', 'error');
+      return false;
     }
-    
-    return false;
-  }, [isViewOnly, patient, currentPatient, implantatumok, fogak, isNewPatient, formValues, compareFieldValues, vanBeutalo, saveScope]);
+    if (ohipDirty) {
+      return confirmDialog('Az OHIP-14 válaszai még nincsenek elmentve. Kilépéskor elvesznek.', {
+        title: 'Elveti a kérdőív válaszait?', confirmText: 'Válaszok elvetése', cancelText: 'Folytatom a kitöltést', type: 'warning',
+      });
+    }
+    return true;
+  }, [isViewOnly, isNewPatient, hasUnsavedChanges, flushPendingSave, ohipDirty, confirmDialog, showToast, savingSource, confirmingDiscard]);
+
+  useEffect(() => {
+    if (!beforeLeaveRef) return;
+    beforeLeaveRef.current = beforeLeave;
+    return () => { beforeLeaveRef.current = null; };
+  }, [beforeLeaveRef, beforeLeave]);
 
   useUnsavedNavigation({
-    dirty: !!saveScope && hasUnsavedChanges(),
-    saving: !!saveScope && Boolean(savingSource),
-    navigate: href=>router.push(href),
+    dirty: hasUnsavedChanges || ohipDirty,
+    saving: !!savingSource,
+    beforeLeave,
+    navigate: href => router.push(href),
   });
   useEffect(() => {
     if (!unsavedChangesRef) return;
-    unsavedChangesRef.current = () => Boolean(savingSource) || hasUnsavedChanges();
+    unsavedChangesRef.current = () => Boolean(savingSource) || hasUnsavedChanges || ohipDirty;
     return () => { unsavedChangesRef.current = null; };
-  }, [unsavedChangesRef, savingSource, hasUnsavedChanges]);
+  }, [unsavedChangesRef, savingSource, hasUnsavedChanges, ohipDirty]);
 
-  // Handle form cancellation - check for unsaved changes
+  const confirmDeathDate = async (date: string | null) => {
+    const identifier = [patient?.nev, patient?.taj, patient?.szuletesiDatum].filter(Boolean).join(' · ');
+    const confirmed = await confirmDialog(
+      date
+        ? `${identifier}\nHalál dátuma: ${date}\nA mentés lezárja az összes nyitott epizódot és feladatot, és érvényteleníti a nyitott időpontkéréseket. A lezárás nem vonható vissza automatikusan.`
+        : `${identifier}\nA halálozási dátum törlése nem nyitja újra a lezárt epizódokat, feladatokat vagy időpontkéréseket.`,
+      { title: date ? 'Lezárja a beteg ellátását?' : 'Törli a halálozási dátumot?',
+        confirmText: date ? 'Ellátás lezárása' : 'Dátum törlése', cancelText: 'Mégse', type: 'danger' }
+    );
+    if (!confirmed) return false;
+    try {
+      const result = await performSave('manual', getValues(), 0, date);
+      if (!result) return false;
+      setValue('halalDatum', result.halalDatum ?? null);
+      showToast(date ? 'A beteg ellátása lezárva.' : 'A halálozási dátum törölve.', 'success');
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const confirmRefresh = async () => {
+    const changes = getUnsavedChangesList().join(', ');
+    const confirmed = await confirmDialog(
+      'A szerver adatai felülírják a nem mentett helyi módosításokat, a fogazati státuszt és az implantátumokat is.' +
+        (changes ? `\nÉrintett mezők: ${changes}` : ''),
+      { title: 'Elveti a helyi módosításokat?', confirmText: 'Elvetés és frissítés', cancelText: 'Megtartom a módosításokat', type: 'warning' }
+    );
+    if (confirmed) await conflict.refreshPatient();
+  };
+
   const handleCancel = async () => {
+    if (savingSource || confirmingDiscard) return;
     if (isViewOnly) {
       onCancel();
       return;
     }
     
     // Check if there are unsaved changes
-    if (hasUnsavedChanges()) {
+    if (hasUnsavedChanges || ohipDirty) {
       const changes = getUnsavedChangesList();
+      if (ohipDirty) changes.push('OHIP-14');
       let message = 'Van nem mentett változás az űrlapban. Biztosan bezárja az űrlapot? A változások elvesznek.';
       
       if (changes.length > 0) {
@@ -1511,18 +1206,23 @@ export function PatientForm({
         message = `Van nem mentett változás az űrlapban:\n\n${changesList}${moreText}\n\nBiztosan bezárja az űrlapot? A változások elvesznek.`;
       }
       
-      const shouldCancel = await confirmDialog(
-        message,
-        {
+      setConfirmingDiscard(true);
+      try {
+        if (!await confirmDialog(message, {
           title: 'Nem mentett változások',
-          confirmText: 'Igen, bezárom',
+          confirmText: 'Elvetés és bezárás',
           cancelText: 'Mégse',
-          type: 'warning'
+          type: 'warning',
+        })) return;
+        // A scoped form returns via browser history. Its guard must not submit
+        // changes that were just discarded, even when the form remains mounted.
+        if (saveScope && currentPatientRef.current) {
+          reset(currentPatientRef.current);
+          applyRefreshedPatient(currentPatientRef.current);
+          conflict.resetConflictState();
         }
-      );
-      
-      if (!shouldCancel) {
-        return; // User chose not to cancel
+      } finally {
+        setConfirmingDiscard(false);
       }
     }
     
@@ -1545,117 +1245,31 @@ export function PatientForm({
     }
   };
 
-  // Format phone number: ensure it starts with +36 and limit to 11 digits after
-  const formatPhoneNumber = (value: string): string => {
-    // If empty, return empty
-    if (!value || value.trim() === '') return '';
-    
-    // Extract all digits from the input
-    const digits = value.replace(/\D/g, '');
-    
-    // If no digits, but user typed something (like +), show +36
-    if (digits.length === 0 && value.includes('+')) {
-      return '+36';
-    }
-    
-    // If we have digits but doesn't start with +36, add it
-    if (digits.length > 0 && !value.startsWith('+36')) {
-      // Limit to 11 digits after +36
-      const limited = digits.slice(0, 11);
-      return `+36${limited}`;
-    }
-    
-    // Already starts with +36
-    if (value.startsWith('+36')) {
-      // Extract digits after +36
-      const afterPrefix = value.substring(3);
-      const digitsAfter = afterPrefix.replace(/\D/g, '');
-      // Limit to 11 digits
-      const limited = digitsAfter.slice(0, 11);
-      // If user is deleting and we're left with just +36, allow it
-      if (limited.length === 0 && value === '+36') {
-        return '+36';
-      }
-      return limited.length > 0 ? `+36${limited}` : '';
-    }
-    
-    // Fallback: if we somehow have digits but no +36 prefix, add it
-    if (digits.length > 0) {
-      const limited = digits.slice(0, 11);
-      return `+36${limited}`;
-    }
-    
-    return '';
-  };
-
-  // Handle TAJ input change
   const handleTAJChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (isViewOnly) return;
     const formatted = formatTAJ(e.target.value);
-    setValue('taj', formatted, { shouldValidate: true, shouldDirty:true });
+    setValue('taj', formatted, { shouldValidate: true, shouldDirty: true });
   };
 
   // Handle phone number input change
   const handlePhoneChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (isViewOnly) return;
-    const formatted = formatPhoneNumber(e.target.value);
-    setValue('telefonszam', formatted, { shouldValidate: true, shouldDirty:true });
+    const formatted = formatPatientPhone(e.target.value);
+    setValue('telefonszam', formatted, { shouldValidate: true, shouldDirty: true });
   };
 
-  // Handle date input change - allow typing, only format on blur
-  const handleDateChange = (fieldName: 'szuletesiDatum' | 'mutetIdeje' | 'balesetIdopont', registerOnChange?: (e: React.ChangeEvent<HTMLInputElement>) => void) => {
-    return (e: React.ChangeEvent<HTMLInputElement>) => {
-      if (isViewOnly) return;
-      // Call register's onChange first if provided
-      if (registerOnChange) {
-        registerOnChange(e);
-      }
-      // Allow typing freely, just update the value
-      setValue(fieldName, e.target.value, { shouldValidate: false });
-    };
-  };
-
-  // Handle date blur - format to YYYY-MM-DD when user leaves the field
-  const handleDateBlur = (fieldName: 'szuletesiDatum' | 'mutetIdeje' | 'balesetIdopont', registerOnBlur?: (e: React.FocusEvent<HTMLInputElement>) => void) => {
-    return (e: React.FocusEvent<HTMLInputElement>) => {
-      if (isViewOnly) return;
-      // Call register's onBlur first if provided
-      if (registerOnBlur) {
-        registerOnBlur(e);
-      }
-      const formatted = formatDateForInput(e.target.value);
-      if (formatted) {
-        setValue(fieldName, formatted, { shouldValidate: true });
-      }
-    };
-  };
-
-  // Watch kezelésre érkezés indoka for conditional logic
   const selectedIndok = watch('kezelesreErkezesIndoka');
 
   // Section navigation
   const breakpoint = useBreakpoint();
   const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
   
-  // Define sections
-  const allSections: Section[] = [
-    { id: 'alapadatok', label: 'Alapadatok', icon: <User className="w-4 h-4" /> },
-    { id: 'szemelyes', label: 'Személyes adatok', icon: <MapPin className="w-4 h-4" /> },
-    { id: 'beutalo', label: 'Beutaló', icon: <FileText className="w-4 h-4" /> },
-    { id: 'anamnezis', label: 'Anamnézis', icon: <Calendar className="w-4 h-4" /> },
-    { id: 'betegvizsgalat', label: 'Betegvizsgálat', icon: <Calendar className="w-4 h-4" /> },
-    { id: 'ohip14', label: 'OHIP-14', icon: <ClipboardList className="w-4 h-4" /> },
-    { id: 'adminisztracio', label: 'Dokumentumok és adminisztráció', icon: <FileText className="w-4 h-4" /> },
-    { id: 'idopont', label: 'Időpont', icon: <Calendar className="w-4 h-4" /> },
-    { id: 'stadium', label: 'Stádium', icon: <Calendar className="w-4 h-4" /> },
-  ];
-
   // Filter sections based on showOnlySections (OHIP-14 csak mentett betegnél)
-  const visibleSections = (
+  const visibleSections = useMemo(() => minimalNewPatient ? [] : (
     showOnlySections && showOnlySections.length > 0
       ? allSections.filter((s) => showOnlySections.includes(s.id))
       : allSections
-  ).filter((s) => s.id !== 'ohip14' || !!patientId);
+  ).filter((s) => s.id !== 'ohip14' || !!patientId), [minimalNewPatient, showOnlySections, patientId]);
 
   // Get active section index
   const activeIndex = visibleSections.findIndex(s => s.id === activeSectionId);
@@ -1694,48 +1308,6 @@ export function PatientForm({
     };
   }, [visibleSections, activeSectionId, breakpoint]);
 
-  // Map fields to sections
-  const fieldToSectionMap: Record<string, string> = {
-    // alapadatok
-    nev: 'alapadatok',
-    taj: 'alapadatok',
-    telefonszam: 'alapadatok',
-    // szemelyes
-    szuletesiDatum: 'szemelyes',
-    nem: 'szemelyes',
-    email: 'alapadatok',
-    cim: 'szemelyes',
-    varos: 'szemelyes',
-    iranyitoszam: 'szemelyes',
-    torvenyesKepviseloNev: 'szemelyes',
-    torvenyesKepviseloKapcsolat: 'szemelyes',
-    torvenyesKepviseloEmail: 'szemelyes',
-    // beutalo
-    beutaloOrvos: 'beutalo',
-    beutaloIntezmeny: 'beutalo',
-    beutaloIndokolas: 'beutalo',
-    mutetIdeje: 'beutalo',
-    szovettaniDiagnozis: 'beutalo',
-    nyakiBlokkdisszekcio: 'beutalo',
-    // anamnezis
-    alkoholfogyasztas: 'anamnezis',
-    dohanyzasSzam: 'anamnezis',
-    kezelesreErkezesIndoka: 'anamnezis',
-    maxilladefektusVan: 'anamnezis',
-    brownFuggolegesOsztaly: 'anamnezis',
-    brownVizszintesKomponens: 'anamnezis',
-    mandibuladefektusVan: 'anamnezis',
-    kovacsDobakOsztaly: 'anamnezis',
-    maxillaDefektusRaszter: 'anamnezis',
-    mandibulaDefektusRaszter: 'anamnezis',
-    nyelvmozgásokAkadályozottak: 'anamnezis',
-    gombocosBeszed: 'anamnezis',
-    nyalmirigyAllapot: 'anamnezis',
-    tnmStaging: 'anamnezis',
-    // betegvizsgalat - fogazati státusz mezők (sok, de a legfontosabbak)
-    // Note: betegvizsgalat section has many fields, we'll count all errors that don't belong to other sections
-  };
-
   // Calculate section errors (using existing errors from useForm)
   const sectionErrors: Record<string, number> = useMemo(() => {
     const sectionErrorCounts: Record<string, number> = {};
@@ -1754,7 +1326,7 @@ export function PatientForm({
     }
 
     return sectionErrorCounts;
-  }, [visibleSections, errors, fieldToSectionMap]);
+  }, [visibleSections, errors]);
 
   // Scroll to first invalid field
   const scrollToFirstInvalid = useCallback(() => {
@@ -1785,11 +1357,11 @@ export function PatientForm({
         (fieldElement as HTMLElement).focus();
       }
     }, 300);
-  }, [errors, fieldToSectionMap, breakpoint]);
+  }, [errors, breakpoint]);
 
   return (
     <div
-      className={saveScope ? 'relative min-w-0' : `p-3 sm:p-6 relative ${
+      className={saveScope ? 'relative min-w-0' : `${minimalNewPatient ? '' : 'p-3 sm:p-6'} relative ${
         isViewOnly
           ? 'pb-[max(5rem,calc(5rem+env(safe-area-inset-bottom)))] sm:pb-24'
           : /* Mobil: alsó nav + fix CTA (akár 2 soros „Következő szekció”); desktop: egy soros CTA + lélegző tér */
@@ -1802,14 +1374,14 @@ export function PatientForm({
           className="ml-auto inline-flex min-h-[44px] items-center gap-2 text-sm font-medium text-teal-800 hover:underline dark:text-teal-200">
           <History aria-hidden size={16}/>Életút
         </Link>}
-      </div> : <div className="flex justify-between items-center mb-6">
+      </div> : !minimalNewPatient && <div className="flex justify-between items-center mb-6">
         <div className="flex items-center gap-4">
           <h3 className="text-2xl font-bold text-gray-900 dark:text-gray-100">
             {isViewOnly ? 'Beteg megtekintése' : patient ? 'Beteg szerkesztése' : 'Új beteg'}
           </h3>
           {patient?.id && (
             <button
-              onClick={() => router.push(`/patients/${patient.id}/history`)}
+              onClick={async () => { if (await beforeLeave()) router.push(`/patients/${patient.id}/history`); }}
               className="flex items-center gap-2 px-3 py-1.5 text-sm text-purple-600 dark:text-purple-300 hover:text-purple-700 hover:bg-purple-50 dark:hover:bg-purple-950/40 rounded-lg transition-colors"
               title="Változások megtekintése"
             >
@@ -1821,6 +1393,7 @@ export function PatientForm({
         <button
           onClick={handleCancel}
           className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-400"
+          aria-label="Betegkarton bezárása"
           data-patient-form-cancel
         >
           <X className="w-6 h-6" />
@@ -1829,7 +1402,7 @@ export function PatientForm({
 
       {/* Szakasz-navigáció: xl+ képernyőn bal oldali tartalomjegyzék-sáv, alatta felső sáv/mobil lenyíló */}
       <div className="xl:flex xl:items-start xl:gap-6">
-        {!saveScope && visibleSections.length > 1 && (
+        {!minimalNewPatient && !saveScope && visibleSections.length > 1 && (
           <PatientFormSectionNavigation
             sections={visibleSections}
             activeSectionId={activeSectionId}
@@ -1840,7 +1413,7 @@ export function PatientForm({
           />
         )}
         <div className="min-w-0 xl:flex-1">
-          {!saveScope && visibleSections.length > 1 && (
+          {!minimalNewPatient && !saveScope && visibleSections.length > 1 && (
             <PatientFormSectionNavigation
               sections={visibleSections}
               activeSectionId={activeSectionId}
@@ -1869,10 +1442,10 @@ export function PatientForm({
                 </p>
                 <button
                   type="button"
-                  onClick={() => conflict.refreshPatient()}
+                  onClick={confirmRefresh}
                   className="text-sm bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-md transition-colors"
                 >
-                  Adatok frissítése
+                  Helyi módosítások elvetése és frissítés…
                 </button>
               </div>
             </div>
@@ -1895,22 +1468,7 @@ export function PatientForm({
         {errorAnnouncement}
       </div>
 
-      <form id="patient-form" onSubmit={handleSubmit(onSubmit, onInvalidSubmit)} className="space-y-8">
-        {!isViewOnly && minimalNewPatient && (
-          <div className="bg-yellow-50 dark:bg-yellow-950/40 border-l-4 border-yellow-400 p-4 rounded-md">
-            <div className="flex items-start">
-              <AlertTriangle className="w-5 h-5 text-yellow-600 dark:text-yellow-300 mr-3 mt-0.5 flex-shrink-0" />
-              <div>
-                <p className="text-sm text-yellow-700 dark:text-yellow-300">
-                  Mentés után a beteg teljes adatait a beteg lapon folytathatja (klinikai minimum, fogazat,
-                  dokumentumok). Az adatok adatbázisba csak az alsó sáv{' '}
-                  <strong>„Beteg mentése”</strong> gombjával kerülnek.
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
-
+      <form noValidate id="patient-form" onSubmit={handleSubmit(onSubmit, onInvalidSubmit)} className="space-y-8">
         {/* LEHETSÉGES DUPLIKÁTUM (csak új betegnél) */}
         {!isViewOnly && !patientId && <DuplicateWarningCard matches={duplicateMatches} />}
 
@@ -1941,6 +1499,8 @@ export function PatientForm({
             sectionErrors={sectionErrors}
             userRole={userRole}
             compactPersonalFields={minimalNewPatient}
+            key={patient?.id}
+            onConfirmDeathDate={patient?.id && !isViewOnly ? confirmDeathDate : undefined}
           />
         )}
 
@@ -1951,7 +1511,17 @@ export function PatientForm({
             watch={watch}
             isViewOnly={isViewOnly}
             vanBeutalo={vanBeutalo}
-            onVanBeutaloChange={() => setVanBeutalo((prev) => !prev)}
+            onVanBeutaloChange={async () => {
+              if (vanBeutalo && hasReferral(getValues())) {
+                if (!await confirmDialog('A beutaló kikapcsolása törli az orvos, az intézmény és az indokolás adatait.', {
+                  title: 'Törli a beutaló adatait?', confirmText: 'Törlés', cancelText: 'Mégse', type: 'warning',
+                })) return;
+                for (const field of ['beutaloOrvos', 'beutaloIntezmeny', 'beutaloIndokolas'] as const) {
+                  setValue(field, null, { shouldDirty: true });
+                }
+              }
+              setVanBeutalo(!vanBeutalo);
+            }}
             doctorOptions={doctorOptions}
             institutionOptions={institutionOptions}
           />
@@ -2014,7 +1584,7 @@ export function PatientForm({
         {/* OHIP-14 Kérdőív */}
         {shouldShowSection('ohip14') && patientId && (
         <div id="section-ohip14" className="card scroll-mt-20 sm:scroll-mt-24">
-          <OHIP14Section patientId={patientId} isViewOnly={isViewOnly} />
+          <OHIP14Section patientId={patientId} isViewOnly={isViewOnly} onDirtyChange={setOhipDirty} onSaved={onCompletenessChange} />
         </div>
         )}
 
@@ -2029,8 +1599,9 @@ export function PatientForm({
             canUpload={userRole === 'admin' || userRole === 'fogpótlástanász' || userRole === 'beutalo_orvos'}
             canDelete={userRole === 'admin'}
             onSavePatientBeforeUpload={!isViewOnly ? savePatientSilently : undefined}
-            isPatientDirty={!isViewOnly && hasUnsavedChanges()}
+            isPatientDirty={!isViewOnly && hasUnsavedChanges}
             highlightDocumentId={highlightDocumentId}
+            onChanged={onCompletenessChange}
           />
         </div>
         )}
@@ -2061,8 +1632,10 @@ export function PatientForm({
         )}
 
         {shouldShowSection('adminisztracio') && patientId && (
+          // Technicians can manage lab quotes via their own API, while
+          // the masked patient record must remain read-only.
           <ArajanlatkeroSection
-            isViewOnly={isViewOnly}
+            isViewOnly={isViewOnly && userRole !== 'technikus'}
             patientId={patientId}
             userRole={userRole}
             labQuoteRequests={labQuoteRequests}
@@ -2090,7 +1663,7 @@ export function PatientForm({
             pool={activeEpisodeId ? 'work' : undefined}
             isViewOnly={userRole === 'beutalo_orvos' ? false : isViewOnly}
             onSavePatientBeforeBooking={!isViewOnly ? savePatientForBooking : undefined}
-            isPatientDirty={!isViewOnly && hasUnsavedChanges()}
+            isPatientDirty={!isViewOnly && hasUnsavedChanges}
             isNewPatient={isNewPatient}
             onPatientSaved={(savedPatient) => {
               updateCurrentPatient(savedPatient);
@@ -2145,7 +1718,8 @@ export function PatientForm({
                 type="button"
                 onClick={handleCancel}
                 className="btn-secondary"
-                data-patient-form-cancel
+                aria-label="Betegkarton bezárása"
+          data-patient-form-cancel
               >
                 Bezárás
               </button>
@@ -2161,7 +1735,7 @@ export function PatientForm({
         showConflictModal={conflict.showConflictModal}
         conflictError={conflict.conflictError}
         onDismiss={() => conflict.dismissModal()}
-        onRefresh={() => conflict.refreshPatient()}
+        onRefresh={confirmRefresh}
         onOverwrite={(userRole === 'admin' || userRole === 'fogpótlástanász') ? async () => {
           const confirmed = await confirmDialog(
             'Biztosan felülírja a közben történt módosításokat? A fogazati státusz a szerver ' +
@@ -2209,7 +1783,9 @@ export function PatientForm({
 
             const saved = await savePatient(payload, { source: 'manual', scope:saveScope });
             updateCurrentPatient(saved);
-            conflict.dismissModal();
+            reset(saved);
+            applyRefreshedPatient(saved);
+            conflict.resetConflictState();
             showToast('Adatok felülírva', 'success');
           } catch (error) {
             console.error('Error overwriting patient:', error);
@@ -2220,7 +1796,7 @@ export function PatientForm({
       />
 
       {/* Sticky Submit Bar */}
-      {!isViewOnly && (!saveScope || hasUnsavedChanges() || savingSource || lastAutoSaveError) && (
+      {!isViewOnly && (!saveScope || hasUnsavedChanges || savingSource || lastAutoSaveError) && (
         <StickySubmitBar
           scoped={!!saveScope}
           patient={patient}

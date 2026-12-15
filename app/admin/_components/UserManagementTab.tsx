@@ -3,7 +3,8 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { MessageCircle, ChevronDown, ChevronUp, AlertCircle, Bug, Lightbulb, Mail, Send, ArrowUp, ArrowDown, User, LogIn, Search, UserCircle, UserX, UserCheck } from 'lucide-react';
-import { getCurrentUser } from '@/lib/auth';
+import { resetUserSession } from '@/lib/auth';
+import { useStaffUser } from '@/contexts/StaffUserContext';
 
 type UserRole = 'admin' | 'fogpótlástanász' | 'technikus' | 'beutalo_orvos';
 type FeedbackPriority = 'critical' | 'high' | 'medium' | 'low';
@@ -84,6 +85,8 @@ export function UserManagementTab() {
   const [patientSearchQuery, setPatientSearchQuery] = useState('');
   const [patients, setPatients] = useState<Array<{ id: string; nev: string; taj: string | null; email: string | null }>>([]);
   const [patientsLoading, setPatientsLoading] = useState(false);
+  const [patientSearchFailed, setPatientSearchFailed] = useState(false);
+  const [searchAttempt, setSearchAttempt] = useState(0);
   const [selectedPatientId, setSelectedPatientId] = useState('');
   const [impersonatingPatient, setImpersonatingPatient] = useState(false);
 
@@ -104,7 +107,7 @@ export function UserManagementTab() {
   const [userSortField, setUserSortField] = useState<'email' | 'role' | 'last_activity' | null>(null);
   const [userSortDirection, setUserSortDirection] = useState<'asc' | 'desc'>('asc');
   const [showDeactivated, setShowDeactivated] = useState(false);
-  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const currentUserId = useStaffUser()?.id;
   const [userActionBusy, setUserActionBusy] = useState<string | null>(null);
 
   // Fiók-állapotok: aktív / jóváhagyásra váró (sosem volt aktív) / inaktivált.
@@ -176,13 +179,6 @@ export function UserManagementTab() {
       try {
         await reloadUsers();
       } finally { setUsersLoading(false); }
-    })();
-  }, []);
-
-  useEffect(() => {
-    (async () => {
-      const me = await getCurrentUser();
-      setCurrentUserId(me?.id ?? null);
     })();
   }, []);
 
@@ -356,21 +352,37 @@ export function UserManagementTab() {
     setImpersonating(true);
     try {
       const res = await fetch('/api/auth/impersonate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify({ userId: selectedUserId }) });
-      if (res.ok) { router.push('/'); } else { const data = await res.json(); alert(data.error || 'Hiba'); }
+      if (res.ok) { resetUserSession(); router.push('/'); } else { const data = await res.json(); alert(data.error || 'Hiba'); }
     } catch { alert('Hiba történt a bejelentkezéskor'); } finally { setImpersonating(false); }
   };
 
+  const beginPatientSearch = (value: string) => {
+    setPatients([]);
+    setSelectedPatientId('');
+    setPatientSearchFailed(false);
+    setPatientsLoading(Boolean(value.trim()));
+    setPatientSearchQuery(value);
+  };
+
   useEffect(() => {
-    if (!patientSearchQuery.trim()) { setPatients([]); return; }
+    if (!patientSearchQuery.trim()) return;
+    const controller = new AbortController();
     const timer = setTimeout(async () => {
-      setPatientsLoading(true);
       try {
-        const res = await fetch(`/api/patients?q=${encodeURIComponent(patientSearchQuery)}`, { credentials: 'include' });
-        if (res.ok) { const data = await res.json(); setPatients((data.patients || []).slice(0, 20)); } else { setPatients([]); }
-      } catch { setPatients([]); } finally { setPatientsLoading(false); }
+        const res = await fetch(`/api/patients?q=${encodeURIComponent(patientSearchQuery.trim())}`, {
+          credentials: 'include', signal: controller.signal,
+        });
+        if (!res.ok) throw new Error('Patient search failed');
+        const data = await res.json();
+        if (!controller.signal.aborted) setPatients((data.patients || []).slice(0, 20));
+      } catch {
+        if (!controller.signal.aborted) setPatientSearchFailed(true);
+      } finally {
+        if (!controller.signal.aborted) setPatientsLoading(false);
+      }
     }, 300);
-    return () => clearTimeout(timer);
-  }, [patientSearchQuery]);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [patientSearchQuery, searchAttempt]);
 
   const handleImpersonatePatient = async () => {
     if (!selectedPatientId) return;
@@ -431,8 +443,8 @@ export function UserManagementTab() {
         </div>
         <div className="flex items-center gap-4">
           <div className="flex-1">
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Válasszon felhasználót</label>
-            <select value={selectedUserId} onChange={e => setSelectedUserId(e.target.value)} className="form-input w-full" disabled={impersonating}>
+            <label htmlFor="admin-staff" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Válasszon felhasználót</label>
+            <select id="admin-staff" value={selectedUserId} onChange={e => setSelectedUserId(e.target.value)} className="form-input w-full" disabled={impersonating}>
               <option value="">-- Válasszon felhasználót --</option>
               {users.filter(u => u.active).map(user => (<option key={user.id} value={user.id}>{user.email} ({user.role})</option>))}
             </select>
@@ -453,23 +465,32 @@ export function UserManagementTab() {
         </div>
         <div className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Beteg keresése (név, TAJ, email)</label>
+            <label htmlFor="admin-query" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Beteg keresése (név, TAJ, email)</label>
             <div className="relative">
               <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-gray-400 dark:text-gray-500" />
-              <input type="text" value={patientSearchQuery} onChange={e => setPatientSearchQuery(e.target.value)} placeholder="Kezdjen el gépelni..." className="form-input w-full pl-10" disabled={impersonatingPatient} />
+              <input type="text" id="admin-query" value={patientSearchQuery} onChange={e => beginPatientSearch(e.target.value)} placeholder="Kezdjen el gépelni..." className="form-input w-full pl-10" disabled={impersonatingPatient} />
             </div>
           </div>
           {patientsLoading && <div className="text-sm text-gray-600 dark:text-gray-400">Keresés...</div>}
           {!patientsLoading && patientSearchQuery.trim() && patients.length > 0 && (
             <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Válasszon beteget</label>
-              <select value={selectedPatientId} onChange={e => setSelectedPatientId(e.target.value)} className="form-input w-full" disabled={impersonatingPatient}>
+              <label htmlFor="admin-patient" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Válasszon beteget</label>
+              <select id="admin-patient" value={selectedPatientId} onChange={e => setSelectedPatientId(e.target.value)} className="form-input w-full" disabled={impersonatingPatient}>
                 <option value="">-- Válasszon beteget --</option>
                 {patients.map(p => (<option key={p.id} value={p.id}>{p.nev} {p.taj ? `(TAJ: ${p.taj})` : ''} {p.email ? `[${p.email}]` : ''}</option>))}
               </select>
             </div>
           )}
-          {!patientsLoading && patientSearchQuery.trim() && patients.length === 0 && <div className="text-sm text-gray-600 dark:text-gray-400">Nincs találat</div>}
+          {patientSearchFailed && (
+            <p role="alert" className="text-sm text-red-700 dark:text-red-300">
+              A betegkeresés nem sikerült.{' '}
+              <button type="button" className="underline" onClick={() => {
+                beginPatientSearch(patientSearchQuery);
+                setSearchAttempt(n => n + 1);
+              }}>Újrapróbálás</button>
+            </p>
+          )}
+          {!patientsLoading && !patientSearchFailed && patientSearchQuery.trim() && patients.length === 0 && <div className="text-sm text-gray-600 dark:text-gray-400">Nincs találat</div>}
           <div className="flex justify-end">
             <button onClick={handleImpersonatePatient} disabled={!selectedPatientId || impersonatingPatient} className="btn-primary flex items-center gap-2">
               {impersonatingPatient ? <><span className="animate-spin">⏳</span>Belépés...</> : <><UserCircle className="w-4 h-4" />Belépés betegként</>}
@@ -534,7 +555,7 @@ export function UserManagementTab() {
                       {user.doktor_neve && <div className="text-xs text-gray-500 dark:text-gray-400">{user.doktor_neve}</div>}
                     </td>
                     <td className="px-4 py-3">
-                      <select className="form-input" value={user.role} onChange={e => updateRole(user.id, e.target.value as UserRole)} disabled={!user.active}>
+                      <select aria-label={`Szerepkör · ${user.email}`} className="form-input" value={user.role} onChange={e => updateRole(user.id, e.target.value as UserRole)} disabled={!user.active}>
                         <option value="admin">admin</option><option value="fogpótlástanász">fogpótlástanász</option><option value="technikus">technikus</option><option value="beutalo_orvos">beutaló orvos</option>
                       </select>
                     </td>
@@ -610,8 +631,8 @@ export function UserManagementTab() {
             {emailPreviewData?.includeAdmins && emailPreviewData.adminCount > 0 && <div className="p-3 bg-green-50 dark:bg-green-950/40 rounded border border-green-200 dark:border-green-800"><p className="text-sm font-medium text-green-900 dark:text-green-200">Admin felhasználók automatikusan kapják másolatként ({emailPreviewData.adminCount})</p></div>}
           </div>
         ) : emailRoles.length > 0 ? <div className="mb-4 p-3 bg-yellow-50 dark:bg-yellow-950/40 rounded border border-yellow-200 dark:border-yellow-800"><p className="text-sm text-yellow-800 dark:text-yellow-300">Nem található aktív felhasználó.</p></div> : null}
-        <div className="mb-4"><label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">E-mail tárgya</label><input type="text" value={emailSubject} onChange={e => setEmailSubject(e.target.value)} placeholder="Pl: Fontos értesítés" className="form-input w-full" /></div>
-        <div className="mb-4"><label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">E-mail tartalma</label><textarea value={emailContent} onChange={e => setEmailContent(e.target.value)} placeholder="Írja be az e-mail tartalmát..." rows={8} className="form-input w-full" /><p className="text-xs text-gray-500 dark:text-gray-400 mt-1">A sortörések automatikusan bekerülnek.</p></div>
+        <div className="mb-4"><label htmlFor="admin-subject" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">E-mail tárgya</label><input type="text" id="admin-subject" value={emailSubject} onChange={e => setEmailSubject(e.target.value)} placeholder="Pl: Fontos értesítés" className="form-input w-full" /></div>
+        <div className="mb-4"><label htmlFor="admin-message" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">E-mail tartalma</label><textarea id="admin-message" value={emailContent} onChange={e => setEmailContent(e.target.value)} placeholder="Írja be az e-mail tartalmát..." rows={8} className="form-input w-full" /><p className="text-xs text-gray-500 dark:text-gray-400 mt-1">A sortörések automatikusan bekerülnek.</p></div>
         {emailError && <div className="mb-4 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded"><p className="text-sm text-red-800 dark:text-red-300">{emailError}</p></div>}
         {emailSuccess && <div className="mb-4 p-3 bg-green-50 dark:bg-green-950/40 border border-green-200 dark:border-green-800 rounded"><p className="text-sm text-green-800 dark:text-green-300">{emailSuccess}</p></div>}
         <div className="flex justify-end gap-3">
@@ -639,7 +660,7 @@ export function UserManagementTab() {
       <div id="feedback-log" className="card mt-6 scroll-mt-4">
         <div className="flex justify-between items-center mb-4">
           <h2 className="text-xl font-semibold">Visszajelzések napló</h2>
-          <div className="flex items-center gap-2 flex-wrap"><label className="text-sm text-gray-600 dark:text-gray-400">Szűrés:</label><select value={feedbackPriorityFilter} onChange={e => setFeedbackPriorityFilter(e.target.value)} className="form-input text-sm"><option value="">Minden prioritás</option><option value="critical">Kritikus</option><option value="high">Magas</option><option value="medium">Közepes</option><option value="low">Alacsony</option></select><select value={feedbackStatusFilter} onChange={e => setFeedbackStatusFilter(e.target.value)} className="form-input text-sm"><option value="">Minden státusz</option><option value="unresolved">Lezáratlan</option><option value="open">Nyitott</option><option value="in_progress">Folyamatban</option><option value="resolved">Megoldva</option><option value="closed">Lezárva</option></select></div>
+          <div className="flex items-center gap-2 flex-wrap"><span className="text-sm text-gray-600 dark:text-gray-400">Szűrés</span><select aria-label="Prioritás szerinti szűrés" value={feedbackPriorityFilter} onChange={e => setFeedbackPriorityFilter(e.target.value)} className="form-input text-sm"><option value="">Minden prioritás</option><option value="critical">Kritikus</option><option value="high">Magas</option><option value="medium">Közepes</option><option value="low">Alacsony</option></select><select aria-label="Státusz szerinti szűrés" value={feedbackStatusFilter} onChange={e => setFeedbackStatusFilter(e.target.value)} className="form-input text-sm"><option value="">Minden státusz</option><option value="unresolved">Lezáratlan</option><option value="open">Nyitott</option><option value="in_progress">Folyamatban</option><option value="resolved">Megoldva</option><option value="closed">Lezárva</option></select></div>
         </div>
         {feedbackLoading ? <p className="text-gray-600 dark:text-gray-400">Betöltés...</p> : feedback.length === 0 ? <p className="text-gray-600 dark:text-gray-400">Nincsenek visszajelzések.</p> : (
           <div className="space-y-3">
@@ -658,8 +679,8 @@ export function UserManagementTab() {
                         </div>
                       </div>
                       <div className="flex items-center gap-2 ml-4">
-                        <select value={item.priority || 'medium'} onChange={e => { e.stopPropagation(); updateFeedbackPriority(item.id, e.target.value as FeedbackPriority); }} onClick={e => e.stopPropagation()} className="form-input text-xs"><option value="critical">Kritikus</option><option value="high">Magas</option><option value="medium">Közepes</option><option value="low">Alacsony</option></select>
-                        <select value={item.status} onChange={e => { e.stopPropagation(); updateFeedbackStatus(item.id, e.target.value); }} onClick={e => e.stopPropagation()} className="form-input text-xs"><option value="open">Nyitott</option><option value="in_progress">Folyamatban</option><option value="resolved">Megoldva</option><option value="closed">Lezárva</option></select>
+                        <select aria-label="Bejelentés prioritása" value={item.priority || 'medium'} onChange={e => { e.stopPropagation(); updateFeedbackPriority(item.id, e.target.value as FeedbackPriority); }} onClick={e => e.stopPropagation()} className="form-input text-xs"><option value="critical">Kritikus</option><option value="high">Magas</option><option value="medium">Közepes</option><option value="low">Alacsony</option></select>
+                        <select aria-label="Bejelentés státusza" value={item.status} onChange={e => { e.stopPropagation(); updateFeedbackStatus(item.id, e.target.value); }} onClick={e => e.stopPropagation()} className="form-input text-xs"><option value="open">Nyitott</option><option value="in_progress">Folyamatban</option><option value="resolved">Megoldva</option><option value="closed">Lezárva</option></select>
                         {isExpanded ? <ChevronUp className="w-5 h-5 text-gray-400 dark:text-gray-500" /> : <ChevronDown className="w-5 h-5 text-gray-400 dark:text-gray-500" />}
                       </div>
                     </div>
@@ -713,8 +734,8 @@ export function UserManagementTab() {
 
                       <div className="border-t border-gray-200 dark:border-gray-800 pt-3 space-y-3">
                         <div>
-                          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Válasz a bejelentőnek</label>
-                          <textarea
+                          <label htmlFor={`feedback-answer-${item.id}`} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Válasz a bejelentőnek</label>
+                          <textarea id={`feedback-answer-${item.id}`}
                             value={responseDraft[item.id] ?? ''}
                             onChange={e => setResponseDraft(prev => ({ ...prev, [item.id]: e.target.value }))}
                             rows={3}
@@ -723,8 +744,8 @@ export function UserManagementTab() {
                           />
                         </div>
                         <div>
-                          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Belső jegyzet (nem megy ki a bejelentőnek)</label>
-                          <textarea
+                          <label htmlFor={`feedback-note-${item.id}`} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Belső jegyzet (nem megy ki a bejelentőnek)</label>
+                          <textarea id={`feedback-note-${item.id}`}
                             value={noteDraft[item.id] ?? ''}
                             onChange={e => setNoteDraft(prev => ({ ...prev, [item.id]: e.target.value }))}
                             rows={2}

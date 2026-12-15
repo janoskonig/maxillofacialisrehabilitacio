@@ -25,5 +25,11 @@ export async function GET() {
     },
   };
 
-  return NextResponse.json(body, { status: dbOk ? 200 : 503 });
+  const response = NextResponse.json(body, { status: dbOk ? 200 : 503 });
+  // Identify the instance serving traffic even during a rolling deployment.
+  const revision = process.env.RENDER_GIT_COMMIT;
+  if (revision && /^[0-9a-f]{40}$/i.test(revision)) {
+    response.headers.set('X-App-Revision', revision.slice(0, 12));
+  }
+  return response;
 }

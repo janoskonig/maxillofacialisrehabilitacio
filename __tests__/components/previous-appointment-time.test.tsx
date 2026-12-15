@@ -7,7 +7,8 @@ import { WeekView } from '@/components/WeekView';
 import { PortalDashboard } from '@/components/patient-portal/PortalDashboard';
 import { PatientAppointmentsList } from '@/components/patient-portal/PatientAppointmentsList';
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+const router = { push: vi.fn() };
+vi.mock('next/navigation', () => ({ useRouter: () => router }));
 vi.mock('@/contexts/ToastContext', () => ({ useToast: () => ({ showToast: vi.fn() }) }));
 
 afterEach(() => {
@@ -74,7 +75,7 @@ describe('rescheduled appointment times', () => {
     expect(onAppointmentClick).toHaveBeenCalledWith(moved);
   });
 
-  it('shows both times in the summary and details of the next portal appointment', async () => {
+  it('shows both times once in the next portal appointment card', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (url === '/api/patient-portal/patient') return { ok: true, json: async () => ({ patient: { nev: 'Teszt' } }) };
       if (url === '/api/patient-portal/appointments') return { ok: true, json: async () => ({ appointments: [appointment] }) };
@@ -82,7 +83,7 @@ describe('rescheduled appointment times', () => {
     }));
     render(<PortalDashboard />);
     const displayed = await screen.findAllByText(/09:30/);
-    expect(displayed).toHaveLength(2);
+    expect(displayed).toHaveLength(1);
     for (const current of displayed) {
       expect(current.closest('s')).toBeNull();
       expect(current.previousElementSibling?.querySelector('s')).toHaveTextContent('01:15');

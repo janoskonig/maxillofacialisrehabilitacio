@@ -53,3 +53,15 @@ describe('Patient-scoped shared treatment timeline', () => {
     expect(mocks.query).not.toHaveBeenCalled();
   });
 });
+
+it('applies follow-up eligibility and global treatment order before limiting the timeline', async () => {
+  mocks.query.mockResolvedValueOnce({ rows: [{
+    episode_id: episodeId, patient_id: patientId, patient_name: 'Tesztbeteg', reason: 'traumás sérülés', status: 'open',
+    opened_at: '2026-01-01T09:00:00Z', plan_start_date: null, closed_at: null,
+    work_phases_json: [], steps_json: [], care_pathway_name: null, matching_count: '201',
+  }] });
+  const response = await GET(request('activeOnly=1&ordering=start_asc&limit=1'), context);
+  const data = await response.json();
+  expect(mocks.query.mock.calls[0][0]).toMatch(/IS DISTINCT FROM 'STAGE_7'[\s\S]*ORDER BY COALESCE\(pe.plan_start_date, pe.opened_at\) ASC, pe.id ASC[\s\S]*LIMIT/);
+  expect(data.meta).toMatchObject({ matchingEpisodes: 201, nextOffset: 1 });
+});

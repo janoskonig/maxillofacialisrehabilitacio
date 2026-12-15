@@ -1,3 +1,4 @@
+import { visitDuration } from './appointment-actions';
 import { createEvent, EventAttributes } from 'ics';
 
 export interface AppointmentData {
@@ -15,7 +16,7 @@ export interface AppointmentData {
  */
 export async function generateIcsFile(data: AppointmentData): Promise<Buffer> {
   const startDate = new Date(data.startTime);
-  const duration = data.durationMinutes && data.durationMinutes > 0 ? data.durationMinutes : 30;
+  const duration = visitDuration(data.durationMinutes);
   const endDate = new Date(startDate.getTime() + duration * 60_000);
 
   const event: EventAttributes = {
@@ -33,8 +34,8 @@ export async function generateIcsFile(data: AppointmentData): Promise<Buffer> {
       endDate.getHours(),
       endDate.getMinutes(),
     ],
-    title: `${data.patientName || 'Név nélküli beteg'} - Betegfogadás`,
-    description: `Beteg: ${data.patientName || 'Név nélküli'}\nTAJ: ${data.patientTaj || 'Nincs megadva'}\nBeutaló orvos: ${data.surgeonName}`,
+    title: 'Betegfogadás',
+    description: 'Maxillofaciális rehabilitáció',
     location: 'Maxillofaciális Rehabilitáció',
     status: 'CONFIRMED',
     busyStatus: 'BUSY',

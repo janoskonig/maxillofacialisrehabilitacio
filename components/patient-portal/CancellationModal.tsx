@@ -64,16 +64,17 @@ export function CancellationModal({ appointment, onConfirm, onCancel, loading = 
 
   return (
     <div
-      className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4"
+      className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[70] px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="cancellation-modal-title"
     >
-      <div ref={modalRef} tabIndex={-1} className="bg-white dark:bg-gray-900 rounded-lg max-w-md w-full shadow-xl outline-none max-h-[90vh] overflow-y-auto">
+      <div ref={modalRef} tabIndex={-1} className="bg-white dark:bg-gray-900 rounded-lg max-w-md w-full shadow-xl outline-none flex flex-col max-h-full overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between p-6 border-b">
+        <div className="flex items-center justify-between p-4 sm:p-6 border-b shrink-0">
           <h2 id="cancellation-modal-title" className="text-xl font-bold text-gray-900 dark:text-gray-100">Időpont lemondása</h2>
           <button
+            aria-label="Bezárás"
             onClick={onCancel}
             disabled={loading}
             className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-400 transition-colors"
@@ -83,8 +84,8 @@ export function CancellationModal({ appointment, onConfirm, onCancel, loading = 
         </div>
 
         {/* Content */}
-        <form onSubmit={handleSubmit}>
-          <div className="p-6 space-y-4">
+        <form className="min-h-0 flex flex-col" onSubmit={handleSubmit}>
+          <div className="p-4 sm:p-6 space-y-4 min-h-0 overflow-y-auto overscroll-contain break-words">
             <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-lg p-3 flex items-start gap-2">
               <AlertTriangle className="w-5 h-5 text-red-600 dark:text-red-300 mt-0.5 flex-shrink-0" />
               <p className="text-sm text-red-800 dark:text-red-300">
@@ -96,7 +97,7 @@ export function CancellationModal({ appointment, onConfirm, onCancel, loading = 
               <div className="flex items-start gap-3">
                 <Calendar className="w-5 h-5 text-medical-primary mt-0.5 flex-shrink-0" />
                 <div>
-                  <div className="text-sm font-medium text-gray-500 dark:text-gray-400">Dátum és idő</div>
+                  <div className="text-sm font-medium text-gray-500 dark:text-gray-400">Dátum és idő (budapesti idő szerint)</div>
                   <div className="text-base font-semibold text-gray-900 dark:text-gray-100">
                     <AppointmentDateTime appointment={appointment} format="full" />
                   </div>
@@ -180,25 +181,25 @@ export function CancellationModal({ appointment, onConfirm, onCancel, loading = 
 
             <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-lg p-3">
               <p className="text-sm text-blue-800 dark:text-blue-300">
-                A lemondás után email értesítést kap az orvos és az adminisztráció.
+                Lemondás után az időpont a korábbi és lezárt időpontok között jelenik meg.
               </p>
             </div>
           </div>
 
           {/* Footer */}
-          <div className="flex gap-3 p-6 border-t bg-gray-50 dark:bg-gray-800/60">
+          <div className="flex flex-col-reverse sm:flex-row gap-2 p-3 sm:p-6 shrink-0 border-t bg-gray-50 dark:bg-gray-800/60">
             <button
               type="button"
               onClick={onCancel}
               disabled={loading}
-              className="btn-secondary flex-1"
+              className="btn-secondary sm:flex-1"
             >
               Mégse
             </button>
             <button
               type="submit"
               disabled={loading || !selectedReason || (selectedReason === OTHER_REASON && detail.trim().length === 0)}
-              className="bg-red-600 hover:bg-red-700 disabled:bg-gray-400 disabled:cursor-not-allowed text-white px-4 py-2 rounded-md text-sm font-medium transition-colors flex-1 flex items-center justify-center gap-2"
+              className="bg-red-600 hover:bg-red-700 disabled:bg-gray-400 disabled:cursor-not-allowed text-white px-4 py-2 rounded-md text-sm font-medium transition-colors sm:flex-1 flex items-center justify-center gap-2"
             >
               {loading ? (
                 <>

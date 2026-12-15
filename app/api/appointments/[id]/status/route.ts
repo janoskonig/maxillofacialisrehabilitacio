@@ -1,3 +1,4 @@
+import { correctionReasons } from '@/lib/appointment-actions';
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
 import { roleHandler } from '@/lib/api/route-handler';
@@ -146,6 +147,30 @@ export const PATCH = roleHandler(['admin', 'fogpótlástanász', 'beutalo_orvos'
       }, { status: 409 });
     }
     const oldStatus = apptBefore.appointmentStatus ?? null;
+    if (appointmentStatus !== undefined && oldStatus === 'unsuccessful') {
+      await client.query('ROLLBACK');
+      return NextResponse.json({
+        error: 'Sikertelen próba módosításához használja a „Sikertelen vissza” műveletet.',
+        code: 'USE_ATTEMPT_OUTCOME_ENDPOINT',
+      }, { status: 409 });
+    }
+    if (appointmentStatus !== undefined && oldStatus === 'completed' && normalisedStatus !== 'completed') {
+      if (!normalisedStatus || !correctionReasons.includes(body.correctionReason)) {
+        await client.query('ROLLBACK');
+        return NextResponse.json({
+          error: 'Teljesült vizit csak indokolt helyesbítéssel módosítható.',
+          code: 'CORRECTION_REASON_REQUIRED',
+        }, { status: 409 });
+      }
+      // The record must survive even if the released slot is booked again. Only
+      // predefined reasons are audited, never the contents of the clinical note.
+      await client.query(
+        `INSERT INTO activity_logs (user_email, action, detail) VALUES ($1, $2, $3)`,
+        [auth.email, 'appointment_outcome_corrected', JSON.stringify({
+          appointmentId, oldStatus, newStatus: normalisedStatus, reason: body.correctionReason,
+        })],
+      );
+    }
     const episodeIdForEwp: string | null = apptBefore.episodeId ?? null;
     episodeIdForStage = episodeIdForEwp;
     const stepCodeForEwp: string | null = apptBefore.stepCode ?? null;

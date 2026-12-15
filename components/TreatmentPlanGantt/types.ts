@@ -66,6 +66,8 @@ export interface TimelineMetaCounts {
 }
 
 export interface TimelineMeta {
+  matchingEpisodes?: number;
+  nextOffset?: number | null;
   serverNow: string;
   fetchedAt: string;
   timezone: string;

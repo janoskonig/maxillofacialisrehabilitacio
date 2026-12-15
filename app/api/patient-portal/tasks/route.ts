@@ -56,7 +56,9 @@ export const GET = apiHandler(async (req) => {
     metadata: t.metadata,
     sourceMessageId: t.sourceMessageId,
     createdAt: t.createdAt,
-    href: '/patient-portal/documents',
+    href: t.taskType === 'document_upload' && t.sourceMessageId
+      ? `/patient-portal/tasks#document-${t.id}`
+      : '/patient-portal/documents',
   }));
 
   try {

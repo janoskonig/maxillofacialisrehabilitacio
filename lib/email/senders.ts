@@ -1,4 +1,4 @@
-import { sendEmail } from './config';
+import { sendEmail, type SendEmailOptions } from './config';
 import { formatDateForEmail, formatDateForEmailShort, getBaseUrlForEmail } from './templates';
 import { queueAdminNotification } from './admin-notification-queue';
 import { ohip14TimepointOptions } from '@/lib/types';
@@ -267,7 +267,8 @@ export async function sendAppointmentCancellationNotification(
   patientTaj: string | null,
   appointmentTime: Date,
   cancelledBy: string,
-  cancellationReason?: string | null
+  cancellationReason?: string | null,
+  onSkipped?: SendEmailOptions['onSkipped'],
 ): Promise<void> {
   const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -287,6 +288,7 @@ export async function sendAppointmentCancellationNotification(
   `;
 
   await sendEmail({
+    onSkipped,
     to: dentistEmail,
     subject: 'Időpont lemondva - Maxillofaciális Rehabilitáció',
     html,
@@ -302,6 +304,7 @@ export async function sendAppointmentCancellationNotificationToPatient(
   appointmentTime: Date,
   dentistName: string,
   patientId: string,
+  onSkipped?: SendEmailOptions['onSkipped'],
 ): Promise<void> {
   const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -318,6 +321,7 @@ export async function sendAppointmentCancellationNotificationToPatient(
   `;
 
   await sendEmail({
+    onSkipped,
     to: patientEmail,
     subject: 'Időpont lemondva - Maxillofaciális Rehabilitáció',
     html,
@@ -335,7 +339,8 @@ export async function sendAppointmentModificationNotification(
   oldAppointmentTime: Date,
   newAppointmentTime: Date,
   modifiedBy: string,
-  icsFile: Buffer
+  icsFile: Buffer,
+  onSkipped?: SendEmailOptions['onSkipped'],
 ): Promise<void> {
   const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -355,6 +360,7 @@ export async function sendAppointmentModificationNotification(
   `;
 
   await sendEmail({
+    onSkipped,
     to: dentistEmail,
     subject: 'Időpont módosítva - Maxillofaciális Rehabilitáció',
     html,
@@ -379,6 +385,7 @@ export async function sendAppointmentModificationNotificationToPatient(
   dentistName: string,
   icsFile: Buffer,
   patientId: string,
+  onSkipped?: SendEmailOptions['onSkipped'],
 ): Promise<void> {
   const html = `
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -397,6 +404,7 @@ export async function sendAppointmentModificationNotificationToPatient(
   `;
 
   await sendEmail({
+    onSkipped,
     to: patientEmail,
     subject: 'Időpont módosítva - Maxillofaciális Rehabilitáció',
     html,
@@ -522,6 +530,7 @@ export async function sendConditionalAppointmentRequestToPatient(
   cim?: string | null,
   teremszam?: string | null,
   showAlternatives?: boolean,
+  onSkipped?: SendEmailOptions['onSkipped'],
 ): Promise<void> {
   const formattedDate = formatDateForEmail(appointmentTime);
   const greeting = patientGreeting(patientName, patientNem);
@@ -588,6 +597,7 @@ export async function sendConditionalAppointmentRequestToPatient(
   `;
 
   await sendEmail({
+    onSkipped,
     to: patientEmail,
     subject: 'Időpontválasztás jóváhagyása - Maxillofaciális Rehabilitáció',
     html,
@@ -617,6 +627,7 @@ export async function sendCancellationWithNewOfferToPatient(params: {
   cim?: string | null;
   teremszam?: string | null;
   hasAlternatives?: boolean;
+  onSkipped?: SendEmailOptions['onSkipped'];
 }): Promise<void> {
   const {
     patientEmail,
@@ -683,6 +694,7 @@ export async function sendCancellationWithNewOfferToPatient(params: {
   `;
 
   await sendEmail({
+    onSkipped: params.onSkipped,
     to: patientEmail,
     subject: 'Időpontja lemondásra került — új időpontot ajánlunk - Maxillofaciális Rehabilitáció',
     html,

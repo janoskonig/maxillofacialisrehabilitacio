@@ -1,74 +1,38 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { MoreHorizontal, MessageCircle, LogOut } from 'lucide-react';
-import { canNavigateAway } from '@/hooks/useUnsavedNavigation';
-import { useRouter, usePathname } from 'next/navigation';
-import { getCurrentUser, logout, type AuthUser } from '@/lib/auth';
+import { usePathname } from 'next/navigation';
+import type { AuthUser } from '@/lib/auth';
 import { useFeedback } from '@/components/FeedbackContext';
 import { MobileBottomSheet } from './MobileBottomSheet';
-import { useStaffTaskSummary, type StaffTaskSummaryState } from '@/hooks/useStaffTaskSummary';
-import { useStaffInboxSummary, type StaffInboxSummaryState } from '@/hooks/useStaffInboxSummary';
+import type { StaffTaskSummaryState } from '@/hooks/useStaffTaskSummary';
+import type { StaffInboxSummaryState } from '@/hooks/useStaffInboxSummary';
 import { FeladataimIndicators, feladataimTasksAriaLabel } from '@/components/staff/FeladataimIndicators';
 import { UzenetekIndicators, uzenetekAriaLabel } from '@/components/staff/UzenetekIndicators';
 import { mobileTabs, visibleGroups, visibleFooter, type Role, type NavItem } from '@/lib/navigation';
 
 interface MobileBottomNavProps {
-  /** Ha az AppShell adja, megosztott user — különben saját maga tölti be. */
-  user?: AuthUser;
-  taskSummary?: StaffTaskSummaryState | null;
-  inboxSummary?: StaffInboxSummaryState | null;
+  user: AuthUser;
+  taskSummary: StaffTaskSummaryState | null;
+  inboxSummary: StaffInboxSummaryState | null;
+  onNavigate: (path: string) => void;
+  onLogout: () => void;
 }
 
-export function MobileBottomNav({ user: userProp, taskSummary: taskProp, inboxSummary: inboxProp }: MobileBottomNavProps = {}) {
-  const router = useRouter();
+export function MobileBottomNav({ user, taskSummary, inboxSummary, onNavigate, onLogout }: MobileBottomNavProps) {
   const pathname = usePathname();
-  const [internalUser, setInternalUser] = useState<AuthUser | null | undefined>(userProp ?? undefined);
   const [moreOpen, setMoreOpen] = useState(false);
   const { openModal: openFeedback } = useFeedback();
-
-  const hasSharedSummaries = taskProp !== undefined || inboxProp !== undefined;
-  useEffect(() => {
-    if (userProp || hasSharedSummaries) return;
-    getCurrentUser()
-      .then(setInternalUser)
-      .catch(() => setInternalUser(null));
-  }, [userProp, hasSharedSummaries]);
-
-  const user = hasSharedSummaries ? userProp : userProp ?? internalUser;
-
-  const { summary: internalTaskSummary } = useStaffTaskSummary(!hasSharedSummaries && Boolean(user));
-  const { summary: internalInboxSummary } = useStaffInboxSummary(!hasSharedSummaries && Boolean(user));
-
-  const taskSummary = taskProp ?? internalTaskSummary;
-  const inboxSummary = inboxProp ?? internalInboxSummary;
   const taskUnviewed = taskSummary?.unviewed ?? 0;
   const taskViewedOpen = taskSummary?.viewedOpen ?? 0;
   const patientUnread = inboxSummary?.patientUnread ?? 0;
   const doctorUnread = inboxSummary?.doctorUnread ?? 0;
 
-  if (user === null) return null;
-
-  if (user === undefined) {
-    return (
-      <nav
-        className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-white dark:bg-gray-900 border-t border-gray-200 dark:border-gray-800 mobile-safe-bottom"
-        aria-label="Navigáció betöltése"
-        aria-busy="true"
-      >
-        <div className="flex items-center justify-around h-14">
-          {[0, 1, 2, 3, 4].map((i) => (
-            <div key={i} className="w-10 h-8 rounded-md bg-gray-100 dark:bg-gray-800 animate-pulse" />
-          ))}
-        </div>
-      </nav>
-    );
-  }
-
   const role = user.role as Role;
   const primaryTabs = mobileTabs(role);
   // Az „Egyéb" lap a desktop oldalsávval azonos csoportokba tagolva — az
-  // elsődleges fülek (Mai nap/Betegek/Naptár/Üzenetek) kihagyva.
+  // elsődleges fülek (Mai nap/Naptár/Üzenetek) kihagyva.
   const primaryIds = new Set(primaryTabs.map((t) => t.id));
   const sheetGroups = visibleGroups(role)
     .map((g) => ({ id: g.id, label: g.label, items: g.items.filter((item) => !primaryIds.has(item.id)) }))
@@ -97,16 +61,14 @@ export function MobileBottomNav({ user: userProp, taskSummary: taskProp, inboxSu
     );
   };
 
-  const handleLogout = async () => {
+  const handleLogout = () => {
     setMoreOpen(false);
-    if (!await canNavigateAway()) return;
-    await logout();
-    router.push('/login');
+    onLogout();
   };
 
-  const handleNavigate = async (path: string) => {
+  const handleNavigate = (path: string) => {
     setMoreOpen(false);
-    if (await canNavigateAway()) router.push(path);
+    onNavigate(path);
   };
 
   return (

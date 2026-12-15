@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { UseFormRegister, UseFormWatch, UseFormSetValue, FieldErrors } from 'react-hook-form';
 import { Patient } from '@/lib/types';
+import { civilDay, calendarDate } from '@/lib/patient-form-values';
 import { calculateAge } from '@/lib/dateUtils';
 import { requiresGuardian } from '@/lib/legal/legal-capacity';
 import { MapPin } from 'lucide-react';
@@ -22,12 +23,13 @@ interface SzemelyesAdatokSectionProps {
   userRole?: string;
   /** Csak születési dátum + nem (gyors új beteg rögzítés) */
   compactPersonalFields?: boolean;
+  onConfirmDeathDate?: (date: string | null) => Promise<boolean>;
 }
 
 function fmtDate(value?: string | null): string {
   if (!value) return '';
   try {
-    const d = new Date(value);
+    const d = calendarDate(value)!;
     if (isNaN(d.getTime())) return value;
     return format(d, 'yyyy. MMM d.', { locale: hu });
   } catch {
@@ -45,8 +47,12 @@ export function SzemelyesAdatokSection({
   isViewOnly,
   userRole,
   compactPersonalFields = false,
+  onConfirmDeathDate,
 }: SzemelyesAdatokSectionProps) {
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(!isViewOnly && compactPersonalFields);
+  // This draft must never be part of an ordinary form submit or autosave.
+  const [deathDraft, setDeathDraft] = useState<string | undefined>();
+  const [savingStatus, setSavingStatus] = useState(false);
 
   // A hook-okat a feltételes return ELŐTT kell meghívni.
   const szuletesiDatum = watch('szuletesiDatum');
@@ -91,14 +97,15 @@ export function SzemelyesAdatokSection({
       {editing ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label className={`form-label ${compactPersonalFields ? 'form-label-required' : ''}`}>
+            <label htmlFor="patient-szuletesiDatum" className={`form-label ${compactPersonalFields ? 'form-label-required' : ''}`}>
               Születési dátum
             </label>
             <DatePicker
-              selected={szuletesiDatum ? new Date(szuletesiDatum || '') : null}
+              id="patient-szuletesiDatum"
+              required={compactPersonalFields}
+              selected={calendarDate(szuletesiDatum)}
               onChange={(date: Date | null) => {
-                const formatted = date ? format(date, 'yyyy-MM-dd') : '';
-                setValue('szuletesiDatum', formatted, { shouldValidate: true, shouldDirty: true });
+                setValue('szuletesiDatum', civilDay(date), { shouldDirty: true, shouldValidate: true });
               }}
               placeholder="Válasszon dátumot"
               disabled={isViewOnly}
@@ -109,8 +116,10 @@ export function SzemelyesAdatokSection({
             <FieldErrorText name="szuletesiDatum" message={errors.szuletesiDatum?.message as string | undefined} />
           </div>
           <div>
-            <label className={`form-label ${compactPersonalFields ? 'form-label-required' : ''}`}>Nem</label>
+            <label htmlFor="patient-nem" className={`form-label ${compactPersonalFields ? 'form-label-required' : ''}`}>Nem</label>
             <select
+              id="patient-nem"
+              aria-required={compactPersonalFields}
               {...register('nem')}
               className={`form-input ${errors.nem ? 'border-red-500' : ''}`}
               {...fieldAriaProps('nem', !!errors.nem)}
@@ -124,32 +133,48 @@ export function SzemelyesAdatokSection({
           {!compactPersonalFields && (
             <>
               <div>
-                <label className="form-label">Halál dátuma</label>
+                <label className="form-label" htmlFor="patient-halalDatum">Halál dátuma</label>
                 <DatePicker
-                  selected={halalDatum ? new Date(halalDatum || '') : null}
-                  onChange={(date: Date | null) => {
-                    const formatted = date ? format(date, 'yyyy-MM-dd') : '';
-                    setValue('halalDatum', formatted, { shouldValidate: true });
-                  }}
-                  placeholder="Válasszon dátumot"
-                  disabled={isViewOnly}
+                  id="patient-halalDatum"
+                  selected={calendarDate(deathDraft ?? halalDatum)}
+                  onChange={date => setDeathDraft(civilDay(date))}
+                  disabled={!onConfirmDeathDate || savingStatus}
                   maxDate={new Date()}
-                  ariaInvalid={!!errors.halalDatum}
-                  ariaDescribedBy={errors.halalDatum ? fieldErrorId('halalDatum') : undefined}
+                  minDate={calendarDate(szuletesiDatum) ?? undefined}
+                  ariaDescribedBy="patient-death-help"
                 />
-                <FieldErrorText name="halalDatum" message={errors.halalDatum?.message} />
+                <p id="patient-death-help" className="mt-1 text-xs text-gray-600 dark:text-gray-300">
+                  A dátum külön megerősítéssel menthető. A rögzítés lezárja a beteg ellátását.
+                </p>
+                {onConfirmDeathDate && deathDraft !== undefined && deathDraft !== (halalDatum ?? '') && (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button type="button" className="btn-secondary text-sm" disabled={savingStatus}
+                      onClick={async () => {
+                        setSavingStatus(true);
+                        try {
+                          if (await onConfirmDeathDate(deathDraft || null)) setDeathDraft(undefined);
+                        } finally {
+                          setSavingStatus(false);
+                        }
+                      }}>
+                      {deathDraft ? 'Ellátás lezárása…' : 'Halálozási dátum törlése…'}
+                    </button>
+                    <button type="button" className="btn-secondary text-sm" disabled={savingStatus}
+                      onClick={() => setDeathDraft(undefined)}>Mégse</button>
+                  </div>
+                )}
               </div>
               <div>
-                <label className="form-label">Cím</label>
-                <input {...register('cim')} className="form-input" placeholder="Lakcím" />
+                <label className="form-label" htmlFor="patient-cim">Cím</label>
+                <input id="patient-cim" {...register('cim')} className="form-input" placeholder="Lakcím" />
               </div>
               <div>
-                <label className="form-label">Város</label>
-                <input {...register('varos')} className="form-input" placeholder="Város" />
+                <label className="form-label" htmlFor="patient-varos">Város</label>
+                <input id="patient-varos" {...register('varos')} className="form-input" placeholder="Város" />
               </div>
               <div>
-                <label className="form-label">Irányítószám</label>
-                <input {...register('iranyitoszam')} className="form-input" placeholder="Irányítószám" />
+                <label className="form-label" htmlFor="patient-iranyitoszam">Irányítószám</label>
+                <input id="patient-iranyitoszam" {...register('iranyitoszam')} className="form-input" placeholder="Irányítószám" />
               </div>
             </>
           )}
@@ -164,9 +189,9 @@ export function SzemelyesAdatokSection({
               </p>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="form-label form-label-required">Törvényes képviselő neve</label>
+                  <label className="form-label form-label-required" htmlFor="patient-torvenyesKepviseloNev">Törvényes képviselő neve</label>
                   <input
-                    {...register('torvenyesKepviseloNev')}
+                    id="patient-torvenyesKepviseloNev" {...register('torvenyesKepviseloNev')} aria-required="true"
                     className={`form-input ${errors.torvenyesKepviseloNev ? 'border-red-500' : ''}`}
                     placeholder="Kovács Anna"
                     {...fieldAriaProps('torvenyesKepviseloNev', !!errors.torvenyesKepviseloNev)}
@@ -177,18 +202,18 @@ export function SzemelyesAdatokSection({
                   />
                 </div>
                 <div>
-                  <label className="form-label">Kapcsolat a pácienssel</label>
+                  <label className="form-label" htmlFor="patient-torvenyesKepviseloKapcsolat">Kapcsolat a pácienssel</label>
                   <input
-                    {...register('torvenyesKepviseloKapcsolat')}
+                    id="patient-torvenyesKepviseloKapcsolat" {...register('torvenyesKepviseloKapcsolat')}
                     className="form-input"
                     placeholder="szülő / gyám"
                   />
                 </div>
                 <div>
-                  <label className="form-label">Törvényes képviselő email címe</label>
+                  <label className="form-label" htmlFor="patient-torvenyesKepviseloEmail">Törvényes képviselő email címe</label>
                   <input
                     type="email"
-                    {...register('torvenyesKepviseloEmail')}
+                    id="patient-torvenyesKepviseloEmail" {...register('torvenyesKepviseloEmail')}
                     className="form-input"
                     placeholder="kepviselo@example.com"
                   />

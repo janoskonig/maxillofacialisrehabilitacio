@@ -1,3 +1,6 @@
+import { canCancelAppointment } from '@/lib/appointment-actions';
+import { withMailRetries } from '@/lib/appointment-notification-retry';
+import { trackNotification } from '@/lib/appointment-notifications';
 import { NextResponse } from 'next/server';
 import { randomBytes } from 'crypto';
 import { getDbPool } from '@/lib/db';
@@ -107,6 +110,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
          a.dentist_email,
          a.google_calendar_event_id,
          a.approval_status,
+         EXISTS (SELECT 1 FROM retrospective_appointment_records hr WHERE hr.appointment_id = a.id) AS historical,
          a.alternative_time_slot_ids,
          a.appointment_status,
          a.appointment_type,
@@ -120,7 +124,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
          ats.start_time,
          ats.user_id AS time_slot_user_id,
          ats.source AS time_slot_source,
-         p.nev AS patient_name,
+         p.halal_datum, p.nev AS patient_name,
          p.taj AS patient_taj,
          p.email AS patient_email,
          p.nem AS patient_nem,
@@ -134,7 +138,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
        JOIN patients p ON a.patient_id = p.id
        JOIN users u ON ats.user_id = u.id
        WHERE a.id = $1
-       FOR UPDATE OF a, ats`,
+       FOR UPDATE OF a, ats FOR SHARE OF p`,
       [id]
     );
     if (oldResult.rows.length === 0) {
@@ -145,13 +149,16 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
     if (auth.role === 'fogpótlástanász' && old.time_slot_user_email !== auth.email) {
       return await fail(403, 'Nincs jogosultsága ezt az időpontot lemondani', 'FORBIDDEN');
     }
-    if (old.appointment_status !== null && old.appointment_status !== undefined) {
+    if (old.historical || !canCancelAppointment({
+      startTime: old.start_time, appointmentStatus: old.appointment_status, approvalStatus: old.approval_status,
+    })) {
       return await fail(
         409,
-        'Csak nyitott (státusz nélküli) időpont mondható le új ajánlattal — ez az időpont már le van mondva vagy lezárult.',
+        'Csak nyitott, jövőbeli időpont mondható le új ajánlattal.',
         'APPOINTMENT_NOT_OPEN'
       );
     }
+    if (old.halal_datum != null) return await fail(409, 'Elhunyt betegnek nem küldhető időpontajánlat.', 'PATIENT_DECEASED');
     if (!old.patient_email || String(old.patient_email).trim() === '') {
       return await fail(
         400,
@@ -265,7 +272,10 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
         workPhaseId: old.work_phase_id ?? null,
         appointmentId: id,
       });
-      if (ewp && ewp.appointmentId === id && (ewp.status === 'scheduled' || ewp.status === 'completed')) {
+      if (ewp?.appointmentId === id && ewp.status === 'completed') {
+        return await fail(409, 'Lezárt munkafázishoz tartozó időpont nem mondható le.', 'APPOINTMENT_NOT_OPEN');
+      }
+      if (ewp && ewp.appointmentId === id && ewp.status === 'scheduled') {
         await revertWorkPhaseLinkToPending(client, {
           ewpId: ewp.id,
           episodeId: old.episode_id,
@@ -402,7 +412,8 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
     }
 
     const results = await Promise.allSettled([
-      sendCancellationWithNewOfferToPatient({
+      trackNotification(onSkipped => sendCancellationWithNewOfferToPatient({
+        onSkipped,
         patientEmail: old.patient_email,
         patientName: old.patient_name,
         patientNem: old.patient_nem,
@@ -415,17 +426,18 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
         cim: newSlot.cim,
         teremszam: newSlot.teremszam,
         hasAlternatives: alternativeIds.length > 0,
-      }),
-      old.dentist_email
-        ? sendAppointmentCancellationNotification(
+      })),
+      trackNotification(old.dentist_email
+        ? onSkipped => sendAppointmentCancellationNotification(
             old.dentist_email,
             old.patient_name,
             old.patient_taj,
             oldStartTime,
             auth.email,
-            `Új időpont-ajánlat ment a betegnek: ${newStartTime.toISOString()} (jóváhagyásra vár)`
+            `Új időpont-ajánlat rögzítve: ${newStartTime.toISOString()} (jóváhagyásra vár)`,
+            onSkipped,
           )
-        : Promise.resolve(),
+        : null),
       (async () => {
         const adminResult = await pool.query(
           `SELECT email FROM users WHERE role = 'admin' AND active = true`
@@ -479,7 +491,15 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
           teremszam: newSlot.teremszam ?? null,
           alternativeTimeSlotIds: alternativeIds,
         },
-        message: 'Az időpont lemondva, az új ajánlat e-mailben elment a betegnek (jóváhagyásra vár).',
+        notifications: await withMailRetries(client, auth, {
+          patient: results[0].status === 'fulfilled' ? results[0].value : 'failed',
+          dentist: results[1].status === 'fulfilled' ? results[1].value : 'failed',
+        }, {
+          kind: 'replace', appointmentId: offer.id, slotId: timeSlotId, patientId: old.patient_id,
+          dentistId: old.time_slot_user_id, dentistEmail: old.dentist_email,
+          patientEmail: old.patient_email, oldStart: oldStartTime, newStart: newStartTime, approvalToken,
+        }),
+        message: 'Az időpont lemondva. Az új ajánlat jóváhagyásra vár.',
       },
       { status: 201 }
     );

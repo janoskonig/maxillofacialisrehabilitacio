@@ -106,7 +106,9 @@ export function PortalLayout({ children }: PortalLayoutProps) {
       }
     };
 
+    let ohipVersion = 0;
     const checkOhipStatus = async () => {
+      const version = ++ohipVersion;
       try {
         const [ohipRes, stagesRes] = await Promise.all([
           fetch('/api/patient-portal/ohip14', { credentials: 'include', signal: ac.signal }),
@@ -127,7 +129,7 @@ export function PortalLayout({ children }: PortalLayoutProps) {
           const avail = getTimepointAvailability(tp.value, stageCode, dd);
           return avail.allowed && !completedTps.includes(tp.value);
         });
-        if (!ac.signal.aborted) setOhipPending(pending);
+        if (!ac.signal.aborted && version === ohipVersion) setOhipPending(pending);
       } catch (e) {
         if ((e as Error).name === 'AbortError') return;
       }
@@ -156,7 +158,11 @@ export function PortalLayout({ children }: PortalLayoutProps) {
     void fetchPatientInfo();
     void checkOhipStatus();
     void checkConsentStatus();
-    return () => ac.abort();
+    window.addEventListener('portal-ohip-saved', checkOhipStatus);
+    return () => {
+      window.removeEventListener('portal-ohip-saved', checkOhipStatus);
+      ac.abort();
+    };
   }, []);
 
   const handleLogout = async () => {

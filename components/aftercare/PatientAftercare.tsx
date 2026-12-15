@@ -15,13 +15,14 @@ import { FollowupForm } from './FollowupForm';
 type Mode = { kind: 'register' } | { kind: 'visit'; encounter?: CareEncounter; appointmentId?: string } | { kind: 'delivery' | 'followup'; prosthesis: Prosthesis } | null;
 const labelCodes = (codes: string[], labels: Record<string, string>) => codes.map((code) => labels[code] || code).join(' · ');
 
-export function PatientAftercare({ patientId, initialAppointmentId, selectedEpisodeId, embedded = false, workspace, onWorkspaceChanged, onRequestScheduling, onStateChange }: {
+export function PatientAftercare({ patientId, initialAppointmentId, selectedEpisodeId, embedded = false, workspace, onWorkspaceChanged, onRequestScheduling, hideScheduling, onStateChange }: {
   patientId: string;
   initialAppointmentId?: string;
   selectedEpisodeId?: string;
   embedded?: boolean;
   workspace?: AftercareWorkspace;
   onWorkspaceChanged?: (data: AftercareWorkspace) => void;
+  hideScheduling?: boolean;
   onRequestScheduling?: () => void;
   onStateChange?: (state: {dirty: boolean; saving: boolean}) => void;
 }) {
@@ -80,7 +81,7 @@ export function PatientAftercare({ patientId, initialAppointmentId, selectedEpis
     {!data ? !error && <p role="status">Betöltés…</p> : <>
       <div className="flex flex-wrap items-end justify-between gap-3">
         {embedded ? <h2 className="text-base font-semibold">Gondozás / igazítás</h2> : <h1 className="text-xl font-semibold">{data.patientName}</h1>}
-        {onRequestScheduling ? <button type="button" onClick={onRequestScheduling} className="text-sm text-medical-primary hover:underline">Időpontok / visszarendelés</button> : <Link href={`/patients/${patientId}/stages#gyors-foglalas`} className="inline-flex items-center gap-2 text-sm text-gray-500 underline dark:text-gray-400"><CalendarClock className="h-4 w-4" />Időpontok</Link>}
+        {hideScheduling ? null : onRequestScheduling ? <button type="button" onClick={onRequestScheduling} className="text-sm text-medical-primary hover:underline">Időpontok / visszarendelés</button> : <Link href={`/patients/${patientId}/stages#gyors-foglalas`} className="inline-flex items-center gap-2 text-sm text-gray-500 underline dark:text-gray-400"><CalendarClock className="h-4 w-4" />Időpontok</Link>}
       </div>
       {((!embedded && data.episodes.length > 1) || (!mode && prostheses.length > 0)) && <div className="flex flex-wrap items-end gap-3">
         {!embedded && data.episodes.length > 1 && <div className="min-w-64 flex-1"><Field label="Ellátási epizód"><select className={inputClass} value={episodeId} disabled={!!mode} onChange={(e) => setEpisodeId(e.target.value)}>

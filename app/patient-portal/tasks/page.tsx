@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { PortalDocumentUpload } from '@/components/patient-portal/PortalDocumentUpload';
 import { PortalLayout } from '@/components/patient-portal/PortalLayout';
 import { ClipboardList, Loader2, ChevronRight, Stethoscope } from 'lucide-react';
 import { format, parseISO, isValid } from 'date-fns';
@@ -13,6 +14,8 @@ type PortalTaskItem = {
   id: string;
   taskType?: string;
   title: string;
+  sourceMessageId?: string;
+  metadata?: { documentTag?: string };
   description?: string | null;
   href: string;
   createdAt?: string;
@@ -79,22 +82,27 @@ function TreatmentPlanBlock({
 }
 
 export default function PatientPortalTasksPage() {
-  const router = useRouter();
+  const { push } = useRouter();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const [items, setItems] = useState<PortalTaskItem[]>([]);
   const [treatmentPlan, setTreatmentPlan] = useState<PortalTreatmentPlan | null>(null);
   const [treatmentPlanHasRows, setTreatmentPlanHasRows] = useState(false);
 
   useEffect(() => {
+    const controller = new AbortController();
     (async () => {
       try {
-        const res = await fetch('/api/patient-portal/tasks', { credentials: 'include' });
+        const res = await fetch('/api/patient-portal/tasks', { credentials: 'include', signal: controller.signal, cache: 'no-store' });
         if (res.status === 401) {
-          router.push('/patient-portal');
+          push('/patient-portal');
           return;
         }
         if (!res.ok) throw new Error('fail');
         const data = await res.json();
+        if (controller.signal.aborted) return;
+        setFailed(false);
         setItems(data.items || []);
         if (data.treatmentPlan && typeof data.treatmentPlan === 'object') {
           setTreatmentPlan(data.treatmentPlan as PortalTreatmentPlan);
@@ -103,14 +111,13 @@ export default function PatientPortalTasksPage() {
         }
         setTreatmentPlanHasRows(Boolean(data.treatmentPlanHasRows));
       } catch {
-        setItems([]);
-        setTreatmentPlan(null);
-        setTreatmentPlanHasRows(false);
+        if (!controller.signal.aborted) setFailed(true);
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     })();
-  }, [router]);
+    return () => controller.abort();
+  }, [push, attempt]);
 
   return (
     <PortalLayout>
@@ -120,6 +127,13 @@ export default function PatientPortalTasksPage() {
           Dokumentumkérések, kezelési terv és egyéb teendők egy helyen.
         </p>
 
+        {failed && (
+          <div className="card p-4 mb-4" role="alert">
+            A feladatok és a kezelési terv betöltése nem sikerült.
+            {(items.length > 0 || treatmentPlanHasRows) && ' A megjelenített adatok elavultak lehetnek.'}
+            <button type="button" className="btn-secondary ml-2" onClick={() => setAttempt(n => n + 1)}>Újrapróbálás</button>
+          </div>
+        )}
         {loading ? (
           <div className="flex items-center gap-2 text-gray-500 dark:text-gray-400 py-8">
             <Loader2 className="w-6 h-6 animate-spin" />
@@ -127,7 +141,7 @@ export default function PatientPortalTasksPage() {
           </div>
         ) : (
           <div className="space-y-6">
-            <section className="card p-4 sm:p-5" aria-labelledby="portal-treatment-plan-heading">
+            {(!failed || treatmentPlanHasRows) && <section className="card p-4 sm:p-5" aria-labelledby="portal-treatment-plan-heading">
               <div className="flex items-start gap-3">
                 <Stethoscope className="w-5 h-5 text-medical-primary flex-shrink-0 mt-0.5" aria-hidden />
                 <div className="min-w-0 flex-1">
@@ -148,9 +162,9 @@ export default function PatientPortalTasksPage() {
                   )}
                 </div>
               </div>
-            </section>
+            </section>}
 
-            {items.length === 0 ? (
+            {items.length === 0 ? !failed && (
               <div className="card p-8 text-center text-gray-600 dark:text-gray-400">
                 <ClipboardList className="w-12 h-12 mx-auto mb-3 text-gray-300 dark:text-gray-600" />
                 Jelenleg nincs nyitott feladat.
@@ -159,7 +173,21 @@ export default function PatientPortalTasksPage() {
               <ul className="space-y-2">
                 {items.map((item) => (
                   <li key={item.id}>
-                    <Link
+                    {item.taskType === 'document_upload' && item.sourceMessageId ? (
+                      <div id={`document-${item.id}`} className="scroll-mt-24">
+                        <PortalDocumentUpload
+                          title={item.title}
+                          description={item.description || ''}
+                          tag={item.metadata?.documentTag || 'egyeb'}
+                          icon={<ClipboardList className="w-5 h-5" />}
+                          sourceMessageId={item.sourceMessageId}
+                          onUploaded={() => {
+                            setItems(current => current.filter(task => task.id !== item.id));
+                            setAttempt(n => n + 1);
+                          }}
+                        />
+                      </div>
+                    ) : <Link
                       href={item.href}
                       className="card p-4 flex items-center gap-3 hover:border-medical-primary/40 transition-colors"
                     >
@@ -171,7 +199,7 @@ export default function PatientPortalTasksPage() {
                         )}
                       </div>
                       <ChevronRight className="w-5 h-5 text-gray-400 dark:text-gray-500 flex-shrink-0" />
-                    </Link>
+                    </Link>}
                   </li>
                 ))}
               </ul>

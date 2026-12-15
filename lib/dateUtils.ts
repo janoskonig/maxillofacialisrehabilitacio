@@ -6,6 +6,7 @@ export function formatDateTime(dateTime: string): string {
     const date = new Date(dateTime);
     if (isNaN(date.getTime())) return dateTime;
     return date.toLocaleString('hu-HU', {
+      timeZone: 'Europe/Budapest',
       year: 'numeric',
       month: 'long',
       day: 'numeric',

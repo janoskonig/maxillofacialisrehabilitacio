@@ -38,13 +38,11 @@ export const patientSchema = z.object({
     .optional()
     .nullable()
     .refine((val) => {
-      if (!val || val === '' || val.trim() === '' || val === '+36') return true;
+      if (!val || val.trim() === '') return true;
       if (!val.startsWith('+36')) return false;
-      const afterPrefix = val.substring(3);
-      const digitsOnly = afterPrefix.replace(/\D/g, '');
-      return digitsOnly.length <= 11 && digitsOnly.length > 0;
+      return /^\+36[1-9]\d{7,10}$/.test(val.replace(/[\s()-]/g, ''));
     }, {
-      message: 'A telefonszám +36-tal kezdődik és maximum 11 számjegyet tartalmaz (pl. +36123456789). Ha nem szeretne megadni, hagyja üresen.'
+      message: 'A +36 után 8–11 számjegyet adjon meg (pl. +36201234567), vagy hagyja üresen a mezőt.'
     })
     .or(z.literal('')),
 

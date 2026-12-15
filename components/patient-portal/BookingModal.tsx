@@ -2,6 +2,7 @@
 
 import { X, Calendar, Clock, MapPin, User } from 'lucide-react';
 import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
+import { useModalA11y } from '@/hooks/useModalA11y';
 
 interface TimeSlot {
   id: string;
@@ -20,35 +21,37 @@ interface BookingModalProps {
 }
 
 export function BookingModal({ timeSlot, onConfirm, onCancel, loading = false }: BookingModalProps) {
+  const modalRef = useModalA11y({ onClose: loading ? undefined : onCancel });
   const DEFAULT_CIM = '1088 Budapest, Szentkirályi utca 47';
   const displayCim = timeSlot.cim || DEFAULT_CIM;
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-      <div className="bg-white dark:bg-gray-900 rounded-lg max-w-md w-full shadow-xl">
+    <div role="dialog" aria-modal="true" aria-labelledby="booking-modal-title" className="fixed inset-0 !m-0 bg-black bg-opacity-50 flex items-center justify-center z-[70] px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <div ref={modalRef} tabIndex={-1} className="bg-white dark:bg-gray-900 rounded-lg max-w-md w-full shadow-xl outline-none flex flex-col max-h-full overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between p-6 border-b">
-          <h2 className="text-xl font-bold text-gray-900 dark:text-gray-100">Időpont foglalása</h2>
+        <div className="flex items-center justify-between p-4 sm:p-6 border-b shrink-0">
+          <h2 id="booking-modal-title" className="text-xl font-bold text-gray-900 dark:text-gray-100">Időpont foglalása</h2>
           <button
+            aria-label="Bezárás"
             onClick={onCancel}
             disabled={loading}
-            className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
+            className="p-2 -mr-2 text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Content */}
-        <div className="p-6 space-y-4">
+        <div className="p-3 sm:p-6 space-y-3 overflow-y-auto overscroll-contain min-h-0 break-words">
           <p className="text-gray-600 dark:text-gray-400">
-            Kérjük, erősítse meg, hogy le szeretné foglalni ezt az időpontot:
+            Kérjük, ellenőrizze a foglalás adatait.
           </p>
 
-          <div className="bg-gray-50 dark:bg-gray-800/60 rounded-lg p-4 space-y-3">
+          <div className="bg-gray-50 dark:bg-gray-800/60 rounded-lg p-3 space-y-3">
             <div className="flex items-start gap-3">
               <Calendar className="w-5 h-5 text-medical-primary mt-0.5 flex-shrink-0" />
               <div>
-                <div className="text-sm font-medium text-gray-500 dark:text-gray-400">Dátum és idő</div>
+                <div className="text-sm font-medium text-gray-500 dark:text-gray-400">Dátum és idő (budapesti idő szerint)</div>
                 <div className="text-base font-semibold text-gray-900 dark:text-gray-100">
                   <AppointmentDateTime appointment={{ startTime: timeSlot.startTime }} format="full" />
                 </div>
@@ -79,26 +82,21 @@ export function BookingModal({ timeSlot, onConfirm, onCancel, loading = false }:
             </div>
           </div>
 
-          <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-lg p-3">
-            <p className="text-sm text-blue-800 dark:text-blue-300">
-              Az időpont foglalása után email értesítést kap az orvos és Ön is (ha van email címe).
-            </p>
-          </div>
         </div>
 
         {/* Footer */}
-        <div className="flex gap-3 p-6 border-t bg-gray-50 dark:bg-gray-800/60">
+        <div className="flex flex-col sm:flex-row gap-2 p-3 sm:p-6 shrink-0 border-t bg-gray-50 dark:bg-gray-800/60">
           <button
             onClick={onCancel}
             disabled={loading}
-            className="btn-secondary flex-1"
+            className="btn-secondary sm:flex-1"
           >
             Mégse
           </button>
           <button
             onClick={onConfirm}
             disabled={loading}
-            className="btn-primary flex-1 flex items-center justify-center gap-2"
+            className="btn-primary sm:flex-1 flex items-center justify-center gap-2"
           >
             {loading ? (
               <>

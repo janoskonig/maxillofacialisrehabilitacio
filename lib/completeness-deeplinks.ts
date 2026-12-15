@@ -9,8 +9,8 @@
  */
 export const FIELD_TARGET: Record<string, { tab: string; anchor: string }> = {
   nev: { tab: 'alapadatok', anchor: 'section-alapadatok' },
-  nem: { tab: 'alapadatok', anchor: 'section-alapadatok' },
-  szuletesiDatum: { tab: 'alapadatok', anchor: 'section-alapadatok' },
+  nem: { tab: 'alapadatok', anchor: 'section-szemelyes' },
+  szuletesiDatum: { tab: 'alapadatok', anchor: 'section-szemelyes' },
   taj: { tab: 'alapadatok', anchor: 'section-alapadatok' },
   email: { tab: 'alapadatok', anchor: 'section-alapadatok' },
   'doc:op': { tab: 'adminisztracio', anchor: 'section-adminisztracio' },

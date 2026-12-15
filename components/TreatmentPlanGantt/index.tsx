@@ -88,7 +88,7 @@ export function TreatmentPlanGantt() {
     }
   }, [searchDebounced, sp, mergeParams]);
 
-  const { episodes, meta, loading, error, careError } = useTimelineData({
+  const { episodes, meta, loading, error, careError, loadMore, loadingMore, moreError } = useTimelineData({
     status,
     providerId,
     searchDebounced,
@@ -223,13 +223,23 @@ export function TreatmentPlanGantt() {
             </button>
           ))}
         </div>
-        <div className="flex flex-wrap gap-2 text-xs">
+        {!loading && !error && <div className="flex flex-wrap gap-2 text-xs">
           <span className="px-2 py-1 rounded bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400">
-            {filtered.length} aktív kezelés
+            {filtered.length} {status === 'closed' ? 'lezárt kezelés' : status === 'open' ? 'nyitott kezelés' : 'kezelés'}
+            {meta?.nextOffset != null && ' a betöltött adatokban'}
           </span>
           <span className="px-2 py-1 rounded bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300">{counts.actionNeededIn7d} figyelmet igényel</span>
-        </div>
+        </div>}
       </div>
+      {!loading && !error && meta?.nextOffset != null && (
+        <div className="flex flex-wrap items-center gap-3 text-sm" role="status">
+          <span>Betöltve {episodes.length} / {meta.matchingEpisodes} kezelés. A szűrők és a számlálók a betöltött sorokra vonatkoznak.</span>
+          {moreError && <span role="alert">A további kezeléseket nem sikerült betölteni.</span>}
+          <button type="button" className="btn-secondary" disabled={loadingMore} onClick={loadMore}>
+            {loadingMore ? 'Betöltés…' : moreError ? 'Újrapróbálás' : 'További kezelések'}
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-col gap-2">
         {viewMode !== 'stage' && <Legend />}

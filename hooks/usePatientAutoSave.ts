@@ -5,16 +5,6 @@ import type { ZodType, ZodTypeDef } from 'zod';
 import { Patient, patientSchema } from '@/lib/types';
 import { savePatient, ApiError, TimeoutError } from '@/lib/storage';
 import { logEvent } from '@/lib/event-logger';
-import { formatDateForInput } from '@/lib/dateUtils';
-
-function ensureArray<T = Record<string, unknown>>(val: unknown): T[] {
-  if (Array.isArray(val)) return val as T[];
-  if (typeof val === 'string') {
-    try { const parsed = JSON.parse(val); if (Array.isArray(parsed)) return parsed as T[]; } catch {}
-  }
-  return [];
-}
-
 let Sentry: typeof import('@sentry/nextjs') | null = null;
 if (typeof window !== 'undefined' && process.env.ENABLE_SENTRY === 'true') {
   try {
@@ -45,8 +35,10 @@ export function buildSavePayload(
     if (normalized) normalizedFogak[toothNumber] = normalized;
   }
 
+  // Care status has a separate confirmation path. Never post it as part of a draft.
+  const { halalDatum: _status, ...ordinaryFields } = formData;
   return {
-    ...formData,
+    ...ordinaryFields,
     id: patientId ?? undefined,
     meglevoImplantatumok: implantData,
     meglevoFogak: normalizedFogak,
@@ -98,24 +90,20 @@ function isRetryableError(err: any): boolean {
 
 export interface UsePatientAutoSaveOptions {
   saveScope?: 'profile' | 'documents';
+  pauseAutoSave?: boolean;
   patientId: string | null | undefined;
   currentPatientRef: React.MutableRefObject<Patient | null | undefined>;
   isViewOnly: boolean;
 
   getValues: () => Patient;
-  reset: (values?: any, options?: any) => void;
   trigger: () => Promise<boolean>;
   formValues: Record<string, any>;
   isDirty: boolean;
-  dirtyFields: Record<string, any>;
 
   fogak: Record<string, ToothStatus>;
   implantatumok: Record<string, string>;
   vanBeutalo: boolean;
 
-  setFogak: React.Dispatch<React.SetStateAction<Record<string, ToothStatus>>>;
-  setImplantatumok: React.Dispatch<React.SetStateAction<Record<string, string>>>;
-  setVanBeutalo: React.Dispatch<React.SetStateAction<boolean>>;
   updateCurrentPatient: (patient: Patient | null | undefined) => void;
 
   onSave: (patient: Patient, options?: { source: 'auto' | 'manual' }) => void;
@@ -135,12 +123,14 @@ export interface UsePatientAutoSaveReturn {
   lastSavedAt: Date | null;
   /** Ha az utolsó autosave sikertelen volt, az utolsó hiba. Sikeres mentés nullázza. */
   lastAutoSaveError: Error | null;
-  /** Vannak mentetlen változások (az autosave hiba után dirty maradt). */
+  flushPendingSave: () => Promise<boolean>;
+  resetSaveBaseline: () => void;
   hasUnsavedChanges: boolean;
   performSave: (
     source: 'auto' | 'manual',
     formData: Patient,
-    retryCount?: number
+    retryCount?: number,
+    confirmedDeathDate?: string | null
   ) => Promise<Patient | null>;
   fogakRef: React.MutableRefObject<Record<string, ToothStatus>>;
   implantatumokRef: React.MutableRefObject<Record<string, string>>;
@@ -159,17 +149,12 @@ export function usePatientAutoSave(
     currentPatientRef,
     isViewOnly,
     getValues,
-    reset,
     trigger,
     formValues,
     isDirty,
-    dirtyFields,
     fogak,
     implantatumok,
     vanBeutalo,
-    setFogak,
-    setImplantatumok,
-    setVanBeutalo,
     updateCurrentPatient,
     onSave,
     showToast,
@@ -178,6 +163,7 @@ export function usePatientAutoSave(
     onManualSaveConflict,
     saveValidator = patientSchema,
     saveScope,
+    pauseAutoSave = false,
   } = options;
 
   // ----- State -----
@@ -188,6 +174,7 @@ export function usePatientAutoSave(
   // ----- Sequencing & abort refs -----
   const saveSequenceRef = useRef(0);
   const lastSavedHashRef = useRef<string | null>(null);
+  const lastAttemptedHash = useRef<string | null>(null);
   const autoSaveAbortRef = useRef<AbortController | null>(null);
   const manualSaveAbortRef = useRef<AbortController | null>(null);
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -207,15 +194,23 @@ export function usePatientAutoSave(
     implantatumokRef.current = implantatumok;
     vanBeutaloRef.current = vanBeutalo;
     currentPatientIdRef.current = currentPatientRef.current?.id;
-  }, [fogak, implantatumok, vanBeutalo, currentPatientRef]);
+  }, [fogak, implantatumok, vanBeutalo, currentPatientRef, patientId]);
 
-  // ----- Reset on patient change -----
-  useEffect(() => {
+  const resetSaveBaseline = useCallback(() => {
+    setLastAutoSaveError(null);
+    setLastSavedAt(null);
     lastSavedHashRef.current = null;
+    lastAttemptedHash.current = null;
     saveSequenceRef.current = 0;
     lastSaveSourceRef.current = null;
     lastSaveErrorRef.current = null;
-  }, [patientId, lastSaveErrorRef]);
+  }, [lastSaveErrorRef]);
+
+  useEffect(resetSaveBaseline, [patientId, resetSaveBaseline]);
+
+  const currentPayload = useCallback(() => buildSavePayload(
+    getValues(), fogakRef.current, implantatumokRef.current, vanBeutaloRef.current, currentPatientIdRef.current
+  ), [getValues]);
 
   // Serializes ALL saves so a new one never starts before the previous has
   // fully settled. Without this, two overlapping saves (e.g. typing a beutaló
@@ -231,14 +226,9 @@ export function usePatientAutoSave(
     async (
       source: 'auto' | 'manual',
       formData: Patient,
-      retryCount = 0
+      retryCount = 0,
+      confirmedDeathDate?: string | null
     ): Promise<Patient | null> => {
-      // Manual aborts any in-flight auto-save
-      if (source === 'manual' && autoSaveAbortRef.current) {
-        autoSaveAbortRef.current.abort();
-        autoSaveAbortRef.current = null;
-      }
-
       const abortRef = source === 'auto' ? autoSaveAbortRef : manualSaveAbortRef;
 
       // Cancel previous same-source request
@@ -270,10 +260,17 @@ export function usePatientAutoSave(
           currentPatientIdRef.current
         );
 
+        const submittedHash = stableStringify(payload);
+        lastAttemptedHash.current = submittedHash;
+        if (source === 'manual' && confirmedDeathDate !== undefined) payload.halalDatum = confirmedDeathDate;
         const parsed = saveValidator.safeParse(payload);
         if (!parsed.success) {
           await trigger();
-          if (source === 'auto') return null;
+          if (source === 'auto') {
+            const error = new Error('A mentéshez javítsa a jelölt mezőket.');
+            setLastAutoSaveError(error);
+            return null;
+          }
           const msg = parsed.error.errors
             .map((e) => `${e.path.join('.')}: ${e.message}`)
             .join('; ');
@@ -283,10 +280,7 @@ export function usePatientAutoSave(
         const validatedPayload = parsed.data;
 
         // Hash-based skip for auto-save only
-        if (source === 'auto') {
-          const hash = stableStringify(validatedPayload);
-          if (lastSavedHashRef.current === hash) return null;
-        }
+        if (source === 'auto' && lastSavedHashRef.current === submittedHash) return null;
 
         const payloadWithUpdatedAt = {
           ...validatedPayload,
@@ -298,6 +292,7 @@ export function usePatientAutoSave(
           signal: controller.signal,
           source,
           scope: saveScope,
+          ...(confirmedDeathDate !== undefined && { confirmedDeathDate }),
         });
 
         // Stale response guard
@@ -308,17 +303,10 @@ export function usePatientAutoSave(
 
         // Update state
         updateCurrentPatient(saved);
-        // Csak BEkapcsoljuk a „Van beutaló?" togglet, ha mentett adat van —
-        // soha nem kapcsoljuk KI automatikusan, különben egy üres mezővel
-        // lefutó mentés összecsukná a szekciót, és a felhasználó épp begépelt
-        // értéke eltűnne. A kikapcsolás csak kézi (onVanBeutaloChange) lehet.
-        setVanBeutalo(prev => prev || !!(saved.beutaloOrvos || saved.beutaloIntezmeny));
-        if (saved.meglevoImplantatumok) setImplantatumok(saved.meglevoImplantatumok);
-        if (saved.meglevoFogak)
-          setFogak(saved.meglevoFogak as Record<string, ToothStatus>);
-
-        // Update hash
-        lastSavedHashRef.current = stableStringify(validatedPayload);
+        currentPatientIdRef.current = saved.id;
+        // Compare future changes against the submitted snapshot. Do not copy
+        // a slow response over a more recent edit, including graph or implant state.
+        lastSavedHashRef.current = submittedHash;
         lastSaveSourceRef.current = source;
         setLastSavedAt(new Date());
         setLastAutoSaveError(null);
@@ -334,32 +322,6 @@ export function usePatientAutoSave(
         });
 
         onSave(saved, { source });
-
-        // Manual save: reset form dirty state
-        if (source === 'manual') {
-          const resetData = {
-            ...saved,
-            szuletesiDatum: formatDateForInput(saved.szuletesiDatum),
-            mutetIdeje: formatDateForInput(saved.mutetIdeje),
-            felvetelDatuma: formatDateForInput(saved.felvetelDatuma),
-            kezelesiTervFelso:
-              ensureArray(saved.kezelesiTervFelso).map((item) => ({
-                ...item,
-                tervezettAtadasDatuma: formatDateForInput(item.tervezettAtadasDatuma as string | null | undefined),
-              })),
-            kezelesiTervAlso:
-              ensureArray(saved.kezelesiTervAlso).map((item) => ({
-                ...item,
-                tervezettAtadasDatuma: formatDateForInput(item.tervezettAtadasDatuma as string | null | undefined),
-              })),
-            kezelesiTervArcotErinto:
-              ensureArray(saved.kezelesiTervArcotErinto).map((item) => ({
-                ...item,
-                tervezettAtadasDatuma: formatDateForInput(item.tervezettAtadasDatuma as string | null | undefined),
-              })),
-          };
-          reset(resetData, { keepDirty: false, keepDefaultValues: false });
-        }
 
         return saved;
       } catch (err: any) {
@@ -391,13 +353,15 @@ export function usePatientAutoSave(
             onAutoSaveConflict(err);
             return null;
           } else {
+            lastSaveErrorRef.current = err;
             onManualSaveConflict(err);
             throw err;
           }
         }
 
-        // Retry logic
-        if (retryCount < 2 && isRetryableError(err)) {
+        // A lost POST response could already have created a patient. Only
+        // replay updates that target a known record and carry its lock token.
+        if (currentPatientIdRef.current && currentPatientRef.current?.updatedAt && retryCount < 2 && isRetryableError(err)) {
           const delay = 1000 * (retryCount + 1);
           console.warn(
             `Save (${source}) failed, retrying (${retryCount + 1}/2) after ${delay}ms...`,
@@ -408,7 +372,7 @@ export function usePatientAutoSave(
           if (source === 'auto') {
             return performSaveInner('auto', getValues(), retryCount + 1);
           }
-          return performSaveInner('manual', formData, retryCount + 1);
+          return performSaveInner('manual', formData, retryCount + 1, confirmedDeathDate);
         }
 
         // Final failure telemetry
@@ -478,74 +442,64 @@ export function usePatientAutoSave(
       onAutoSaveConflict,
       onManualSaveConflict,
       onSave,
-      reset,
       saveValidator,
       saveScope,
-      setFogak,
-      setImplantatumok,
-      setVanBeutalo,
       showToast,
       trigger,
       updateCurrentPatient,
     ]
   );
 
-  // Public entry point. Every save (auto AND manual) is chained one-after-
-  // another so each reads the freshest `updatedAt` and can never collide with
-  // its predecessor. A manual save additionally aborts any in-flight auto-save
-  // up front so the chain drains immediately (the user shouldn't wait on a
-  // background autosave).
+  // Do not abort a write that may already have committed. The next save
+  // needs the acknowledged token, including when leaving a profile tab.
   const performSave = useCallback(
     (
       source: 'auto' | 'manual',
       formData: Patient,
-      retryCount = 0
+      retryCount = 0,
+      confirmedDeathDate?: string | null
     ): Promise<Patient | null> => {
-      if (source === 'manual' && autoSaveAbortRef.current) {
-        autoSaveAbortRef.current.abort();
-        autoSaveAbortRef.current = null;
-      }
+      if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
       const next = saveChainRef.current
         .catch(() => {})
-        .then(() => performSaveInner(source, formData, retryCount));
+        .then(() => performSaveInner(source, formData, retryCount, confirmedDeathDate));
       saveChainRef.current = next.catch(() => {});
       return next;
     },
     [performSaveInner]
   );
 
-  // ----- Auto-save debounce effect -----
+  // RHF compares with the initial load. After the first save, compare with
+  // the last request the server acknowledged, including a return to the initial value.
+  const dirtyHash = useMemo(() => stableStringify(buildSavePayload(
+    formValues as Patient, fogak, implantatumok, vanBeutalo, patientId
+  )), [formValues, fogak, implantatumok, vanBeutalo, patientId]);
+  const hasUnsavedChanges = !isViewOnly && (lastSavedHashRef.current === null
+    ? isDirty
+    : dirtyHash !== lastSavedHashRef.current);
 
-  const dirtyTopKeys = useMemo(() => {
-    if (!isDirty) return [];
-    return Object.keys(dirtyFields).filter((k) => !!(dirtyFields as any)[k]);
-  }, [isDirty, dirtyFields]);
-
-  const dirtyHash = useMemo(() => {
-    if (!isDirty) return null;
-    const snap: any = {};
-    for (const k of dirtyTopKeys) snap[k] = (formValues as any)[k];
-    return stableStringify(snap);
-  }, [isDirty, dirtyTopKeys, formValues]);
+  const flushPendingSave = useCallback(async () => {
+    if (!patientId || isViewOnly) return true;
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    await saveChainRef.current;
+    const matchesSaved = () => lastSavedHashRef.current !== null
+      && stableStringify(currentPayload()) === lastSavedHashRef.current;
+    if (matchesSaved() || (lastSavedHashRef.current === null && !isDirty)) return true;
+    if (lastSaveErrorRef.current && lastAttemptedHash.current === stableStringify(currentPayload())) return false;
+    const saved = await performSave('auto', getValues());
+    return !!saved && matchesSaved();
+  }, [patientId, isViewOnly, currentPayload, isDirty, performSave, getValues, lastSaveErrorRef]);
 
   useEffect(() => {
-    if (isViewOnly) return;
-    if (!patientId) return;
-    if (!isDirty) return;
-    if (!dirtyHash) return;
-
-    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-
+    if (!patientId || !hasUnsavedChanges || savingSource || pauseAutoSave) return;
+    if (lastAttemptedHash.current === dirtyHash && (lastSaveErrorRef.current || lastAutoSaveError)) return;
     saveTimeoutRef.current = setTimeout(() => {
-      performSave('auto', getValues()).catch(() => {
-        // Errors handled in performSave
-      });
+      performSave('auto', getValues()).catch(() => {});
     }, 1000);
-
     return () => {
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     };
-  }, [patientId, dirtyHash, fogak, implantatumok, vanBeutalo, isViewOnly, isDirty, performSave, getValues]);
+  }, [patientId, dirtyHash, hasUnsavedChanges, savingSource, pauseAutoSave, performSave, getValues, lastSaveErrorRef, lastAutoSaveError]);
 
   // ----- Cleanup on unmount -----
   useEffect(() => {
@@ -556,23 +510,13 @@ export function usePatientAutoSave(
     };
   }, []);
 
-  // ----- Unsaved changes guard (beforeunload) -----
-  const hasUnsavedChanges = lastAutoSaveError !== null && isDirty;
-
-  useEffect(() => {
-    if (!hasUnsavedChanges) return;
-    const handler = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-    };
-    window.addEventListener('beforeunload', handler);
-    return () => window.removeEventListener('beforeunload', handler);
-  }, [hasUnsavedChanges]);
-
   return {
     savingSource,
     lastSavedAt,
     lastAutoSaveError,
     hasUnsavedChanges,
+    flushPendingSave,
+    resetSaveBaseline,
     performSave,
     fogakRef,
     implantatumokRef,

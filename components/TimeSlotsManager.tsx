@@ -1,13 +1,19 @@
 'use client';
 
-import { useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
+import { useModalA11y } from '@/hooks/useModalA11y';
 import { Calendar, Plus, Trash2, Edit2, Clock, X, ChevronDown, ChevronUp, ArrowUp, ArrowDown, ChevronLeft, ChevronRight, Globe } from 'lucide-react';
 import { formatDateTime, digitsOnly } from '@/lib/dateUtils';
 import { DateTimePicker } from './DateTimePicker';
 import { MobileTable } from './mobile/MobileTable';
 import { MobileKeyValueGrid } from './mobile/MobileKeyValueGrid';
-import { useTimeSlots } from '@/hooks/useTimeSlots';
-import type { TimeSlot, SortField, AppointmentType, SlotPurpose } from '@/hooks/useTimeSlots';
+import { getAppointmentTypeLabel, APPOINTMENT_TYPE_OPTIONS } from '@/lib/appointment-constants';
+import { getAppointmentStatusDisplay } from '@/lib/appointment-status-display';
+import { canCancelAppointment, canMoveAppointment, visitDuration } from '@/lib/appointment-actions';
+import { appointmentDateLabel } from '@/lib/appointment-date-label';
+import { NotificationNotice } from './appointments/NotificationNotice';
+import { canSelectSlot, useTimeSlots } from '@/hooks/useTimeSlots';
+import type { AppointmentInfo, TimeSlot, SortField, AppointmentType, SlotPurpose } from '@/hooks/useTimeSlots';
 
 const PURPOSE_LABELS: Record<string, string> = {
   consult: 'Konzultáció',
@@ -50,6 +56,74 @@ function SlotSourceBadge({ source }: { source?: string | null }) {
   );
 }
 
+function slotDescription(slot: TimeSlot, duration = slot.durationMinutes) {
+  return [
+    formatDateTime(slot.startTime), slot.dentistName || slot.userEmail || 'Orvos nincs megadva',
+    slot.cim || '1088 Budapest, Szentkirályi utca 47', slot.teremszam ? `${slot.teremszam}. terem` : 'Terem nincs megadva',
+    `${visitDuration(duration)} perc`,
+  ].join(' · ');
+}
+
+function SlotBookingDetails({ appointment }: { appointment: AppointmentInfo }) {
+  const status = appointment.appointmentStatus ? getAppointmentStatusDisplay(appointment.appointmentStatus).label
+    : appointment.approvalStatus === 'pending' ? 'Jóváhagyásra vár' : 'Lefoglalva';
+  return (
+    <div className="pt-1 text-xs border-t border-gray-200 dark:border-gray-800">
+      <div>Típus: {getAppointmentTypeLabel(appointment.appointmentType) || 'Nincs típus'}</div>
+      <div className="font-medium">{status}</div>
+      {appointment.patientDeceased && <p>Lezárt ellátás. Elhunyt betegnek új időpont nem foglalható.</p>}
+    </div>
+  );
+}
+
+function SlotPagination({ label, count, page, total, onPage }: {
+  label: string; count: number; page: number; total: number; onPage: (page: number) => void;
+}) {
+  if (total < 2) return null;
+  const first = Math.max(1, Math.min(page - 2, total - 4));
+  return (
+    <nav aria-label={label} className="mt-4 flex flex-wrap items-center justify-between gap-2">
+      <span className="text-sm">{page}. oldal / {total} · {count} időpont</span>
+      <div className="flex items-center gap-1">
+        <button type="button" className="btn-secondary !p-2" aria-label="Előző oldal" onClick={() => onPage(page - 1)} disabled={page === 1}>
+          <ChevronLeft className="w-4 h-4" />
+        </button>
+        {Array.from({ length: Math.min(total, 5) }, (_, index) => first + index).map(n => (
+          <button type="button" key={n} aria-current={page === n ? 'page' : undefined} onClick={() => onPage(n)}
+            className={`${page === n ? 'btn-primary' : 'btn-secondary'} !px-2 !py-1.5`}>{n}</button>
+        ))}
+        <button type="button" className="btn-secondary !p-2" aria-label="Következő oldal" onClick={() => onPage(page + 1)} disabled={page === total}>
+          <ChevronRight className="w-4 h-4" />
+        </button>
+      </div>
+    </nav>
+  );
+}
+
+function SlotDialog({ title, onClose, busy, children }: {
+  title: string; onClose: () => void; busy: boolean; children: ReactNode;
+}) {
+  const titleId = useId();
+  const ref = useModalA11y({ onClose: busy ? undefined : onClose });
+  return (
+    <div className="fixed inset-0 !m-0 bg-black/50 flex items-center justify-center z-[70] p-3">
+      <div role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={busy} tabIndex={-1} ref={ref}
+        className="bg-white dark:bg-gray-900 rounded-lg p-4 sm:p-6 max-w-md w-full max-h-[90dvh] overflow-y-auto break-words">
+        <div className="flex justify-between items-center mb-4">
+          <h3 id={titleId} className="text-xl font-bold text-gray-900 dark:text-gray-100">{title}</h3>
+          <button type="button" onClick={onClose} disabled={busy} aria-label="Bezárás"
+            className="p-2 text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+        <fieldset disabled={busy} className="min-w-0">
+          {children}
+        </fieldset>
+      </div>
+    </div>
+  );
+}
+
 export function TimeSlotsManager() {
   // ── Hook: all data, filtering, sorting, pagination, CRUD ─────────
   const ts = useTimeSlots();
@@ -77,6 +151,11 @@ export function TimeSlotsManager() {
 
   const [showBulkEditModal, setShowBulkEditModal] = useState(false);
   const [bulkAppointmentType, setBulkAppointmentType] = useState<AppointmentType | null>(null);
+
+  const [savingEdit, setSavingEdit] = useState(false);
+  const closeBulk = () => { setShowBulkEditModal(false); setBulkAppointmentType(null); };
+  const closeType = () => { setEditingAppointmentType(null); setNewAppointmentType(null); };
+  const closeMove = () => { setModifyingAppointment(null); setNewTimeSlotId(''); };
 
   // ── Thin wrappers around hook CRUD (manage modal state) ───────────
 
@@ -107,25 +186,32 @@ export function TimeSlotsManager() {
   };
 
   const handleSaveModification = async () => {
-    if (!modifyingAppointment || !newTimeSlotId) {
+    if (!modifyingAppointment || !newTimeSlotId || !replacement || !oldVisit) {
       alert('Kérjük, válasszon új időpontot!');
       return;
     }
 
-    const success = await ts.modifyAppointment(modifyingAppointment.appointmentId, newTimeSlotId);
-    if (success) {
-      setModifyingAppointment(null);
-      setNewTimeSlotId('');
+    if (!confirm([
+      `Biztosan módosítja a foglalást? ${oldVisit.patientName || 'Név nélküli beteg'}`,
+      oldSlot ? slotDescription(oldSlot, oldVisit.durationMinutes) : formatDateTime(modifyingAppointment.startTime),
+      '→ ' + slotDescription(replacement, oldVisit.durationMinutes),
+    ].join('\n'))) return;
+    setSavingEdit(true);
+    try {
+      if (await ts.modifyAppointment(modifyingAppointment.appointmentId, newTimeSlotId)) closeMove();
+    } finally {
+      setSavingEdit(false);
     }
   };
 
   const handleSaveAppointmentType = async () => {
     if (!editingAppointmentType) return;
 
-    const success = await ts.updateAppointmentType(editingAppointmentType.appointmentId, newAppointmentType);
-    if (success) {
-      setEditingAppointmentType(null);
-      setNewAppointmentType(null);
+    setSavingEdit(true);
+    try {
+      if (await ts.updateAppointmentType(editingAppointmentType.appointmentId, newAppointmentType)) closeType();
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -143,9 +229,13 @@ export function TimeSlotsManager() {
 
   // ── Derived: available slots for the modification dropdown ────────
 
-  const availableSlotsForModification = ts.availableFutureSlots.filter(
-    s => !modifyingAppointment || s.id !== modifyingAppointment.timeSlotId
+  const oldSlot = ts.timeSlots.find(s => s.id === modifyingAppointment?.timeSlotId);
+  const oldVisit = oldSlot && ts.appointments[oldSlot.id];
+  const availableSlotsForModification = ts.availableFutureSlots.filter(s =>
+    s.id !== oldSlot?.id && (!oldVisit?.isRecallLinked || !s.slotPurpose ||
+      s.slotPurpose === 'control' || s.slotPurpose === 'flexible')
   );
+  const replacement = availableSlotsForModification.find(s => s.id === newTimeSlotId);
 
   // ── Sort header renderer ──────────────────────────────────────────
 
@@ -174,12 +264,22 @@ export function TimeSlotsManager() {
 
   // ── Loading state ─────────────────────────────────────────────────
 
+  const noticePanel = <NotificationNotice notice={ts.notice} dismiss={() => ts.setNotice(null)} />;
   if (ts.loading) {
     return (
       <div className="card text-center py-8">
+        {noticePanel}
         <p className="text-gray-500 dark:text-gray-400">Betöltés...</p>
       </div>
     );
+  }
+
+  if (ts.loadError) {
+    return <div className="card">
+      {noticePanel}
+      <p role="alert">Az időpontok betöltése nem sikerült.</p>
+      <button onClick={ts.refresh} className="ml-3 btn-secondary">Újrapróbálás</button>
+    </div>;
   }
 
   // ── Table renderer ────────────────────────────────────────────────
@@ -189,7 +289,7 @@ export function TimeSlotsManager() {
       return null;
     }
 
-    const bookedSlotsInTable = slots.filter(s => s.status === 'booked' && ts.appointments[s.id]);
+    const bookedSlotsInTable = slots.filter(s => canSelectSlot(s, ts.appointments[s.id]));
     const allSelected = bookedSlotsInTable.length > 0 &&
                         bookedSlotsInTable.every(s => ts.selectedAppointmentIds.has(ts.appointments[s.id].id));
 
@@ -202,7 +302,7 @@ export function TimeSlotsManager() {
               checked={allSelected}
               onChange={() => ts.selectAllAppointments(slots)}
               className="form-checkbox"
-              title="Összes kijelölése"
+              aria-label="Összes kijelölése"
             />
           )}
         </th>
@@ -227,9 +327,10 @@ export function TimeSlotsManager() {
       return (
         <>
           <td className="px-4 py-4 whitespace-nowrap">
-            {slot.status === 'booked' && appointment ? (
+            {appointment && canSelectSlot(slot, appointment) ? (
               <input
                 type="checkbox"
+                aria-label={`Kijelölés · ${appointment.patientName || "Név nélküli beteg"} · ${formatDateTime(slot.startTime)}`}
                 checked={ts.selectedAppointmentIds.has(appointment.id)}
                 onChange={() => ts.toggleAppointmentSelection(appointment.id)}
                 className="form-checkbox"
@@ -243,13 +344,14 @@ export function TimeSlotsManager() {
             <div className="flex items-center">
               <Clock className={`w-4 h-4 mr-2 ${isPast ? 'text-gray-400 dark:text-gray-500' : 'text-gray-400 dark:text-gray-500'}`} />
               <span className={`text-sm ${isPast ? 'text-gray-500 dark:text-gray-400' : 'text-gray-900 dark:text-gray-100'}`}>
-                {formatDateTime(slot.startTime)}
+                {appointmentDateLabel({ startTime: slot.startTime, timePrecision: appointment?.timePrecision, occurredOn: appointment?.occurredOn })}
               </span>
             </div>
           </td>
           <td className="px-4 py-4 whitespace-nowrap">
             {slot.status === 'available' ? (
               <select
+                aria-label={`Időpont célja · ${slotDescription(slot)}`}
                 value={slot.slotPurpose || ''}
                 onChange={(e) => {
                   const val = e.target.value as SlotPurpose | '';
@@ -320,19 +422,10 @@ export function TimeSlotsManager() {
                     {appointment.bookedBy}
                   </div>
                 </div>
-                {appointment.appointmentType && (
-                  <div className="pt-1 border-t border-gray-200 dark:border-gray-800">
-                    <span className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Típus:</span>
-                    <div className={`text-xs mt-0.5 ${isPast ? 'text-gray-500 dark:text-gray-400' : 'text-gray-700 dark:text-gray-300'}`}>
-                      {appointment.appointmentType === 'elso_konzultacio' && 'Első konzultáció'}
-                      {appointment.appointmentType === 'munkafazis' && 'Munkafázis'}
-                      {appointment.appointmentType === 'kontroll' && 'Kontroll'}
-                    </div>
-                  </div>
-                )}
+                <SlotBookingDetails appointment={appointment} />
               </div>
             ) : slot.status === 'booked' ? (
-              <span className={`text-sm ${isPast ? 'text-gray-500 dark:text-gray-400' : 'text-gray-500 dark:text-gray-400'}`}>Lefoglalva (adatok betöltése...)</span>
+              <span className={`text-sm ${isPast ? 'text-gray-500 dark:text-gray-400' : 'text-gray-500 dark:text-gray-400'}`}>Nincs aktív foglalási adat</span>
             ) : (
               <span className={`text-sm ${isPast ? 'text-gray-400 dark:text-gray-500' : 'text-gray-400 dark:text-gray-500'}`}>-</span>
             )}
@@ -348,8 +441,9 @@ export function TimeSlotsManager() {
                   <Trash2 className="w-4 h-4" />
                 </button>
               )}
-              {slot.status === 'booked' && appointment && (
+              {appointment && canCancelAppointment({ ...appointment, startTime: slot.startTime }) && (
                 <>
+                  {!appointment.isRecallLinked && (
                   <button
                     onClick={() => {
                       setEditingAppointmentType({ appointmentId: appointment.id, currentType: appointment.appointmentType || null });
@@ -361,6 +455,8 @@ export function TimeSlotsManager() {
                     <Edit2 className="w-3 h-3" />
                     <span className="hidden sm:inline">Típus</span>
                   </button>
+                  )}
+                  {canMoveAppointment({ ...appointment, startTime: slot.startTime }) && (
                   <button
                     onClick={() => {
                       setModifyingAppointment({ appointmentId: appointment.id, timeSlotId: slot.id, startTime: slot.startTime });
@@ -372,6 +468,7 @@ export function TimeSlotsManager() {
                     <Edit2 className="w-4 h-4" />
                     <span className="hidden sm:inline">Módosítás</span>
                   </button>
+                  )}
                   <button
                     onClick={() => ts.cancelAppointment(appointment.id)}
                     className={`${isPast ? 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200' : 'text-red-600 dark:text-red-300 hover:text-red-900'} flex items-center gap-1 mobile-touch-target`}
@@ -412,7 +509,7 @@ export function TimeSlotsManager() {
             <div className="flex items-center gap-2 flex-1 min-w-0">
               <Clock className={`w-4 h-4 flex-shrink-0 ${isPast ? 'text-gray-400 dark:text-gray-500' : 'text-gray-400 dark:text-gray-500'}`} />
               <h3 className={`text-base font-semibold ${isPast ? 'text-gray-500 dark:text-gray-400' : 'text-gray-900 dark:text-gray-100'} truncate`}>
-                {formatDateTime(slot.startTime)}
+                {appointmentDateLabel({ startTime: slot.startTime, timePrecision: appointment?.timePrecision, occurredOn: appointment?.occurredOn })}
               </h3>
             </div>
             <div className="flex-shrink-0 ml-2">
@@ -454,16 +551,7 @@ export function TimeSlotsManager() {
                     {appointment.bookedBy}
                   </div>
                 </div>
-                {appointment.appointmentType && (
-                  <div className="pt-1 border-t border-gray-200 dark:border-gray-800">
-                    <span className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Típus:</span>
-                    <div className={`text-xs mt-0.5 ${isPast ? 'text-gray-500 dark:text-gray-400' : 'text-gray-700 dark:text-gray-300'}`}>
-                      {appointment.appointmentType === 'elso_konzultacio' && 'Első konzultáció'}
-                      {appointment.appointmentType === 'munkafazis' && 'Munkafázis'}
-                      {appointment.appointmentType === 'kontroll' && 'Kontroll'}
-                    </div>
-                  </div>
-                )}
+                <SlotBookingDetails appointment={appointment} />
               </div>
             </div>
           )}
@@ -480,8 +568,9 @@ export function TimeSlotsManager() {
                 Törlés
               </button>
             )}
-            {slot.status === 'booked' && appointment && (
+            {appointment && canCancelAppointment({ ...appointment, startTime: slot.startTime }) && (
               <>
+                {!appointment.isRecallLinked && (
                 <button
                   onClick={() => {
                     setEditingAppointmentType({ appointmentId: appointment.id, currentType: appointment.appointmentType || null });
@@ -494,6 +583,8 @@ export function TimeSlotsManager() {
                   <Edit2 className="w-4 h-4" />
                   Típus módosítása
                 </button>
+                )}
+                {canMoveAppointment({ ...appointment, startTime: slot.startTime }) && (
                 <button
                   onClick={() => {
                     setModifyingAppointment({ appointmentId: appointment.id, timeSlotId: slot.id, startTime: slot.startTime });
@@ -506,6 +597,7 @@ export function TimeSlotsManager() {
                   <Edit2 className="w-4 h-4" />
                   Időpont módosítása
                 </button>
+                )}
                 <button
                   onClick={() => ts.cancelAppointment(appointment.id)}
                   className={`w-full btn-secondary flex items-center justify-center gap-2 mobile-touch-target ${
@@ -542,184 +634,141 @@ export function TimeSlotsManager() {
 
   return (
     <div className="space-y-4">
+      {noticePanel}
       {/* Bulk Edit Modal */}
       {showBulkEditModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white dark:bg-gray-900 rounded-lg p-6 max-w-md w-full mx-4">
-            <div className="flex justify-between items-center mb-4">
-              <h3 className="text-xl font-bold text-gray-900 dark:text-gray-100">Tömeges módosítás</h3>
-              <button
-                onClick={() => {
-                  setShowBulkEditModal(false);
-                  setBulkAppointmentType(null);
-                }}
-                className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300"
+        <SlotDialog title="Tömeges módosítás" busy={ts.isBulkUpdating} onClose={closeBulk}>
+          <div className="space-y-4">
+            <div>
+              <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+                <strong>{ts.selectedAppointmentIds.size} időpont</strong> kijelölve
+              </p>
+            </div>
+            <div>
+              <label htmlFor="slot-bulk-type" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                Időpont típusa
+              </label>
+              <select id="slot-bulk-type"
+                value={bulkAppointmentType || ''}
+                onChange={(e) => setBulkAppointmentType(e.target.value as AppointmentType || null)}
+                className="form-input w-full"
               >
-                <X className="w-5 h-5" />
+                <option value="">Nincs megadva</option>
+                {APPOINTMENT_TYPE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+            </div>
+            <div className="flex flex-wrap gap-2 justify-end">
+              <button
+                onClick={closeBulk}
+                className="btn-secondary"
+                disabled={ts.isBulkUpdating}
+              >
+                Mégse
+              </button>
+              <button
+                onClick={handleBulkUpdateAppointmentType}
+                disabled={ts.isBulkUpdating}
+                className="btn-primary"
+              >
+                {ts.isBulkUpdating ? 'Módosítás...' : `Módosítás (${ts.selectedAppointmentIds.size})`}
               </button>
             </div>
-            <div className="space-y-4">
-              <div>
-                <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-                  <strong>{ts.selectedAppointmentIds.size} időpont</strong> kijelölve
-                </p>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Időpont típusa
-                </label>
-                <select
-                  value={bulkAppointmentType || ''}
-                  onChange={(e) => setBulkAppointmentType(e.target.value as AppointmentType || null)}
-                  className="form-input w-full"
-                >
-                  <option value="">Nincs megadva</option>
-                  <option value="elso_konzultacio">Első konzultáció</option>
-                  <option value="munkafazis">Munkafázis</option>
-                  <option value="kontroll">Kontroll</option>
-                </select>
-              </div>
-              <div className="flex gap-2 justify-end">
-                <button
-                  onClick={() => {
-                    setShowBulkEditModal(false);
-                    setBulkAppointmentType(null);
-                  }}
-                  className="btn-secondary"
-                  disabled={ts.isBulkUpdating}
-                >
-                  Mégse
-                </button>
-                <button
-                  onClick={handleBulkUpdateAppointmentType}
-                  disabled={ts.isBulkUpdating}
-                  className="btn-primary"
-                >
-                  {ts.isBulkUpdating ? 'Módosítás...' : `Módosítás (${ts.selectedAppointmentIds.size})`}
-                </button>
-              </div>
-            </div>
           </div>
-        </div>
+        </SlotDialog>
       )}
       {/* Appointment Type Edit Modal */}
       {editingAppointmentType && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white dark:bg-gray-900 rounded-lg p-6 max-w-md w-full mx-4">
-            <div className="flex justify-between items-center mb-4">
-              <h3 className="text-xl font-bold text-gray-900 dark:text-gray-100">Időpont típusa módosítása</h3>
-              <button
-                onClick={() => {
-                  setEditingAppointmentType(null);
-                  setNewAppointmentType(null);
-                }}
-                className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300"
+        <SlotDialog title="Időpont típusának módosítása" busy={savingEdit} onClose={closeType}>
+          <div className="space-y-4">
+            <div>
+              <label htmlFor="slot-visit-type" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                Időpont típusa
+              </label>
+              <select id="slot-visit-type"
+                value={newAppointmentType || ''}
+                onChange={(e) => setNewAppointmentType(e.target.value as AppointmentType || null)}
+                className="form-input w-full"
               >
-                <X className="w-5 h-5" />
+                <option value="">Nincs megadva</option>
+                {APPOINTMENT_TYPE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+            </div>
+            <div className="flex flex-wrap gap-2 justify-end">
+              <button
+                onClick={closeType}
+                className="btn-secondary"
+              >
+                Mégse
+              </button>
+              <button
+                onClick={handleSaveAppointmentType}
+                className="btn-primary"
+              >
+                Mentés
               </button>
             </div>
-            <div className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Időpont típusa
-                </label>
-                <select
-                  value={newAppointmentType || ''}
-                  onChange={(e) => setNewAppointmentType(e.target.value as AppointmentType || null)}
-                  className="form-input w-full"
-                >
-                  <option value="">Nincs megadva</option>
-                  <option value="elso_konzultacio">Első konzultáció</option>
-                  <option value="munkafazis">Munkafázis</option>
-                  <option value="kontroll">Kontroll</option>
-                </select>
-              </div>
-              <div className="flex gap-2 justify-end">
-                <button
-                  onClick={() => {
-                    setEditingAppointmentType(null);
-                    setNewAppointmentType(null);
-                  }}
-                  className="btn-secondary"
-                >
-                  Mégse
-                </button>
-                <button
-                  onClick={handleSaveAppointmentType}
-                  className="btn-primary"
-                >
-                  Mentés
-                </button>
-              </div>
-            </div>
           </div>
-        </div>
+        </SlotDialog>
       )}
       {/* Modification Modal */}
       {modifyingAppointment && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-          <div className="bg-white dark:bg-gray-900 rounded-lg p-6 max-w-md w-full mx-4">
-            <div className="flex justify-between items-center mb-4">
-              <h3 className="text-xl font-bold text-gray-900 dark:text-gray-100">Időpont módosítása</h3>
-              <button
-                onClick={() => {
-                  setModifyingAppointment(null);
-                  setNewTimeSlotId('');
-                }}
-                className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300"
+        <SlotDialog title="Időpont módosítása" busy={savingEdit} onClose={closeMove}>
+          <div className="space-y-4">
+            <div>
+              <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+                <strong>Páciens:</strong> {oldVisit?.patientName || 'Név nélküli beteg'}<br />
+                <strong>Jelenlegi időpont:</strong> {oldSlot ? slotDescription(oldSlot, oldVisit?.durationMinutes) : formatDateTime(modifyingAppointment.startTime)}
+              </p>
+            </div>
+            <div>
+              <label htmlFor="slot-replacement" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                Új időpont
+              </label>
+              <select id="slot-replacement"
+                aria-label="Új időpont"
+                value={newTimeSlotId}
+                onChange={(e) => setNewTimeSlotId(e.target.value)}
+                className="form-input w-full"
               >
-                <X className="w-5 h-5" />
+                <option value="">Válasszon új időpontot...</option>
+                {availableSlotsForModification.map((slot) => (
+                  <option key={slot.id} value={slot.id}>
+                    {slotDescription(slot)}
+                  </option>
+                ))}
+              </select>
+              {replacement && (
+                <div className="mt-2 text-sm" role="status">
+                  <strong>Új időpont:</strong> {slotDescription(replacement, oldVisit?.durationMinutes)}
+                  {oldSlot?.userEmail !== replacement.userEmail && <p className="font-semibold">A kezelőorvos is változik.</p>}
+                  {oldVisit?.durationMinutes && visitDuration(replacement.durationMinutes) !== oldVisit.durationMinutes && (
+                    <p>Az idősáv {visitDuration(replacement.durationMinutes)} perces. A vizit időtartama változatlan.</p>
+                  )}
+                </div>
+              )}
+              {availableSlotsForModification.length === 0 && (
+                <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
+                  Jelenleg nincs elérhető szabad időpont.
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2 justify-end">
+              <button
+                onClick={closeMove}
+                className="btn-secondary"
+              >
+                Mégse
+              </button>
+              <button
+                onClick={handleSaveModification}
+                disabled={!replacement || !oldVisit}
+                className="btn-primary"
+              >
+                Módosítás mentése
               </button>
             </div>
-            <div className="space-y-4">
-              <div>
-                <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-                  <strong>Jelenlegi időpont:</strong> {formatDateTime(modifyingAppointment.startTime)}
-                </p>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Új időpont
-                </label>
-                <select
-                  value={newTimeSlotId}
-                  onChange={(e) => setNewTimeSlotId(e.target.value)}
-                  className="form-input w-full"
-                >
-                  <option value="">Válasszon új időpontot...</option>
-                  {availableSlotsForModification.map((slot) => (
-                    <option key={slot.id} value={slot.id}>
-                      {formatDateTime(slot.startTime)}
-                    </option>
-                  ))}
-                </select>
-                {availableSlotsForModification.length === 0 && (
-                  <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
-                    Jelenleg nincs elérhető szabad időpont.
-                  </p>
-                )}
-              </div>
-              <div className="flex gap-2 justify-end">
-                <button
-                  onClick={() => {
-                    setModifyingAppointment(null);
-                    setNewTimeSlotId('');
-                  }}
-                  className="btn-secondary"
-                >
-                  Mégse
-                </button>
-                <button
-                  onClick={handleSaveModification}
-                  disabled={!newTimeSlotId}
-                  className="btn-primary"
-                >
-                  Módosítás mentése
-                </button>
-              </div>
-            </div>
           </div>
-        </div>
+        </SlotDialog>
       )}
       <div className="flex justify-between items-center">
         <h3 className="text-xl font-bold text-gray-900 dark:text-gray-100">Szabad időpontok kezelése</h3>
@@ -740,10 +789,10 @@ export function TimeSlotsManager() {
       {/* Szűrők */}
       <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
         <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+          <label htmlFor="slot-address" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
             Cím
           </label>
-          <select
+          <select id="slot-address"
             value={ts.filterCim}
             onChange={(e) => ts.setFilterCim(e.target.value)}
             className="form-input w-full"
@@ -755,10 +804,10 @@ export function TimeSlotsManager() {
           </select>
         </div>
         <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+          <label htmlFor="slot-room" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
             Teremszám
           </label>
-          <select
+          <select id="slot-room"
             value={ts.filterTeremszam}
             onChange={(e) => ts.setFilterTeremszam(e.target.value)}
             className="form-input w-full"
@@ -770,10 +819,10 @@ export function TimeSlotsManager() {
           </select>
         </div>
         <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+          <label htmlFor="slot-dentist" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
             Fogpótlástanász
           </label>
-          <select
+          <select id="slot-dentist"
             value={ts.filterDentistName}
             onChange={(e) => ts.setFilterDentistName(e.target.value)}
             className="form-input w-full"
@@ -785,10 +834,10 @@ export function TimeSlotsManager() {
           </select>
         </div>
         <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+          <label htmlFor="slot-status" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
             Státusz
           </label>
-          <select
+          <select id="slot-status"
             value={ts.filterStatus}
             onChange={(e) => ts.setFilterStatus(e.target.value as 'all' | 'available' | 'booked')}
             className="form-input w-full"
@@ -799,10 +848,10 @@ export function TimeSlotsManager() {
           </select>
         </div>
         <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+          <label htmlFor="slot-type" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
             Időpont típusa
           </label>
-          <select
+          <select id="slot-type"
             value={ts.filterAppointmentType === null ? 'null' : ts.filterAppointmentType}
             onChange={(e) => {
               const value = e.target.value;
@@ -815,9 +864,7 @@ export function TimeSlotsManager() {
             className="form-input w-full"
           >
             <option value="all">Összes típus</option>
-            <option value="elso_konzultacio">Első konzultáció</option>
-            <option value="munkafazis">Munkafázis</option>
-            <option value="kontroll">Kontroll</option>
+            {APPOINTMENT_TYPE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
             <option value="null">Nincs típus</option>
           </select>
         </div>
@@ -849,10 +896,10 @@ export function TimeSlotsManager() {
           <div className="space-y-4">
             {ts.userRole === 'admin' && (
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                <label htmlFor="slot-user" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                   Felhasználó
                 </label>
-                <select
+                <select id="slot-user"
                   value={selectedUserId}
                   onChange={(e) => setSelectedUserId(e.target.value)}
                   className="form-input w-full"
@@ -869,7 +916,9 @@ export function TimeSlotsManager() {
             <div className="space-y-4">
               <div className="flex gap-2">
                 <div className="flex-1">
+                  <label htmlFor="slot-start" className="form-label">Dátum és idő</label>
                   <DateTimePicker
+                    id="slot-start"
                     selected={newStartTime}
                     onChange={(date: Date | null) => setNewStartTime(date)}
                     minDate={new Date()}
@@ -879,10 +928,10 @@ export function TimeSlotsManager() {
                 </div>
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                <label htmlFor="slot-new-room" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                   Teremszám
                 </label>
-                <input
+                <input id="slot-new-room"
                   type="text"
                   value={newTeremszam}
                   onChange={(e) => setNewTeremszam(digitsOnly(e.target.value))}
@@ -891,10 +940,10 @@ export function TimeSlotsManager() {
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-                  Slot célja
+                <label htmlFor="slot-purpose" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                  Időpont célja
                 </label>
-                <select
+                <select id="slot-purpose"
                   value={newSlotPurpose}
                   onChange={(e) => setNewSlotPurpose(e.target.value as SlotPurpose | '')}
                   className="form-input w-full"
@@ -933,7 +982,7 @@ export function TimeSlotsManager() {
       )}
 
       {/* Jövőbeli időpontok */}
-      {(ts.allFutureSlots.length > 0 || ts.allPastSlots.length === 0) && (
+      {ts.timeSlots.length > 0 && (ts.allFutureSlots.length > 0 || ts.allPastSlots.length === 0) && (
         <div className="card">
           <div className="flex justify-between items-center mb-4">
             <h4 className="text-lg font-semibold">Jövőbeli időpontok</h4>
@@ -967,7 +1016,11 @@ export function TimeSlotsManager() {
               <p className="text-gray-500 dark:text-gray-400">Nincs jövőbeli időpont.</p>
             </div>
           ) : (
-            renderTimeSlotTable(ts.futureSlots, false)
+            <>
+              {renderTimeSlotTable(ts.futureSlots, false)}
+              <SlotPagination label="Jövőbeli időpontok" count={ts.allFutureSlots.length} page={ts.futurePage}
+                total={ts.futureTotalPages} onPage={ts.setFuturePage} />
+            </>
           )}
         </div>
       )}
@@ -998,127 +1051,10 @@ export function TimeSlotsManager() {
               ) : (
                 renderTimeSlotTable(ts.pastSlots, true)
               )}
-              {/* Pagináció elmúlt időpontokhoz */}
-              {ts.pastTotalPages > 1 && (
-                <div className="mt-6 flex items-center justify-between">
-                  <div className="text-sm text-gray-600 dark:text-gray-400">
-                    Oldal {ts.currentPage} / {ts.pastTotalPages} (összesen {ts.allPastSlots.length} elmúlt időpont)
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => ts.setCurrentPage(prev => Math.max(1, prev - 1))}
-                      disabled={ts.currentPage === 1}
-                      className={`px-3 py-2 rounded-md text-sm font-medium ${
-                        ts.currentPage === 1
-                          ? 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500 cursor-not-allowed'
-                          : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/50 border border-gray-300 dark:border-gray-700'
-                      }`}
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                    </button>
-                    <div className="flex items-center gap-1">
-                      {Array.from({ length: Math.min(5, ts.pastTotalPages) }, (_, i) => {
-                        let pageNum: number;
-                        if (ts.pastTotalPages <= 5) {
-                          pageNum = i + 1;
-                        } else if (ts.currentPage <= 3) {
-                          pageNum = i + 1;
-                        } else if (ts.currentPage >= ts.pastTotalPages - 2) {
-                          pageNum = ts.pastTotalPages - 4 + i;
-                        } else {
-                          pageNum = ts.currentPage - 2 + i;
-                        }
-                        return (
-                          <button
-                            key={pageNum}
-                            onClick={() => ts.setCurrentPage(pageNum)}
-                            className={`px-3 py-2 rounded-md text-sm font-medium ${
-                              ts.currentPage === pageNum
-                                ? 'bg-blue-600 text-white'
-                                : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/50 border border-gray-300 dark:border-gray-700'
-                            }`}
-                          >
-                            {pageNum}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <button
-                      onClick={() => ts.setCurrentPage(prev => Math.min(ts.pastTotalPages, prev + 1))}
-                      disabled={ts.currentPage === ts.pastTotalPages}
-                      className={`px-3 py-2 rounded-md text-sm font-medium ${
-                        ts.currentPage === ts.pastTotalPages
-                          ? 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500 cursor-not-allowed'
-                          : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/50 border border-gray-300 dark:border-gray-700'
-                      }`}
-                    >
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              )}
+              <SlotPagination label="Elmúlt időpontok" count={ts.allPastSlots.length} page={ts.pastPage}
+                total={ts.pastTotalPages} onPage={ts.setPastPage} />
             </>
           )}
-        </div>
-      )}
-
-      {/* Pagináció - csak jövőbeli időpontokra */}
-      {ts.futureTotalPages > 1 && (
-        <div className="mt-6 flex items-center justify-between">
-          <div className="text-sm text-gray-600 dark:text-gray-400">
-            Oldal {ts.currentPage} / {ts.futureTotalPages} (összesen {ts.allFutureSlots.length} jövőbeli időpont)
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => ts.setCurrentPage(prev => Math.max(1, prev - 1))}
-              disabled={ts.currentPage === 1}
-              className={`px-3 py-2 rounded-md text-sm font-medium ${
-                ts.currentPage === 1
-                  ? 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500 cursor-not-allowed'
-                  : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/50 border border-gray-300 dark:border-gray-700'
-              }`}
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <div className="flex items-center gap-1">
-              {Array.from({ length: Math.min(5, ts.futureTotalPages) }, (_, i) => {
-                let pageNum: number;
-                if (ts.futureTotalPages <= 5) {
-                  pageNum = i + 1;
-                } else if (ts.currentPage <= 3) {
-                  pageNum = i + 1;
-                } else if (ts.currentPage >= ts.futureTotalPages - 2) {
-                  pageNum = ts.futureTotalPages - 4 + i;
-                } else {
-                  pageNum = ts.currentPage - 2 + i;
-                }
-                return (
-                  <button
-                    key={pageNum}
-                    onClick={() => ts.setCurrentPage(pageNum)}
-                    className={`px-3 py-2 rounded-md text-sm font-medium ${
-                      ts.currentPage === pageNum
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/50 border border-gray-300 dark:border-gray-700'
-                    }`}
-                  >
-                    {pageNum}
-                  </button>
-                );
-              })}
-            </div>
-            <button
-              onClick={() => ts.setCurrentPage(prev => Math.min(ts.futureTotalPages, prev + 1))}
-              disabled={ts.currentPage === ts.futureTotalPages}
-              className={`px-3 py-2 rounded-md text-sm font-medium ${
-                ts.currentPage === ts.futureTotalPages
-                  ? 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500 cursor-not-allowed'
-                  : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800/50 border border-gray-300 dark:border-gray-700'
-              }`}
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
         </div>
       )}
 

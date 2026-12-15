@@ -1,10 +1,11 @@
 'use client';
 
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo, useId } from 'react';
 import { X, Upload, FileText, Image as ImageIcon, Loader2 } from 'lucide-react';
 import { useToast } from '@/contexts/ToastContext';
 import { MobileBottomSheet } from './mobile/MobileBottomSheet';
 import { useBreakpoint } from '@/hooks/useBreakpoint';
+import { useModalA11y } from '@/hooks/useModalA11y';
 import { buildDocumentLinkMarker } from '@/lib/messaging/document-link-marker';
 
 interface Patient {
@@ -16,7 +17,7 @@ interface Patient {
 interface DocumentRequestModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onDocumentUploaded: (messageText: string) => void;
+  onDocumentUploaded: (messageText: string) => Promise<void> | void;
   patientId?: string | null; // Páciens-orvos chatben automatikusan be van állítva
   chatType: 'patient-doctor' | 'doctor-doctor' | 'doctor-view-patient';
   selectedPatientId?: string | null; // Orvos-orvos chatben kiválasztott beteg (ha van)
@@ -38,7 +39,7 @@ const DOCUMENT_TYPES: DocumentTypeChoice[] = [
     value: 'foto',
     label: 'Önarckép / portré',
     icon: ImageIcon,
-    description: 'Tárolt címke: foto',
+    description: 'Az arcot jól mutató fénykép',
   },
   { value: 'zarojelentes', label: 'Zárójelentés', icon: FileText, description: 'Kezelés zárójelentése' },
   { value: 'ambulans lap', label: 'Ambuláns lap', icon: FileText, description: 'Ambuláns kezelési lap' },
@@ -86,6 +87,8 @@ export function DocumentRequestModal({
   );
   const [loadingPatients, setLoadingPatients] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const fieldId = useId();
+  const dialogRef = useModalA11y({ active: isOpen && !isMobile, onClose: uploading ? undefined : onClose });
 
   const typeChoices = useMemo(() => buildDocumentTypeChoices(requestedTag), [requestedTag]);
 
@@ -111,12 +114,30 @@ export function DocumentRequestModal({
     }
   }, [isOpen, requestedTag, requestedPatientId, selectedPatientId]);
 
-  // Orvos-orvos chatben betegek betöltése (ha nincs selectedPatientId, de lehet requestedPatientId)
   useEffect(() => {
-    if (isOpen && chatType === 'doctor-doctor' && !selectedPatientId) {
-      fetchPatients();
+    if (!isOpen || chatType !== 'doctor-doctor' || selectedPatientId) return;
+    async function fetchPatients() {
+      try {
+        setLoadingPatients(true);
+        const response = await fetch('/api/patients?limit=1000', {
+          credentials: 'include',
+        });
+
+        if (!response.ok) {
+          throw new Error('Hiba a betegek betöltésekor');
+        }
+
+        const data = await response.json();
+        setPatients(data.patients || []);
+      } catch (error) {
+        console.error('Hiba a betegek betöltésekor:', error);
+        showToast('Hiba történt a betegek betöltésekor', 'error');
+      } finally {
+        setLoadingPatients(false);
+      }
     }
-  }, [isOpen, chatType, selectedPatientId]);
+    void fetchPatients();
+  }, [isOpen, chatType, selectedPatientId, showToast]);
 
   // Ha van selectedPatientId prop, használjuk
   useEffect(() => {
@@ -135,27 +156,6 @@ export function DocumentRequestModal({
       }
     }
   }, [patients, requestedPatientId, selectedPatientIdLocal]);
-
-  const fetchPatients = async () => {
-    try {
-      setLoadingPatients(true);
-      const response = await fetch('/api/patients?limit=1000', {
-        credentials: 'include',
-      });
-
-      if (!response.ok) {
-        throw new Error('Hiba a betegek betöltésekor');
-      }
-
-      const data = await response.json();
-      setPatients(data.patients || []);
-    } catch (error) {
-      console.error('Hiba a betegek betöltésekor:', error);
-      showToast('Hiba történt a betegek betöltésekor', 'error');
-    } finally {
-      setLoadingPatients(false);
-    }
-  };
 
   const handleFileSelect = (file: File) => {
     // Validáció: OP és foto csak képfájlokkal
@@ -191,6 +191,11 @@ export function DocumentRequestModal({
 
       const formData = new FormData();
       formData.append('file', selectedFile);
+      // The chat sends the document link itself after upload.
+      if (chatType === 'patient-doctor') {
+        formData.append('fromChat', 'true');
+        if (messageId) formData.append('sourceMessageId', messageId);
+      }
       if (description.trim()) {
         formData.append('description', description.trim());
       }
@@ -223,20 +228,15 @@ export function DocumentRequestModal({
         chatType,
       });
 
-      // Callback hívása az üzenet küldéséhez
-      onDocumentUploaded(messageText);
-
-      // Reset és bezárás
-      setSelectedType(null);
-      setSelectedFile(null);
-      setDescription('');
-      setSelectedPatientIdLocal(null);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
+      try {
+        await onDocumentUploaded(messageText);
+        showToast('Dokumentum sikeresen feltöltve', 'success');
+      } catch {
+        showToast(chatType === 'patient-doctor'
+          ? 'A fájl feltöltve, de az üzenet nem ment el. Próbálja újra az üzenet mellett.'
+          : 'A fájl feltöltve, de az üzenet küldése sikertelen.', 'error');
       }
       onClose();
-
-      showToast('Dokumentum sikeresen feltöltve', 'success');
     } catch (error) {
       console.error('Hiba a dokumentum feltöltésekor:', error);
       showToast(error instanceof Error ? error.message : 'Hiba történt a feltöltéskor', 'error');
@@ -284,10 +284,10 @@ export function DocumentRequestModal({
 
       {/* Dokumentum típus választó */}
       <div>
-        <label className="form-label block mb-3">
+        <p id={fieldId + '-type'} className="form-label block mb-3">
           Dokumentum típusa <span className="text-red-500 dark:text-red-400">*</span>
-        </label>
-        <div className={`grid ${isMobile ? 'grid-cols-1' : 'grid-cols-2'} gap-3`}>
+        </p>
+        <div role="group" aria-labelledby={fieldId + '-type'} className={`grid ${isMobile ? 'grid-cols-1' : 'grid-cols-2'} gap-3`}>
           {typeChoices.map((type) => {
             const Icon = type.icon;
             const isSelected = selectedType === type.value;
@@ -295,6 +295,7 @@ export function DocumentRequestModal({
               <button
                 key={type.value || 'general'}
                 type="button"
+                aria-pressed={isSelected}
                 onClick={() => setSelectedType(type.value)}
                 disabled={uploading}
                 className={`p-4 border-2 rounded-lg text-left transition-colors mobile-touch-target ${
@@ -322,10 +323,11 @@ export function DocumentRequestModal({
 
       {/* Fájl választó */}
       <div>
-        <label className="form-label block mb-2">
+        <label htmlFor={fieldId + '-file'} className="form-label block mb-2">
           Fájl <span className="text-red-500 dark:text-red-400">*</span>
         </label>
         <input
+          id={fieldId + '-file'}
           ref={fileInputRef}
           type="file"
           onChange={(e) => {
@@ -343,10 +345,10 @@ export function DocumentRequestModal({
           className="btn-secondary w-full flex items-center justify-center gap-2 py-3 mobile-touch-target"
         >
           <Upload className="w-5 h-5" />
-          {selectedFile ? selectedFile.name : 'Fájl kiválasztása'}
+          {selectedFile ? 'Másik fájl kiválasztása' : 'Fájl kiválasztása'}
         </button>
         {selectedFile && (
-          <div className="mt-2 text-sm text-gray-600 dark:text-gray-400">
+          <div className="mt-2 text-sm text-gray-600 dark:text-gray-400 break-all">
             Kiválasztva: <span className="font-medium">{selectedFile.name}</span>
             {' '}({(selectedFile.size / 1024 / 1024).toFixed(2)} MB)
           </div>
@@ -355,10 +357,11 @@ export function DocumentRequestModal({
 
       {/* Leírás mező */}
       <div>
-        <label className="form-label block mb-2">
+        <label htmlFor={fieldId + '-description'} className="form-label block mb-2">
           Leírás (opcionális)
         </label>
         <textarea
+          id={fieldId + '-description'}
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           className="form-input w-full"
@@ -373,6 +376,7 @@ export function DocumentRequestModal({
   const modalActions = (
     <>
       <button
+        type="button"
         onClick={onClose}
         disabled={uploading}
         className="btn-secondary px-4 py-2 mobile-touch-target flex-1 sm:flex-none"
@@ -380,21 +384,20 @@ export function DocumentRequestModal({
         Mégse
       </button>
       <button
+        type="button"
         onClick={handleUpload}
         disabled={uploading || !canUpload || !selectedFile || selectedType === null}
-        className="btn-primary px-4 py-2 flex items-center gap-2 mobile-touch-target flex-1 sm:flex-none"
+        className="btn-primary px-4 py-2 flex items-center justify-center gap-2 mobile-touch-target flex-1 sm:flex-none"
       >
         {uploading ? (
           <>
             <Loader2 className="w-4 h-4 animate-spin" />
-            <span className="hidden sm:inline">Feltöltés...</span>
-            <span className="sm:hidden">Feltöltés...</span>
+            <span>Feltöltés...</span>
           </>
         ) : (
           <>
             <Upload className="w-4 h-4" />
-            <span className="hidden sm:inline">Feltöltés és küldés</span>
-            <span className="sm:hidden">Feltöltés</span>
+            <span>Feltöltés és küldés</span>
           </>
         )}
       </button>
@@ -406,14 +409,14 @@ export function DocumentRequestModal({
     return (
       <MobileBottomSheet
         open={isOpen}
-        onOpenChange={onClose}
+        onOpenChange={(open) => { if (!open && !uploading) onClose(); }}
         title="Dokumentum feltöltése"
         type="dialog"
       >
         <div className="space-y-6 pb-4">
           {modalContent}
         </div>
-        <div className="flex items-center gap-3 pt-4 border-t bg-gray-50 dark:bg-gray-800/60 -mx-4 -mb-4 px-4 pb-4 mobile-safe-bottom">
+        <div className="flex flex-col-reverse gap-3 pt-4 border-t bg-gray-50 dark:bg-gray-800/60 -mx-4 -mb-4 px-4 pb-4 mobile-safe-bottom">
           {modalActions}
         </div>
       </MobileBottomSheet>
@@ -422,12 +425,13 @@ export function DocumentRequestModal({
 
   // Desktop: Modal
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
-      <div className="bg-white dark:bg-gray-900 rounded-lg shadow-xl w-full max-w-2xl max-h-[90vh] overflow-hidden flex flex-col">
+    <div role="dialog" aria-modal="true" aria-label="Dokumentum feltöltése" className="fixed inset-0 z-[70] flex items-center justify-center bg-black bg-opacity-50">
+      <div ref={dialogRef} tabIndex={-1} className="bg-white dark:bg-gray-900 rounded-lg shadow-xl w-full max-w-2xl max-h-[90vh] overflow-hidden flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between p-4 border-b">
           <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">Dokumentum feltöltése</h2>
           <button
+            aria-label="Bezárás"
             onClick={onClose}
             className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
             disabled={uploading}

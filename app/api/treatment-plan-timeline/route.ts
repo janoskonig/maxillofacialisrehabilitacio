@@ -79,13 +79,12 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
   }
   const providerId = searchParams.get('providerId');
   const searchRaw = searchParams.get('search')?.trim() ?? '';
-  const limit = Math.min(parseInt(searchParams.get('limit') ?? '50', 10), 200);
-  const offset = parseInt(searchParams.get('offset') ?? '0', 10);
+  const limit = Math.min(Math.max(1, Number.parseInt(searchParams.get('limit') ?? '', 10) || 50), 200);
+  const offset = Math.max(0, Number.parseInt(searchParams.get('offset') ?? '', 10) || 0);
   // Egyesített „betegút" nézet: aktív kezelések (a legutóbbi stádium ≠ STAGE_7
   // „gondozás alatt"), a kezelés kezdete szerint növekvő sorrendben.
   const activeOnly = searchParams.get('activeOnly') === '1';
   const ordering = searchParams.get('ordering') === 'start_asc' ? 'start_asc' : 'eta_asc';
-  const GONDOZAS_STAGE = 'STAGE_7';
 
   const pool = getDbPool();
   const now = new Date();
@@ -123,9 +122,17 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
     pi++;
   }
 
+  // Apply eligibility and the requested start order before the page boundary.
+  if (activeOnly) {
+    whereParts.push(`(SELECT se.stage_code FROM stage_events se WHERE se.episode_id = pe.id
+      ORDER BY se.at DESC, se.created_at DESC, se.id DESC LIMIT 1) IS DISTINCT FROM 'STAGE_7'`);
+  }
+  const episodeOrder = ordering === 'start_asc'
+    ? 'COALESCE(pe.plan_start_date, pe.opened_at) ASC, pe.id ASC'
+    : 'pe.opened_at DESC, pe.id ASC';
   params.push(limit, offset);
   const episodesResult = await pool.query(
-    `SELECT pe.id as episode_id, pe.patient_id, pe.reason, pe.status, pe.opened_at,
+    `SELECT COUNT(*) OVER () AS matching_count, pe.id as episode_id, pe.patient_id, pe.reason, pe.status, pe.opened_at,
             pe.plan_start_date, pe.closed_at,
             pe.assigned_provider_id,
             p.nev as patient_name,
@@ -138,7 +145,7 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
      LEFT JOIN users u ON pe.assigned_provider_id = u.id
      LEFT JOIN treatment_types tt ON pe.treatment_type_id = tt.id
      WHERE ${whereParts.join(' AND ')}
-     ORDER BY pe.opened_at DESC
+     ORDER BY ${episodeOrder}
      LIMIT $${pi} OFFSET $${pi + 1}`,
     params
   );
@@ -150,7 +157,9 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
         serverNow: now.toISOString(),
         fetchedAt: now.toISOString(),
         timezone: 'Europe/Budapest',
-        ordering: 'eta_asc',
+        ordering,
+        matchingEpisodes: 0,
+        nextOffset: null,
         readPlanItemsEnabled: readPlanItems,
         counts: { totalEpisodes: 0, actionNeededIn7d: 0 },
       },
@@ -233,7 +242,7 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
       `SELECT episode_id, stage_code, at
        FROM stage_events
        WHERE episode_id = ANY($1)
-       ORDER BY episode_id, at ASC`,
+       ORDER BY episode_id, at ASC, created_at ASC, id ASC`,
       episodeIdsParam
     );
     episodeStepsResult = await client.query(
@@ -376,7 +385,7 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
         multiPathwayStepsMap.get(ep.episode_id) ??
         pathwayTemplatesFromCarePathwayRow(ep) ??
         [];
-      if (pathwaySteps.length === 0 && !patientId) continue;
+      // An episode with no remaining template steps still occupies a row and has stage history.
       stepSources = pathwaySteps.map((ps, idx) => ({
         stepCode: ps.work_phase_code,
         stepSeq: idx,
@@ -535,16 +544,14 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
     });
   }
 
-  // Aktív szűrő: a gondozás alatt (STAGE_7) lévő kezeléseket kihagyjuk az
-  // egyesített nézetből (a beteg ott akár évekig is lehet — nem aktív kezelés).
-  const visibleEpisodes = activeOnly
-    ? episodes.filter((e) => e.currentStageCode !== GONDOZAS_STAGE)
-    : episodes;
+  const matchingEpisodes = Number(episodesResult.rows[0].matching_count ?? episodes.length);
+  const endOffset = offset + episodesResult.rows.length;
+  const nextOffset = endOffset < matchingEpisodes ? endOffset : null;
 
   // Jelmagyarázat: csak azok a stádiumok, amik ténylegesen előfordulnak a
   // látható kezeléseknél (rendezve order_index szerint).
   const presentStageCodes = new Set<string>();
-  for (const e of visibleEpisodes) {
+  for (const e of episodes) {
     if (e.currentStageCode) presentStageCodes.add(e.currentStageCode);
     for (const iv of e.stageIntervals) presentStageCodes.add(iv.stageCode);
   }
@@ -556,7 +563,7 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
   const nowMs = now.getTime();
   const horizonMs = nowMs + 7 * 24 * 60 * 60 * 1000;
   let actionNeededIn7d = 0;
-  for (const ep of visibleEpisodes) {
+  for (const ep of episodes) {
     let needsAttention7d = false;
     for (const s of ep.steps) {
       const refStart = s.appointmentStart || s.windowStart;
@@ -586,11 +593,11 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
 
   if (ordering === 'start_asc') {
     // Legkorábban kezdett aktív kezelés elöl, legkésőbb kezdett alul.
-    visibleEpisodes.sort(
+    episodes.sort(
       (a, b) => new Date(a.started).getTime() - new Date(b.started).getTime()
     );
   } else {
-    visibleEpisodes.sort((a, b) => {
+    episodes.sort((a, b) => {
       if (!a.etaHeuristic && !b.etaHeuristic) return 0;
       if (!a.etaHeuristic) return 1;
       if (!b.etaHeuristic) return -1;
@@ -599,16 +606,18 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
   }
 
   return NextResponse.json({
-    episodes: visibleEpisodes,
+    episodes,
     meta: {
       serverNow: now.toISOString(),
       fetchedAt: now.toISOString(),
       timezone: 'Europe/Budapest',
       ordering,
+      matchingEpisodes,
+      nextOffset,
       readPlanItemsEnabled: readPlanItems,
       stageLegend,
       counts: {
-        totalEpisodes: visibleEpisodes.length,
+        totalEpisodes: episodes.length,
         actionNeededIn7d,
       },
     },

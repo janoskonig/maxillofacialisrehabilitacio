@@ -253,7 +253,7 @@ async function fetchWithTimeout(
 // Beteg mentése (új vagy frissítés) - támogatja a cancellation-t és konfliktuskezelést
 export async function savePatient(
   patient: Patient,
-  options?: { signal?: AbortSignal; source?: "auto" | "manual"; scope?: 'profile' | 'documents' }
+  options?: { signal?: AbortSignal; source?: "auto" | "manual"; scope?: 'profile' | 'documents'; confirmedDeathDate?: string | null }
 ): Promise<Patient> {
   const isUpdate = !!patient.id;
   const url = isUpdate ? `${API_BASE_URL}/${patient.id}` : API_BASE_URL;
@@ -291,6 +291,9 @@ export async function savePatient(
     headers["x-save-source"] = options.source;
   }
   if (isUpdate && options?.scope) headers['x-patient-section'] = options.scope;
+  if (isUpdate && options?.source === "manual" && options.confirmedDeathDate !== undefined) {
+    headers["x-confirmed-death-date"] = options.confirmedDeathDate ?? "clear";
+  }
 
   try {
     const response = await fetchWithTimeout(

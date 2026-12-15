@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from 'react';
 import { DoctorMessage, DoctorConversation } from '@/lib/types';
-import { getCurrentUser } from '@/lib/auth';
+import { useStaffUser } from '@/contexts/StaffUserContext';
 import { uploadChatImage, type ChatImageTarget } from '@/lib/messaging/chat-image-upload';
 import { insertDocumentLinkIntoMessage } from '@/lib/messaging/document-link-marker';
 import { useMessageContextActions } from '@/hooks/useMessageContextActions';
@@ -104,7 +104,8 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
   const sending = useRef(new Set<string>());
   const participantRequest = useRef<AbortController | null>(null);
   const listRequest = useRef(0);
-  const [canSaveImagesToPatient, setCanSaveImagesToPatient] = useState(false);
+  const user = useStaffUser();
+  const canSaveImagesToPatient = !!user && ['admin', 'fogpótlástanász', 'beutalo_orvos'].includes(user.role);
 
   // ── Data state ──────────────────────────────────────────────────────
   const [conversations, setConversations] = useState<DoctorConversation[]>([]);
@@ -112,7 +113,7 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
   const [groupParticipants, setGroupParticipants] = useState<GroupParticipant[]>([]);
   const unreadCount = useMemo(() =>
     conversations.reduce((sum, conversation) => sum + (conversation.unreadCount ?? 0), 0), [conversations]);
-  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const currentUserId = user?.id ?? null;
   const [isGroupCreator, setIsGroupCreator] = useState(false);
 
   // ── Selection state ─────────────────────────────────────────────────
@@ -286,25 +287,13 @@ export function useDoctorMessages({ socket, isConnected }: UseDoctorMessagesOpti
 
   // A hivatkozott szál megnyitása ne töltse le újra a teljes listát.
   useEffect(() => {
+    if (!currentUserId) return;
     let cancelled = false;
-    const loadData = async () => {
-      const user = await getCurrentUser();
-      if (cancelled) return;
-      if (!user || !user.id) {
-        setLoading(false);
-        return;
-      }
-
-      setCurrentUserId(user.id);
-      setCanSaveImagesToPatient(['admin', 'fogpótlástanász', 'beutalo_orvos'].includes(user.role));
-      await fetchConversations();
-      if (!cancelled) setLoading(false);
-    };
-    loadData();
-    fetchDoctors();
+    void fetchConversations().finally(() => { if (!cancelled) setLoading(false); });
+    void fetchDoctors();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [currentUserId]);
 
   useChatRefresh(isConnected, () => {
     if (!currentUserId) return;

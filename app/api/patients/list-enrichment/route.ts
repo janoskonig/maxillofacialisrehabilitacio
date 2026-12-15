@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { NEXT_APPOINTMENT_PREDICATE } from '@/lib/queries/patient-next-appointment';
 import { getDbPool } from '@/lib/db';
 import { authedHandler } from '@/lib/api/route-handler';
 
@@ -19,7 +20,6 @@ export const POST = authedHandler(async (req, { auth }) => {
   }
 
   const pool = getDbPool();
-  const fourHoursAgo = new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString();
 
   const portraitTagSql = `
     EXISTS (
@@ -31,22 +31,22 @@ export const POST = authedHandler(async (req, { auth }) => {
   const [appointmentResult, opResult, fotoResult, portraitResult, stagesResult] = await Promise.all([
     pool.query(
       `SELECT
-         a.patient_id as "patientId",
-         a.id,
-         a.dentist_email as "dentistEmail",
-         a.appointment_status as "appointmentStatus",
-         a.completion_notes as "completionNotes",
-         a.is_late as "isLate",
+         apt.patient_id as "patientId",
+         apt.id,
+         apt.dentist_email as "dentistEmail",
+         apt.appointment_status as "appointmentStatus",
+         apt.completion_notes as "completionNotes",
+         apt.is_late as "isLate",
          ats.start_time as "startTime",
-         a.previous_start_time AS "previousStartTime",
+         apt.previous_start_time AS "previousStartTime",
          u.doktor_neve as "dentistName"
-       FROM appointments a
-       JOIN available_time_slots ats ON a.time_slot_id = ats.id
-       LEFT JOIN users u ON a.dentist_email = u.email
-       WHERE a.patient_id = ANY($1::uuid[])
-         AND ats.start_time >= $2
-       ORDER BY ats.start_time ASC`,
-      [patientIds, fourHoursAgo]
+       FROM appointments apt
+       JOIN available_time_slots ats ON apt.time_slot_id = ats.id
+       LEFT JOIN users u ON apt.dentist_email = u.email
+       WHERE apt.patient_id = ANY($1::uuid[])
+         AND ${NEXT_APPOINTMENT_PREDICATE}
+       ORDER BY ats.start_time ASC, apt.id ASC`,
+      [patientIds]
     ),
     pool.query(
       `SELECT patient_id as "patientId", COUNT(*) as count

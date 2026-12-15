@@ -70,7 +70,7 @@ export const GET = authedHandler(async (req, { auth }) => {
     FROM available_time_slots ats
     JOIN users u ON ats.user_id = u.id
     ${whereClause}
-    ORDER BY ats.start_time ASC
+    ORDER BY ats.start_time ASC, ats.id ASC
     LIMIT $${params.length + 1} OFFSET $${params.length + 2}
   `;
 

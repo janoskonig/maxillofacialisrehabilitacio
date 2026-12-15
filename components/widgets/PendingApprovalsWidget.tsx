@@ -3,11 +3,13 @@
 import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
 import { DashboardWidget } from '../DashboardWidget';
 import { CheckCircle, Clock, User } from 'lucide-react';
-import { useRouter } from 'next/navigation';
+import Link from 'next/link';
+import { treatmentWorkspaceHref } from '@/lib/treatment-workspace';
 
 interface PendingApproval {
   id: string;
   patientId: string;
+  episodeId?: string | null;
   startTime: string;
   previousStartTime?: string | null;
   patientName: string | null;
@@ -22,12 +24,6 @@ interface PendingApprovalsWidgetProps {
 }
 
 export function PendingApprovalsWidget({ approvals }: PendingApprovalsWidgetProps) {
-  const router = useRouter();
-
-  const handleAppointmentClick = (patientId: string) => {
-    router.push(`/patients/${patientId}/stages`);
-  };
-
   return (
     <DashboardWidget title="Függőben lévő időpontok" icon={<CheckCircle className="w-5 h-5" />} collapsible>
       {approvals.length === 0 ? (
@@ -41,10 +37,10 @@ export function PendingApprovalsWidget({ approvals }: PendingApprovalsWidgetProp
         <div className="space-y-2 max-h-[600px] overflow-y-auto pr-1">
         {approvals.map((approval) => {
           return (
-            <div
+            <Link
               key={approval.id}
-              onClick={() => handleAppointmentClick(approval.patientId)}
-              className="p-2 rounded-lg border border-medical-warning/30 bg-gradient-to-br from-medical-warning/10 to-medical-error/5 hover:shadow-soft cursor-pointer transition-all duration-200 animate-fade-in"
+              href={treatmentWorkspaceHref(approval.patientId, approval.episodeId) + '#gyors-foglalas'}
+              className="block p-2 rounded-lg border border-medical-warning/30 bg-gradient-to-br from-medical-warning/10 to-medical-error/5 hover:shadow-soft transition-all duration-200 animate-fade-in"
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex-1 min-w-0">
@@ -74,7 +70,7 @@ export function PendingApprovalsWidget({ approvals }: PendingApprovalsWidgetProp
                   </div>
                 </div>
               </div>
-            </div>
+            </Link>
           );
         })}
         </div>

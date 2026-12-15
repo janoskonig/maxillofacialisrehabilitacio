@@ -10,30 +10,9 @@ import { useToast } from '@/contexts/ToastContext';
 import { useModalA11y } from '@/hooks/useModalA11y';
 import { visitLabel, appointmentChartHref, visitTime } from '@/lib/appointment-navigation';
 import { PreviousAppointmentTime } from '@/components/appointments/PreviousAppointmentTime';
-import { getAppointmentStatusDisplay } from '@/lib/appointment-status-display';
+import { calendarStatus, type CalendarAppointment as Appointment } from '@/lib/calendar-view';
+import { canDownloadCalendar } from '@/lib/appointment-actions';
 import Link from 'next/link';
-
-interface Appointment {
-  id: string;
-  startTime: string;
-  previousStartTime?: string | null;
-  timePrecision?:'day'|'exact'|null;
-  occurredOn?:string|null;
-  patientName: string | null;
-  patientTaj: string | null;
-  dentistEmail: string;
-  dentistName?: string | null;
-  appointmentStatus?: 'cancelled_by_doctor' | 'cancelled_by_patient' | 'completed' | 'no_show' | null;
-  isLate?: boolean;
-  cim?: string | null;
-  teremszam?: string | null;
-  patientId?: string;
-  episodeId?: string | null;
-  typeLabel?: string | null;
-  appointmentType?: string | null;
-  durationMinutes?: number | null;
-  phaseLabels?: string[];
-}
 
 export default function CalendarPage() {
   const router = useRouter();
@@ -96,7 +75,7 @@ export default function CalendarPage() {
   const time = visit && visitTime(visit);
   const canBook = currentUser && currentUser.role !== 'technikus';
   return (
-    <AppShell title="Naptár" maxWidth="xl" actions={<>
+    <AppShell authenticatedUser={currentUser ?? undefined} title="Naptár" maxWidth="xl" actions={<>
       {(currentUser?.role === 'admin' || currentUser?.role === 'fogpótlástanász') && <Link href="/time-slots" className="btn-secondary px-3 inline-flex gap-2 items-center"><Calendar size={16}/>Szabad sávok</Link>}
       {canBook && <button className="btn-primary px-3 inline-flex items-center gap-2" onClick={() => window.dispatchEvent(new Event('maxrehab:book'))}><Plus size={16}/>Új időpont</button>}
     </>}>
@@ -117,14 +96,14 @@ export default function CalendarPage() {
               )}
               <p>{visit.occurredOn || new Date(visit.startTime).toLocaleDateString('hu-HU',{timeZone:'Europe/Budapest', dateStyle:'long'})}</p>
               <p className="font-bold text-lg">{visit.timePrecision === 'day' ? 'Pontos idő nem ismert' : time.from + (time.until ? ' – ' + time.until + ' · ' + visit.durationMinutes + ' perc' : '')}</p>
-              <p className="text-sm">{getAppointmentStatusDisplay(visit.appointmentStatus, visit.isLate).label}</p>
+              <p className="text-sm">{calendarStatus(visit).label}</p>
             </section>
             <p className="font-semibold">{visitLabel(visit)}</p>
             <p className="text-sm my-2">{[visit.dentistName || visit.dentistEmail, visit.cim, visit.teremszam && visit.teremszam + '. terem'].filter(Boolean).join(' · ')}</p>
             <div className="grid gap-3 mt-6">
               {visit.patientId && <Link href={appointmentChartHref({ ...visit, patientId:visit.patientId })} className="btn-primary flex items-center justify-center gap-2"><ArrowRight size={17}/>Betegkarton megnyitása</Link>}
-              {canBook && visit.patientId && <Link href={`/patients/${visit.patientId}/stages?statusAppointmentId=${encodeURIComponent(visit.id)}${visit.episodeId ? '&episodeId=' + encodeURIComponent(visit.episodeId) : ''}#gyors-foglalas`} className="btn-secondary text-center">Időpont kezelése</Link>}
-              <button onClick={() => handleDownloadCalendar(visit.id)} className="btn-secondary flex items-center gap-2 justify-center"><Download size={17}/>Naptárfájl letöltése</button>
+              {canBook && !visit.patientDeceased && visit.patientId && <Link href={`/patients/${visit.patientId}/stages?statusAppointmentId=${encodeURIComponent(visit.id)}${visit.episodeId ? '&episodeId=' + encodeURIComponent(visit.episodeId) : ''}#gyors-foglalas`} className="btn-secondary text-center">Időpont kezelése</Link>}
+              {canDownloadCalendar(visit) && <button onClick={() => handleDownloadCalendar(visit.id)} className="btn-secondary flex items-center gap-2 justify-center"><Download size={17}/>Naptárfájl letöltése</button>}
             </div>
           </div>
         </div>

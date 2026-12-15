@@ -2,33 +2,16 @@
 
 import { visitLabel, visitTime } from '@/lib/appointment-navigation';
 import { PreviousAppointmentTime } from '@/components/appointments/PreviousAppointmentTime';
-import { getAppointmentStatusDisplay } from '@/lib/appointment-status-display';
+import { calendarStatus, type CalendarAppointment } from '@/lib/calendar-view';
 
 interface CalendarEventProps {
-  appointment: {
-    id: string;
-    startTime: string;
-    previousStartTime?: string | null;
-    phaseLabels?: string[];
-    typeLabel?: string | null;
-    durationMinutes?: number | null;
-    appointmentType?: string | null;
-    timePrecision?: 'day'|'exact'|null;
-    patientName: string | null;
-    patientTaj: string | null;
-    dentistEmail: string;
-    dentistName?: string | null;
-    appointmentStatus?: 'cancelled_by_doctor' | 'cancelled_by_patient' | 'completed' | 'no_show' | null;
-    isLate?: boolean;
-    cim?: string | null;
-    teremszam?: string | null;
-  };
+  appointment: CalendarAppointment;
   onClick?: () => void;
   compact?: boolean;
 }
 
 export function CalendarEvent({ appointment, onClick, compact = false }: CalendarEventProps) {
-  const statusInfo = getAppointmentStatusDisplay(appointment.appointmentStatus, appointment.isLate);
+  const statusInfo = calendarStatus(appointment);
   const StatusIcon = statusInfo.Icon;
   const time = visitTime(appointment);
   const timeString = appointment.timePrecision === 'day' ? 'Pontos idő nem ismert' : time.from;
@@ -37,7 +20,7 @@ export function CalendarEvent({ appointment, onClick, compact = false }: Calenda
   const doctor = appointment.dentistName;
   return (
     <button type="button" onClick={e => { if (onClick) { e.stopPropagation(); onClick(); } }}
-      title={[timeString, name, label, doctor].filter(Boolean).join(' · ')}
+      title={[timeString, name, label, doctor, statusInfo.label].filter(Boolean).join(' · ')}
       className={`${statusInfo.bgColor} ${statusInfo.borderColor} w-full min-h-11 text-left rounded-r hover:shadow-md [overflow-wrap:anywhere] ${compact ? 'border-l-2 px-1.5 py-1 text-xs' : 'border-l-4 px-3 py-3 text-sm'}`}>
       {appointment.timePrecision !== 'day' && (
         <PreviousAppointmentTime previousStartTime={appointment.previousStartTime} startTime={appointment.startTime} compact={compact} />
@@ -46,7 +29,7 @@ export function CalendarEvent({ appointment, onClick, compact = false }: Calenda
         {StatusIcon && <StatusIcon size={15} />}
         <span>{timeString}</span>
         {!compact && time.until && <span>– {time.until}</span>}
-        {!compact && <span className="ml-auto">{statusInfo.label}</span>}
+        <span className={compact ? 'sr-only' : 'ml-auto'}>{statusInfo.label}</span>
       </span>
       <span className="block font-semibold">{name}</span>
       {!compact && <span className="block">{label}</span>}

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
 import { verifyPatientPortalSession } from '@/lib/patient-portal-server';
 import { apiHandler } from '@/lib/api/route-handler';
+import { validPortalBirthDate } from '@/lib/patient-portal-birth-date';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,7 +24,7 @@ export const GET = apiHandler(async (req, { correlationId }) => {
       p.nev,
       p.taj,
       p.telefonszam,
-      p.szuletesi_datum as "szuletesiDatum",
+      to_char(p.szuletesi_datum, 'YYYY-MM-DD') as "szuletesiDatum",
       p.nem,
       p.email,
       p.cim,
@@ -81,9 +82,9 @@ export const PUT = apiHandler(async (req, { correlationId }) => {
     );
   }
 
-  if (!szuletesiDatum) {
+  if (!validPortalBirthDate(szuletesiDatum)) {
     return NextResponse.json(
-      { error: 'A születési dátum megadása kötelező' },
+      { error: 'Adjon meg érvényes születési dátumot.' },
       { status: 400 }
     );
   }
@@ -167,7 +168,7 @@ export const PUT = apiHandler(async (req, { correlationId }) => {
       p.nev,
       p.taj,
       p.telefonszam,
-      p.szuletesi_datum as "szuletesiDatum",
+      to_char(p.szuletesi_datum, 'YYYY-MM-DD') as "szuletesiDatum",
       p.nem,
       p.email,
       p.cim,

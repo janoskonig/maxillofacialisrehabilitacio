@@ -62,6 +62,8 @@ export async function fetchVirtualAppointments(
 
   const conditions: string[] = [
     `enc.status = 'ready'`,
+    `pe.status = 'open'`,
+    `p.halal_datum IS NULL`,
     `enc.window_start IS NOT NULL`,
     `enc.window_end IS NOT NULL`,
     `enc.step_code IS NOT NULL`,
@@ -147,7 +149,7 @@ export async function fetchVirtualAppointments(
       derivedFrom: 'wip_next_step',
       computedAtISO,
       serverNowISO: computedAtISO,
-      worklistUrl: buildWorklistUrl(episodeId, stepCode, poolVal),
+      worklistUrl: buildWorklistUrl(row.patientId as string, episodeId, stepCode, poolVal),
       worklistParams: { episodeId, stepCode, pool: poolVal },
     });
 

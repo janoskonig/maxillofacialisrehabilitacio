@@ -2,6 +2,9 @@
 
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { rebookAppointmentHref } from '@/lib/appointment-navigation';
+import { isAppointmentStatus, type AppointmentStatus } from '@/lib/appointment-status';
+import { isAppointmentType, type AppointmentType } from '@/lib/appointment-constants';
+import { outcomePatch } from '@/lib/appointment-actions';
 import { useRouter } from 'next/navigation';
 import { extractApiError, formatApiError } from '@/lib/extract-api-error';
 
@@ -32,10 +35,12 @@ export interface OutcomeAppointment {
   typeLabel?: string | null;
   episodeId?: string | null;
   stepCode?: string | null;
+  pool?: string | null;
   workPhaseId?: string | null;
   attemptNumber?: number | null;
   stepLabel?: string | null;
   rebookNeeded?: boolean | null;
+  canRebook?: boolean;
   isDeliveryStep?: boolean;
   currentStageCode?: string | null;
   currentStageLabel?: string | null;
@@ -50,10 +55,11 @@ export interface StageNotice {
 }
 
 export interface StatusForm {
-  appointmentStatus: 'cancelled_by_doctor' | 'cancelled_by_patient' | 'completed' | 'no_show' | null;
+  appointmentStatus: AppointmentStatus | null;
+  correctionReason: string;
   completionNotes: string;
   isLate: boolean;
-  appointmentType: string;
+  appointmentType: AppointmentType | '';
   typeLabel: string;
   clinicalEvent: '' | 'delivery';
   stageCode: string;
@@ -61,6 +67,7 @@ export interface StatusForm {
 
 const EMPTY_FORM: StatusForm = {
   appointmentStatus: null,
+  correctionReason: '',
   completionNotes: '',
   isLate: false,
   appointmentType: '',
@@ -91,7 +98,7 @@ export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?:
   const rebook = useCallback((appointment: OutcomeAppointment, e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!appointment.patientId) return;
+    if (!appointment.patientId || appointment.canRebook === false) return;
     router.push(rebookAppointmentHref(appointment));
   }, [router]);
 
@@ -99,15 +106,12 @@ export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?:
     original.current = appointment;
     setEditingId(appointment.id);
     setRetryingId(null);
-    const valid = ['cancelled_by_doctor', 'cancelled_by_patient', 'completed', 'no_show'] as const;
-    const status = appointment.appointmentStatus && valid.includes(appointment.appointmentStatus as any)
-      ? (appointment.appointmentStatus as StatusForm['appointmentStatus'])
-      : null;
     setStatusForm({
-      appointmentStatus: status,
+      appointmentStatus: isAppointmentStatus(appointment.appointmentStatus) ? appointment.appointmentStatus : null,
+      correctionReason: '',
       completionNotes: appointment.completionNotes || '',
       isLate: appointment.isLate || false,
-      appointmentType: appointment.appointmentType || '',
+      appointmentType: isAppointmentType(appointment.appointmentType) ? appointment.appointmentType : '',
       typeLabel: appointment.typeLabel || '',
       // Az átadás-munkafázisból következő stádiumváltást a szerver vezeti le a
       // step_code-ból. Ha a kliens is „delivery”-t küldene, a szerver KÉRT
@@ -131,6 +135,20 @@ export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?:
       return;
     }
     const editedAppointment = original.current;
+    if (!editedAppointment || editedAppointment.id !== editingId || appointmentId !== editingId) return;
+    if (editedAppointment.appointmentStatus === 'completed' && statusForm.appointmentStatus !== 'completed' &&
+        !statusForm.correctionReason) {
+      alert('Adja meg a helyesbítés indokát.');
+      return;
+    }
+    const patch = outcomePatch(editedAppointment, statusForm);
+    if (patch.appointmentStatus && statusForm.completionNotes.trim()) {
+      patch.completionNotes = statusForm.completionNotes.trim();
+    }
+    if (!Object.keys(patch).length) {
+      setEditingId(null);
+      return;
+    }
     if (
       statusForm.appointmentStatus === 'completed' &&
       (statusForm.clinicalEvent || statusForm.stageCode) &&
@@ -156,7 +174,6 @@ export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?:
         return;
       }
     }
-    if (!editedAppointment || editedAppointment.id !== editingId || appointmentId !== editingId) return;
     if (editedAppointment.completionNotes?.trim() && !statusForm.completionNotes.trim() &&
         !window.confirm('Törli a korábban mentett megjegyzést?')) return;
     saving.current = true;
@@ -166,16 +183,7 @@ export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?:
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({
-          expectedVersion: editedAppointment.rowVersion,
-          appointmentStatus: statusForm.appointmentStatus,
-          completionNotes: statusForm.completionNotes.trim() || null,
-          isLate: statusForm.isLate,
-          appointmentType: statusForm.appointmentType || null,
-          typeLabel: statusForm.typeLabel,
-          clinicalEvent: statusForm.clinicalEvent || null,
-          stageCode: statusForm.stageCode || null,
-        }),
+        body: JSON.stringify({ ...patch, expectedVersion: editedAppointment.rowVersion }),
       });
       if (response.ok) {
         const data = await response.json();
@@ -199,7 +207,7 @@ export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?:
                       appointmentStatus: data.appointment.appointmentStatus,
                       completionNotes: data.appointment.completionNotes,
                       isLate: data.appointment.isLate || false,
-                      appointmentType: data.appointment.appointmentType ?? apt.appointmentType,
+                      appointmentType: data.appointment.appointmentType ?? null,
                       typeLabel: data.appointment.typeLabel ?? statusForm.typeLabel ?? apt.typeLabel,
                     }
                   : {}),
@@ -277,7 +285,7 @@ export function useAppointmentOutcomes(initial: OutcomeAppointment[], onUpdate?:
       });
       if (response.ok) {
         setAppointments((prev) => prev.map((apt) =>
-          apt.id === appointmentId ? { ...apt, appointmentStatus: 'unsuccessful', rebookNeeded: true } : apt,
+          apt.id === appointmentId ? { ...apt, appointmentStatus: 'unsuccessful', rebookNeeded: apt.canRebook !== false } : apt,
         ));
         setRetryingId(null);
         setRetryReason('');

@@ -1,4 +1,5 @@
 import { cookies } from 'next/headers';
+import { isPortalAccountActive } from './patient-portal-auth';
 import { jwtVerify } from 'jose';
 import { NextRequest } from 'next/server';
 
@@ -24,28 +25,7 @@ export interface PatientPortalSessionInfo {
 export async function verifyPatientPortalSession(
   request: NextRequest
 ): Promise<string | null> {
-  try {
-    const cookieStore = await cookies();
-    const sessionCookie = cookieStore.get('patient_portal_session');
-
-    if (!sessionCookie?.value) {
-      return null;
-    }
-
-    const { payload } = await jwtVerify<PortalSession>(
-      sessionCookie.value,
-      JWT_SECRET
-    );
-
-    if (payload.type !== 'patient_portal' || !payload.patientId) {
-      return null;
-    }
-
-    return payload.patientId;
-  } catch (error) {
-    console.error('Error verifying portal session:', error);
-    return null;
-  }
+  return (await getPatientPortalSessionInfo(request))?.patientId ?? null;
 }
 
 /**
@@ -55,6 +35,7 @@ export async function verifyPatientPortalSession(
 export async function getPatientPortalSessionInfo(
   request?: NextRequest
 ): Promise<PatientPortalSessionInfo | null> {
+  let session: PatientPortalSessionInfo;
   try {
     const cookieStore = await cookies();
     const sessionCookie = cookieStore.get('patient_portal_session');
@@ -72,7 +53,7 @@ export async function getPatientPortalSessionInfo(
       return null;
     }
 
-    return {
+    session = {
       patientId: payload.patientId,
       impersonatedBy: payload.impersonatedBy,
     };
@@ -80,6 +61,8 @@ export async function getPatientPortalSessionInfo(
     console.error('Error getting portal session info:', error);
     return null;
   }
+
+  return await isPortalAccountActive(session.patientId) ? session : null;
 }
 
 /**

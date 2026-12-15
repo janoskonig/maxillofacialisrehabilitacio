@@ -15,7 +15,7 @@ import { PlannerFrame } from '@/components/visit-plan/planner/PlannerFrame';
 
 type Props = {
   params: { id: string };
-  searchParams: { episodeId?: string; workPhaseId?: string };
+  searchParams: { episodeId?: string; workPhaseId?: string; stepCode?: string; pool?: string };
 };
 
 export default function PatientPlannerPage({ params: { id }, searchParams }: Props) {
@@ -73,12 +73,15 @@ export default function PatientPlannerPage({ params: { id }, searchParams }: Pro
               </Link>)}</>}
         </>}
       </div> : <PatientEpisodePlan
-        key={`${episode.id}:${searchParams.workPhaseId ?? ''}`}
+        key={JSON.stringify([episode.id, searchParams.workPhaseId, searchParams.stepCode, searchParams.pool])}
         focused
         episode={episode}
         patientId={id}
         patient={patient}
         workPhaseId={searchParams.workPhaseId}
+        requestedStep={searchParams.stepCode && !searchParams.workPhaseId
+          ? { code: searchParams.stepCode, pool: searchParams.pool }
+          : undefined}
         canEditSettings={role === 'admin' || role === 'fogpótlástanász'}
         onSettingsChanged={episodeRequest.retry}
         onManageAppointments={appointmentId => router.push(

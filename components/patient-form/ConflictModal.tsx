@@ -46,7 +46,7 @@ export function ConflictModal({
                 Konfliktus észlelve
               </h3>
               <p className="text-sm text-gray-700 dark:text-gray-300 mb-4">
-                Másik felhasználó módosította a beteg adatait közben. Mit szeretne tenni?
+                A beteg adatai közben megváltoztak. Frissítéskor a helyi módosítások elvesznek, a fogazati státusz és az implantátumok is a szerverről töltődnek be.
               </p>
               
               {details && (
@@ -86,13 +86,14 @@ export function ConflictModal({
           </button>
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-3">
+          <div className="flex flex-col gap-3">
+          <button type="button" className="btn-secondary" onClick={onDismiss}>Megtartom a helyi módosításokat</button>
           <button
             type="button"
             onClick={onRefresh}
             className="flex-1 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md transition-colors text-sm font-medium"
           >
-            Frissítés
+            Elvetés és frissítés…
           </button>
           
           {(userRole === 'admin' || userRole === 'fogpótlástanász') && onOverwrite && (
@@ -101,7 +102,7 @@ export function ConflictModal({
               onClick={onOverwrite}
               className="flex-1 bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-md transition-colors text-sm font-medium"
             >
-              Felülírás
+              Felülírás…
             </button>
           )}
           </div>

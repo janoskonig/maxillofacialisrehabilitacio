@@ -1,25 +1,11 @@
 'use client';
 
-import { startOfWeek, endOfWeek, eachDayOfInterval, format, isToday } from 'date-fns';
+import { startOfWeek, endOfWeek, eachDayOfInterval, format, isSameDay } from 'date-fns';
 import { hu } from 'date-fns/locale';
-import { budapestHour } from '@/lib/datetime';
 import { CalendarEvent } from './CalendarEvent';
 import { VirtualLane } from './VirtualLane';
 
-interface Appointment {
-  id: string;
-  startTime: string;
-  previousStartTime?: string | null;
-  timePrecision?: 'day'|'exact'|null;
-  patientName: string | null;
-  patientTaj: string | null;
-  dentistEmail: string;
-  dentistName?: string | null;
-  appointmentStatus?: 'cancelled_by_doctor' | 'cancelled_by_patient' | 'completed' | 'no_show' | null;
-  isLate?: boolean;
-  cim?: string | null;
-  teremszam?: string | null;
-}
+import { clinicToday, groupCalendarHours, type CalendarAppointment as Appointment } from '@/lib/calendar-view';
 
 interface WeekViewProps {
   currentDate: Date;
@@ -38,6 +24,7 @@ export function WeekView({
   includeVirtual = false,
   onAppointmentClick,
 }: WeekViewProps) {
+  const todayDate = clinicToday();
   const weekStart = startOfWeek(currentDate, { weekStartsOn: 1 }); // Monday
   const weekEnd = endOfWeek(currentDate, { weekStartsOn: 1 });
   const days = eachDayOfInterval({ start: weekStart, end: weekEnd });
@@ -57,23 +44,12 @@ export function WeekView({
     });
   }
 
-  const bookedHours = appointments.filter(a => a.timePrecision !== 'day').map(a => budapestHour(new Date(a.startTime)));
-  const startHour = Math.min(7, ...bookedHours);
-  const hours = Array.from({ length: Math.max(17, ...bookedHours) - startHour + 1 }, (_, i) => i + startHour);
-
-  const getAppointmentsForDate = (date: Date): Appointment[] => {
-    const dateKey = format(date, 'yyyy-MM-dd');
-    return appointmentsByDate[dateKey] || [];
-  };
-
-  const getAppointmentsForHour = (date: Date, hour: number): Appointment[] => {
-    const dayAppointments = getAppointmentsForDate(date);
-    return dayAppointments.filter((apt) => {
-      if(apt.timePrecision==='day')return false;
-      const aptDate = new Date(apt.startTime);
-      return budapestHour(aptDate) === hour;
-    });
-  };
+  const getAppointmentsForDate = (date: Date) => appointmentsByDate[format(date, 'yyyy-MM-dd')] || [];
+  const columns = days.map(day => groupCalendarHours(getAppointmentsForDate(day)));
+  const occupied = columns.flatMap(column => Array.from(column.keys()));
+  const firstHour = Math.min(7, ...occupied);
+  const lastHour = Math.max(17, ...occupied);
+  const hours = Array.from({ length: lastHour - firstHour + 1 }, (_, i) => i + firstHour);
 
   return (
     <div className="bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-800 overflow-x-auto">
@@ -89,7 +65,7 @@ export function WeekView({
         <div className="grid grid-cols-8 border-b border-gray-200 dark:border-gray-800 sticky top-0 bg-white dark:bg-gray-900 z-10">
           <div className="p-2 border-r border-gray-200 dark:border-gray-800"></div>
           {days.map((day) => {
-            const isCurrentDay = isToday(day);
+            const isCurrentDay = isSameDay(day, todayDate);
             return (
               <div
                 key={day.toISOString()}
@@ -117,20 +93,17 @@ export function WeekView({
 
         {/* Time slots */}
         {days.some(d=>getAppointmentsForDate(d).some(a=>a.timePrecision==='day'))&&<div className="grid grid-cols-8 border-b"><div className="p-2 text-xs">Pontos idő nélkül</div>{days.map(d=><div key={d.toISOString()} className="p-1 space-y-1 border-l">{getAppointmentsForDate(d).filter(a=>a.timePrecision==='day').map(a=><CalendarEvent key={a.id} appointment={a} compact onClick={()=>onAppointmentClick?.(a)}/>)}</div>)}</div>}
-        {/* A shared row grows with stacked visits and rescheduled times in any column. */}
-        {hours.map((hour) => (
+        {hours.map(hour => (
           <div key={hour} className="grid grid-cols-8 min-h-16 border-b border-gray-200 dark:border-gray-800">
-            <div className="p-1 text-xs text-gray-500 dark:text-gray-400 text-right pr-2">
-              {hour.toString().padStart(2, '0')}:00
+            <div className="p-2 text-right text-xs text-gray-600 dark:text-gray-400">
+              {String(hour).padStart(2, '0')}:00
             </div>
-            {days.map((day) => (
+            {columns.map((column, i) => (
               <div
-                key={day.toISOString()}
-                className={`border-l border-gray-200 dark:border-gray-800 p-1 space-y-0.5 ${
-                  isToday(day) ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''
-                }`}
+                key={i}
+                className={`min-w-0 border-l border-gray-200 dark:border-gray-800 p-1 space-y-1 ${isSameDay(days[i], todayDate) ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''}`}
               >
-                {getAppointmentsForHour(day, hour).map((appointment) => (
+                {column.get(hour)?.map(appointment => (
                   <CalendarEvent
                     key={appointment.id}
                     appointment={appointment}

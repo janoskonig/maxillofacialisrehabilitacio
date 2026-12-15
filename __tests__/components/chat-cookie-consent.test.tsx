@@ -1,3 +1,4 @@
+import '@testing-library/jest-dom/vitest';
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ChatCookieConsent, CookieConsent, getCookieConsent, hasSentryConsent } from '@/components/CookieConsent';
@@ -28,7 +29,8 @@ it.each(['/messages', '/patient-portal/messages'])('keeps preferences undecided 
 it('retains the regular consent banner on the patient chart', () => {
   route.pathname = '/patients/abc/view';
   const { container } = render(<CookieConsent />);
-  expect(container.querySelector('.fixed')).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Sütik és adatvédelem' })).toBeVisible();
+  expect(container.querySelector('.fixed')).toBeNull();
   expect(container.querySelector('dialog')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Testreszabás' }));
   fireEvent.click(screen.getByRole('checkbox', { name: /Hibakövetés/ }));

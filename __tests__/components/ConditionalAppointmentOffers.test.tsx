@@ -1,9 +1,9 @@
 /**
- * WP-1.4 — Betegnek küldött időpont-ajánlatok (ConditionalAppointmentOffers)
+ * WP-1.4 — A beteg időpontajánlatai (ConditionalAppointmentOffers)
  *
  * Könnyű komponens-teszt (happy-dom) mock fetch-csel:
  * - beteg-scope: EGY kártya, állapot-chipek (Várakozik / Elfogadva / Elutasítva),
- *   csak időpont/kiküldve/állapot oszlopok (Beteg/Email/TAJ nélkül),
+ *   csak időpont/létrehozva/állapot oszlopok (Beteg/Email/TAJ nélkül),
  *   e-mail-hiány jelzés a kártya tetején;
  * - globális (admin-lista) nézet: a korábbi szerkezet Beteg/Email oszlopokkal.
  */
@@ -114,7 +114,7 @@ describe('ConditionalAppointmentOffers — beteg-scope', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('Betegnek küldött időpont-ajánlatok')).toBeDefined();
+      expect(screen.getByText('A beteg időpontajánlatai')).toBeDefined();
     });
 
     // Mindhárom állapot-chip megjelenik
@@ -122,9 +122,10 @@ describe('ConditionalAppointmentOffers — beteg-scope', () => {
     expect(screen.getByText('Elfogadva')).toBeDefined();
     expect(screen.getByText('Elutasítva')).toBeDefined();
 
-    // Beteg-scope oszlopok: időpont, kiküldve, állapot
+    // Beteg-scope oszlopok: időpont, létrehozva, állapot
     expect(screen.getByText('Időpont')).toBeDefined();
-    expect(screen.getByText('Kiküldve')).toBeDefined();
+    expect(screen.getByText('Létrehozva')).toBeDefined();
+    expect(screen.queryByText('Kiküldve')).toBeNull();
     expect(screen.getByText('Állapot')).toBeDefined();
 
     // A Beteg/Email/TAJ oszlopok csak a globális nézetben léteznek
@@ -145,7 +146,7 @@ describe('ConditionalAppointmentOffers — beteg-scope', () => {
     render(<ConditionalAppointmentOffers patientId="p1" patientEmail="teszt.elek@example.com" />);
 
     await waitFor(() => {
-      expect(screen.getByText('Betegnek küldött időpont-ajánlatok')).toBeDefined();
+      expect(screen.getByText('A beteg időpontajánlatai')).toBeDefined();
     });
 
     fireEvent.click(screen.getByText('Új ajánlat küldése'));
@@ -158,7 +159,7 @@ describe('ConditionalAppointmentOffers — beteg-scope', () => {
     render(<ConditionalAppointmentOffers patientId="p1" patientEmail={null} />);
 
     await waitFor(() => {
-      expect(screen.getByText('Betegnek küldött időpont-ajánlatok')).toBeDefined();
+      expect(screen.getByText('A beteg időpontajánlatai')).toBeDefined();
     });
 
     expect(screen.getByText(/nincs rögzített e-mail címe/)).toBeDefined();
@@ -168,7 +169,7 @@ describe('ConditionalAppointmentOffers — beteg-scope', () => {
     render(<ConditionalAppointmentOffers patientId="p1" patientEmail="teszt.elek@example.com" />);
 
     await waitFor(() => {
-      expect(screen.getByText('Betegnek küldött időpont-ajánlatok')).toBeDefined();
+      expect(screen.getByText('A beteg időpontajánlatai')).toBeDefined();
     });
 
     expect(screen.queryByText(/nincs rögzített e-mail címe/)).toBeNull();

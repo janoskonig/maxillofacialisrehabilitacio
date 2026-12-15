@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { UseFormRegister, UseFormWatch, UseFormSetValue, FieldErrors } from 'react-hook-form';
 import { Patient, nyakiBlokkdisszekcioOptions } from '@/lib/types';
 import { isHardRequiredField } from '@/lib/clinical-rules';
-import { formatDateForInput } from '@/lib/dateUtils';
+import { calendarDate, civilDay } from '@/lib/patient-form-values';
 import { Calendar } from 'lucide-react';
 import { format } from 'date-fns';
 import { hu } from 'date-fns/locale';
@@ -29,7 +29,7 @@ interface AnamnezisEtcSectionProps {
 function fmtDate(value?: string | null): string {
   if (!value) return '';
   try {
-    const d = new Date(value);
+    const d = calendarDate(value)!;
     if (isNaN(d.getTime())) return value;
     return format(d, 'yyyy. MMM d.', { locale: hu });
   } catch {
@@ -124,10 +124,10 @@ export function AnamnezisSection({
               <div>
                 <label className="form-label">Baleset időpontja</label>
                 <DatePicker
-                  selected={watch('balesetIdopont') ? new Date(watch('balesetIdopont') || '') : null}
+                  selected={calendarDate(watch('balesetIdopont'))}
                   onChange={(date: Date | null) => {
-                    const formatted = date ? formatDateForInput(date.toISOString().split('T')[0]) : '';
-                    setValue('balesetIdopont', formatted, { shouldValidate: true });
+                    const formatted = civilDay(date);
+                    setValue('balesetIdopont', formatted, { shouldDirty: true, shouldValidate: true });
                   }}
                   placeholder="Válasszon dátumot"
                   disabled={isViewOnly}
@@ -158,10 +158,10 @@ export function AnamnezisSection({
               {!reviewMode && <><div>
                 <label className="form-label">Műtét ideje</label>
                 <DatePicker
-                  selected={watch('mutetIdeje') ? new Date(watch('mutetIdeje') || '') : null}
+                  selected={calendarDate(watch('mutetIdeje'))}
                   onChange={(date: Date | null) => {
-                    const formatted = date ? formatDateForInput(date.toISOString().split('T')[0]) : '';
-                    setValue('mutetIdeje', formatted, { shouldValidate: true });
+                    const formatted = civilDay(date);
+                    setValue('mutetIdeje', formatted, { shouldDirty: true, shouldValidate: true });
                   }}
                   placeholder="Válasszon dátumot"
                   disabled={isViewOnly}

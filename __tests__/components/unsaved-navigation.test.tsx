@@ -84,3 +84,23 @@ it('blocks multi-entry Forward while saving without adding a history entry',asyn
   expect(h.length).toBe(length);
   expect(m.confirm).not.toHaveBeenCalled();
 });
+
+it('replays Back after the last dirty form saves and unregisters its guard', async () => {
+  const h = window.history;
+  h.replaceState({__NA: true}, '', '/patients');
+  h.pushState({__NA: true}, '', '/patients/example/view');
+  let done!: (allowed: boolean) => void;
+  const flush = vi.fn(() => new Promise<boolean>(resolve => { done = resolve; }));
+  function Draft({ dirty }: {dirty: boolean}) {
+    useUnsavedNavigation({ dirty, beforeLeave: flush });
+    return null;
+  }
+  const { rerender } = render(<Draft dirty />);
+  h.back();
+  await waitFor(() => expect(flush).toHaveBeenCalledOnce());
+  expect(location.pathname).toBe('/patients/example/view');
+  rerender(<Draft dirty={false} />);
+  done(true);
+  await waitFor(() => expect(location.pathname).toBe('/patients'));
+  expect(m.confirm).not.toHaveBeenCalled();
+});

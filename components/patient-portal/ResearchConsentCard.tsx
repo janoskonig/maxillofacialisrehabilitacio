@@ -59,6 +59,8 @@ export function ResearchConsentCard() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Hiba');
       setState(data.state);
+      setAgreed(false);
+      setWithdrawReason('');
       showToast('Hozzájárulás frissítve', 'success');
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'Hiba történt', 'error');
@@ -102,6 +104,9 @@ export function ResearchConsentCard() {
         </div>
       ) : (
         <>
+          {state.consentStatus === 'withdrawn' && (
+            <p role="status" className="text-sm mb-4 font-medium">Hozzájárulás visszavonva</p>
+          )}
           {state.consentStatus === 'declined' && (
             <div className="flex items-center gap-2 text-gray-700 dark:text-gray-300 bg-gray-50 dark:bg-gray-800/60 rounded-lg p-3 text-sm mb-4">
               <XCircle className="w-5 h-5 shrink-0" />
@@ -161,10 +166,10 @@ export function ResearchConsentCard() {
 
       {state.consentStatus === 'granted' && (
         <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-800">
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-            Visszavonás indoka
+          <label htmlFor="withdraw-reason" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+            Visszavonás indoka (legalább 3 karakter)
           </label>
-          <textarea
+          <textarea id="withdraw-reason" maxLength={2000}
             className="w-full border border-gray-300 dark:border-gray-700 rounded-lg p-2 text-sm"
             rows={2}
             value={withdrawReason}

@@ -1,5 +1,6 @@
 import { savePatientProsthesisTypes } from '@/lib/patient-prosthesis-types';
 import { NextResponse } from 'next/server';
+import { PATIENT_NEXT_APPOINTMENT_FROM } from '@/lib/queries/patient-next-appointment';
 import { getDbPool } from '@/lib/db';
 import { normalizeToTreatmentTypeCode } from '@/lib/treatment-type-normalize';
 import { Patient, patientSchema } from '@/lib/types';
@@ -39,15 +40,7 @@ const HAS_OPEN_EPISODE_SQL = `EXISTS (
   WHERE pe.patient_id = p.id AND pe.status = 'open'
 )`;
 
-const HAS_FUTURE_APPOINTMENT_SQL = `EXISTS (
-  SELECT 1
-  FROM appointments apt
-  JOIN available_time_slots ats ON ats.id = apt.time_slot_id
-  WHERE apt.patient_id = p.id
-    AND ats.start_time >= NOW()
-    AND (apt.appointment_status IS NULL OR apt.appointment_status NOT IN ('cancelled_by_doctor', 'cancelled_by_patient'))
-    AND (apt.approval_status IS NULL OR apt.approval_status <> 'rejected')
-)`;
+const HAS_FUTURE_APPOINTMENT_SQL = `EXISTS (SELECT 1 ${PATIENT_NEXT_APPOINTMENT_FROM})`;
 
 const MISSING_REQUIRED_DOCUMENT_SQL = `NOT EXISTS (
   SELECT 1
@@ -165,11 +158,11 @@ export const GET = authedHandler(async (req, { auth }) => {
   const sortParam = searchParams.get('sort');
   const directionParam = searchParams.get('direction');
   const ALLOWED_SORT_COLUMNS: Record<string, string> = { nev: 'nev', createdAt: 'created_at', kezeleoorvos: 'kezeleoorvos' };
-  const sortColumn = (sortParam && ALLOWED_SORT_COLUMNS[sortParam]) || 'created_at';
+  const sortColumn = sortParam && Object.prototype.hasOwnProperty.call(ALLOWED_SORT_COLUMNS, sortParam) ? ALLOWED_SORT_COLUMNS[sortParam] : 'created_at';
   const sortDir = directionParam === 'asc' ? 'ASC' : 'DESC';
   // Kezelőorvos szerinti rendezésnél a kijelöletlen (NULL) betegek mindig a
   // lista végére kerüljenek, iránytól függetlenül.
-  const nullsClause = sortColumn === 'kezeleoorvos' ? ' NULLS LAST' : '';
+  const nullsClause = sortColumn === 'kezeleoorvos' || sortParam === 'idopont' ? ' NULLS LAST' : '';
 
   const role = auth.role;
   const userEmail = auth.email;
@@ -230,7 +223,9 @@ export const GET = authedHandler(async (req, { auth }) => {
   const fromClause = fromParts.join('\n       ');
 
   const selectFields = prefixedListFields;
-  const orderBy = `p.${sortColumn}`;
+  const orderBy = sortParam === 'idopont'
+    ? `(SELECT MIN(ats.start_time) ${PATIENT_NEXT_APPOINTMENT_FROM})`
+    : `p.${sortColumn}`;
 
   if (sqlQuery) {
     baseParams.push(`%${sqlQuery}%`);
@@ -289,7 +284,7 @@ export const GET = authedHandler(async (req, { auth }) => {
     `SELECT ${selectFields}
      ${fromClause}
      ${selectedWhere}
-     ORDER BY ${orderBy} ${sortDir}${nullsClause}${limitOffset}`,
+     ORDER BY ${orderBy} ${sortDir}${nullsClause}, p.id ASC${limitOffset}`,
     dataQueryParams,
   );
   const totalPromise = pool.query(
@@ -442,6 +437,9 @@ export const POST = authedHandler(async (req, { auth }) => {
   logger.info('POST /api/patients - Fogadott adatok:', JSON.stringify(body, null, 2));
   
   let validatedPatient = patientSchema.parse(body);
+  if (validatedPatient.halalDatum) {
+    return NextResponse.json({ error: 'A halálozás csak a mentett beteg kartonján, külön megerősítéssel rögzíthető.' }, { status: 400 });
+  }
   logger.info('Validált adatok:', JSON.stringify(validatedPatient, null, 2));
 
   const pool = getDbPool();
@@ -615,27 +613,23 @@ export const POST = authedHandler(async (req, { auth }) => {
   // felvételét: logolunk és megyünk tovább.
   let episode = null;
   try {
-    if (validatedPatient.halalDatum) {
-      logger.info(`Elhunyt beteghez automatikus epizód nem nyílik: ${result.rows[0].id}`);
-    } else {
-      episode = await openIntakeEpisode(pool, {
-        patientId: result.rows[0].id as string,
-        createdBy: userEmail,
-        source: validatedPatient,
-      });
-      if (episode) {
-        await logActivity(
-          req,
-          userEmail,
-          'patient_episode_created',
-          JSON.stringify({
-            patientId: result.rows[0].id,
-            episodeId: episode.id,
-            reason: episode.reason,
-            auto: true,
-          })
-        );
-      }
+    episode = await openIntakeEpisode(pool, {
+      patientId: result.rows[0].id as string,
+      createdBy: userEmail,
+      source: validatedPatient,
+    });
+    if (episode) {
+      await logActivity(
+        req,
+        userEmail,
+        'patient_episode_created',
+        JSON.stringify({
+          patientId: result.rows[0].id,
+          episodeId: episode.id,
+          reason: episode.reason,
+          auto: true,
+        })
+      );
     }
   } catch (episodeErr) {
     logger.error('Automatikus epizódnyitás sikertelen (create):', episodeErr);

@@ -15,6 +15,12 @@ let cachedUser: AuthUser | null = null;
 let checking: Promise<AuthUser | null> | null = null;
 let sessionVersion = 0;
 
+export function resetUserSession() {
+  sessionVersion++;
+  checking = null;
+  cachedUser = null;
+}
+
 // Share simultaneous checks (page + socket) only until the response arrives.
 export function getCurrentUser(): Promise<AuthUser | null> {
   if (typeof window === 'undefined') return Promise.resolve(null);
@@ -73,9 +79,7 @@ export const getUserRole = async (): Promise<'admin' | 'fogpótlástanász' | 't
 
 export const logout = async (): Promise<void> => {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('chat-logout'));
-  sessionVersion++;
-  checking = null;
-  cachedUser = null;
+  resetUserSession();
   try {
     await fetch('/api/auth/logout', {
       method: 'POST',
@@ -84,9 +88,7 @@ export const logout = async (): Promise<void> => {
   } catch (error) {
     console.error('Logout error:', error);
   }
-  sessionVersion++;
-  checking = null;
-  cachedUser = null;
+  resetUserSession();
   // SessionStorage törlése biztonsági okokból
   try {
     sessionStorage.clear();

@@ -24,6 +24,8 @@ export const GET = apiHandler(async (req, { correlationId }) => {
 
   const queryParams: unknown[] = [];
   const conditions: string[] = ['ats.start_time >= NOW()', "ats.status = 'available'", "ats.slot_purpose IN ('consult', 'flexible')"];
+  // Keep the full set of eligible doctors when narrowing the slots.
+  const doctorsWhere = conditions.join(' AND ');
   if (dentistEmail && dentistEmail.trim()) {
     conditions.push('u.email = $1');
     queryParams.push(dentistEmail.trim());
@@ -60,14 +62,14 @@ export const GET = apiHandler(async (req, { correlationId }) => {
     SELECT DISTINCT u.email, u.doktor_neve as "dentistName"
     FROM available_time_slots ats
     LEFT JOIN users u ON ats.user_id = u.id
-    ${whereClause}
+    WHERE ${doctorsWhere}
     ORDER BY u.doktor_neve ASC
   `;
 
   const [slotsResult, countResult, doctorsResult] = await Promise.all([
     pool.query(slotsQuery, queryParams),
     pool.query(countQuery, queryParams.slice(0, -2)),
-    pool.query(doctorsQuery, queryParams.slice(0, -2)),
+    pool.query(doctorsQuery),
   ]);
 
   const total = countResult.rows[0]?.total ?? 0;

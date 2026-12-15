@@ -5,7 +5,6 @@ import { PatientDocument } from '@/lib/types';
 import type { PatientDocumentAnnotation } from '@/lib/types/document-annotation';
 import { fetchAnnotationsBatchForPatient } from '@/lib/document-annotations-batch-client';
 import { Upload, File, Download, Trash2, X, Tag, Plus, Package, FileQuestion } from 'lucide-react';
-import { getCurrentUser } from '@/lib/auth';
 import { formatDateForDisplay } from '@/lib/dateUtils';
 import { useToast } from '@/contexts/ToastContext';
 import { DocumentCard } from './DocumentCard';
@@ -24,6 +23,7 @@ interface PatientDocumentsProps {
   canDelete?: boolean;
   onSavePatientBeforeUpload?: () => Promise<string | null>; // Returns patientId or null
   isPatientDirty?: boolean;
+  onChanged?: () => void;
   /** Üzenet kontextus-linkből: dokumentum előnézet megnyitása. */
   highlightDocumentId?: string | null;
 }
@@ -37,11 +37,15 @@ export function PatientDocuments({
   canDelete = false,
   onSavePatientBeforeUpload,
   isPatientDirty = false,
+  onChanged,
   highlightDocumentId = null,
 }: PatientDocumentsProps) {
   const { showToast, confirm: confirmDialog } = useToast();
   const [documents, setDocuments] = useState<PatientDocument[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(!!patientId);
+  const [loadError, setLoadError] = useState(false);
+  const [uploadFailed, setUploadFailed] = useState(false);
+  const [documentAttempt, setDocumentAttempt] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [showUploadForm, setShowUploadForm] = useState(false);
@@ -55,7 +59,6 @@ export function PatientDocuments({
   const [selectedTagIndex, setSelectedTagIndex] = useState(-1);
   const tagInputRef = useRef<HTMLInputElement>(null);
   const tagSuggestionsRef = useRef<HTMLDivElement>(null);
-  const [userRole, setUserRole] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragCounterRef = useRef(0);
   const [isDragging, setIsDragging] = useState(false);
@@ -74,15 +77,17 @@ export function PatientDocuments({
   }, [patientId, episodeId, clinicalReviewId]);
 
   useEffect(() => {
-    const checkRole = async () => {
-      const user = await getCurrentUser();
-      if (user) {
-        setUserRole(user.role);
-      }
-    };
-    checkRole();
-  }, []);
-
+    setDocuments([]);
+    setPreviewDocument(null);
+    setShowUploadForm(false);
+    setSelectedFiles([]);
+    setDescription('');
+    setTags([]);
+    setNewTag('');
+    setUploadFailed(false);
+    setLoadError(false);
+    loadAvailableTags();
+  }, [patientId]);
 
   useEffect(() => {
     if (!highlightDocumentId || documents.length === 0) return;
@@ -159,35 +164,34 @@ export function PatientDocuments({
     setSelectedTagIndex(-1);
   }, [newTag, availableTags, tags]);
 
-  const loadDocuments = useCallback(async () => {
-    if (!patientId) return;
-    
-    try {
-      setLoading(true);
-      const response = await fetch(`/api/patients/${patientId}/documents`);
-      if (!response.ok) {
-        throw new Error('Failed to load documents');
-      }
-      const data = await response.json();
-      setDocuments(data.documents || []);
-    } catch (error) {
-      console.error('Error loading documents:', error);
-    } finally {
-      setLoading(false);
-    }
-  }, [patientId]);
-
+  // Retrying the list must not reset the upload draft. A response for the
+  // previous patient must never replace the active patient's documents.
   useEffect(() => {
-    void loadDocuments();
-    void loadAvailableTags();
-  }, [loadDocuments]);
+    if (!patientId) {
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoading(true);
+    setLoadError(false);
+    fetch(`/api/patients/${patientId}/documents`, { signal })
+      .then(async response => {
+        if (!response.ok) throw new Error('Failed to load documents');
+        const data = await response.json();
+        if (!Array.isArray(data.documents)) throw new Error('Invalid document list');
+        if (!signal.aborted) setDocuments(data.documents);
+      })
+      .catch(() => { if (!signal.aborted) setLoadError(true); })
+      .finally(() => { if (!signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [patientId, documentAttempt]);
 
   function chooseUpload() {
+    if (uploading) return;
     setShowUploadForm(true);
-    requestAnimationFrame(() => {
-      fileInputRef.current?.parentElement?.scrollIntoView({ block: 'center' });
-      fileInputRef.current?.click();
-    });
+    fileInputRef.current?.click();
+    requestAnimationFrame(() => fileInputRef.current?.nextElementSibling?.scrollIntoView({ block: 'center' }));
   }
 
   const loadAnnotationBatch = useCallback(async () => {
@@ -259,6 +263,8 @@ export function PatientDocuments({
       }
     }
     
+    if (uploading) return;
+    setUploadFailed(false);
     setSelectedFiles(fileArray);
     setShowUploadForm(true);
   };
@@ -298,7 +304,7 @@ export function PatientDocuments({
   };
 
   const handleUpload = async () => {
-    if (selectedFiles.length === 0) return;
+    if (uploading || selectedFiles.length === 0) return;
 
     // Validate: OP tag can only be used with image files
     const hasOPTag = tags.some(tag => 
@@ -339,40 +345,35 @@ export function PatientDocuments({
       }
     }
 
-    // Check if patient needs to be saved first
-    let currentPatientId = patientId;
-    if ((!currentPatientId || isPatientDirty) && onSavePatientBeforeUpload) {
-      try {
-        const savedPatientId = await onSavePatientBeforeUpload();
-        if (!savedPatientId) {
-          showToast('A beteg mentése szükséges a dokumentum feltöltéséhez. Kérjük, mentse el először a beteg adatait.', 'error');
+    setUploading(true);
+    try {
+      // Check if patient needs to be saved first
+      let currentPatientId = patientId;
+      if ((!currentPatientId || isPatientDirty) && onSavePatientBeforeUpload) {
+        try {
+          const savedPatientId = await onSavePatientBeforeUpload();
+          if (!savedPatientId) {
+            showToast('A beteg mentése szükséges a dokumentum feltöltéséhez. Kérjük, mentse el először a beteg adatait.', 'error');
+            return;
+          }
+          currentPatientId = savedPatientId;
+        } catch (error: any) {
+          console.error('Error saving patient before upload:', error);
+          const errorMessage = error instanceof Error ? error.message : 'Hiba történt a beteg mentésekor';
+          showToast(`Hiba a beteg mentésekor: ${errorMessage}. A dokumentum feltöltése megszakadt.`, 'error');
           return;
         }
-        currentPatientId = savedPatientId;
-        // Reload documents with new patient ID
-        if (currentPatientId) {
-          await loadDocuments();
-        }
-      } catch (error: any) {
-        console.error('Error saving patient before upload:', error);
-        const errorMessage = error instanceof Error ? error.message : 'Hiba történt a beteg mentésekor';
-        showToast(`Hiba a beteg mentésekor: ${errorMessage}. A dokumentum feltöltése megszakadt.`, 'error');
+      }
+
+      if (!currentPatientId) {
+        showToast('Hiba: A beteg ID nem elérhető. Kérjük, mentse el először a beteg adatait.', 'error');
         return;
       }
-    }
 
-    if (!currentPatientId) {
-      showToast('Hiba: A beteg ID nem elérhető. Kérjük, mentse el először a beteg adatait.', 'error');
-      return;
-    }
-
-    try {
-      setUploading(true);
       setUploadProgress(0);
 
       const uploadedDocuments: PatientDocument[] = [];
-      let successCount = 0;
-      let errorCount = 0;
+      const failedFiles: File[] = [];
 
       // Upload each file with the same tags and description
       for (let i = 0; i < selectedFiles.length; i++) {
@@ -384,7 +385,6 @@ export function PatientDocuments({
             formData.append('description', description.trim());
           }
           // Always send tags, even if empty array
-          console.log('Sending tags:', tags);
           formData.append('tags', JSON.stringify(tags));
 
           const response = await fetch(`/api/patients/${currentPatientId}/documents`, {
@@ -399,40 +399,34 @@ export function PatientDocuments({
 
           const data = await response.json();
           uploadedDocuments.push(data.document);
-          successCount++;
-          
-          // Update progress
+        } catch {
+          failedFiles.push(file);
+        } finally {
           setUploadProgress(Math.round(((i + 1) / selectedFiles.length) * 100));
-        } catch (error) {
-          console.error(`Error uploading file ${file.name}:`, error);
-          errorCount++;
         }
       }
 
       if (uploadedDocuments.length > 0) {
-        setDocuments([...uploadedDocuments, ...documents]);
-        // Reload available tags to include any new tags
-        loadAvailableTags();
+        setDocuments(previous => [...uploadedDocuments, ...previous]);
+        onChanged?.();
+        void loadAvailableTags();
       }
 
-      // Show success/error message
-      if (successCount > 0 && errorCount === 0) {
-        showToast(`${successCount} fájl sikeresen feltöltve`, 'success');
-      } else if (successCount > 0 && errorCount > 0) {
-        showToast(`${successCount} fájl feltöltve, ${errorCount} fájl hibával`, 'error');
-      } else {
-        showToast('Hiba történt a fájlok feltöltésekor', 'error');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setUploadFailed(failedFiles.length > 0);
+      if (failedFiles.length) {
+        setSelectedFiles(failedFiles);
+        showToast(`${uploadedDocuments.length} fájl feltöltve, ${failedFiles.length} sikertelen. Próbálja újra.`, 'error');
+        return;
       }
-      
+
+      showToast(`${uploadedDocuments.length} fájl sikeresen feltöltve`, 'success');
       // Reset form
       setSelectedFiles([]);
       setDescription('');
       setTags([]);
       setNewTag('');
       setShowUploadForm(false);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
     } catch (error) {
       console.error('Error uploading documents:', error);
       showToast(error instanceof Error ? error.message : 'Hiba történt a feltöltés során', 'error');
@@ -494,7 +488,8 @@ export function PatientDocuments({
       }
 
       const data = await response.json();
-      setDocuments(documents.filter(d => d.id !== doc.id));
+      setDocuments(previous => previous.filter(d => d.id !== doc.id));
+      onChanged?.();
       
       // Show success message
       showToast(data.message || 'Dokumentum sikeresen törölve', 'success');
@@ -524,6 +519,7 @@ export function PatientDocuments({
     const data = await response.json();
     const updatedDoc: PatientDocument = data.document;
     setDocuments((prev) => prev.map((d) => (d.id === updatedDoc.id ? { ...d, ...updatedDoc } : d)));
+    onChanged?.();
     loadAvailableTags();
     showToast('Címkék sikeresen mentve', 'success');
   };
@@ -634,7 +630,7 @@ export function PatientDocuments({
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-lg font-semibold text-gray-900 dark:text-gray-100 flex items-center">
           <File className="w-5 h-5 mr-2 text-medical-primary" />
-          Dokumentumok ({documents.length})
+          Dokumentumok{!loadError && !loading && ` (${documents.length})`}
         </h4>
         <div className="flex flex-wrap gap-2">
           {canUpload && (
@@ -656,7 +652,8 @@ export function PatientDocuments({
               </button>
               <button
                 type="button"
-                onClick={() => showUploadForm ? setShowUploadForm(false) : chooseUpload()}
+                disabled={uploading}
+                onClick={chooseUpload}
                 className="btn-primary text-sm"
               >
                 <Upload className="w-4 h-4 mr-2" />
@@ -691,12 +688,21 @@ export function PatientDocuments({
         />
       ))}
 
+      {canUpload && !isViewOnly && (
+        <input ref={fileInputRef} id="patient-upload-files" type="file" className="hidden"
+          accept={fileAccept} multiple disabled={uploading}
+          onChange={event => {
+            if (event.target.files?.length) handleFileSelect(event.target.files);
+            event.target.value = '';
+          }}
+        />
+      )}
       {/* Upload Form */}
       {showUploadForm && canUpload && !isViewOnly && (
-        <div className="mb-6 p-4 bg-gray-50 dark:bg-gray-800/60 rounded-lg border-2 border-dashed border-gray-300 dark:border-gray-700">
+        <fieldset disabled={uploading} className="min-w-0 mb-6 p-4 bg-gray-50 dark:bg-gray-800/60 rounded-lg border-2 border-dashed border-gray-300 dark:border-gray-700">
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+              <label htmlFor="patient-upload-files" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                 Fájl kiválasztása
               </label>
               <div
@@ -709,20 +715,16 @@ export function PatientDocuments({
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
+                role="button"
+                tabIndex={uploading ? -1 : 0}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    fileInputRef.current?.click();
+                  }
+                }}
                 onClick={() => fileInputRef.current?.click()}
               >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  className="hidden"
-                  accept={fileAccept}
-                  multiple
-                  onChange={(e) => {
-                    if (e.target.files && e.target.files.length > 0) {
-                      handleFileSelect(e.target.files);
-                    }
-                  }}
-                />
                 <Upload className="w-8 h-8 mx-auto mb-2 text-gray-400 dark:text-gray-500" />
                 <p className="text-sm text-gray-600 dark:text-gray-400">
                   {selectedFiles.length > 0 
@@ -737,6 +739,17 @@ export function PatientDocuments({
               </div>
             </div>
 
+            {selectedFiles.length === 0 && (
+              <button type="button" className="btn-secondary" onClick={() => setShowUploadForm(false)}>
+                Mégse
+              </button>
+            )}
+            {uploadFailed && selectedFiles.length > 0 && (
+              <p role="alert" className="break-words text-sm text-red-700 dark:text-red-300">
+                Sikertelen feltöltés: {selectedFiles.map(file => file.name).join(', ')}.
+                Újrapróbáláskor csak ezek a fájlok kerülnek feltöltésre.
+              </p>
+            )}
             {selectedFiles.length > 0 && (
               <>
                 <div>
@@ -881,6 +894,7 @@ export function PatientDocuments({
                     type="button"
                     onClick={() => {
                       setShowUploadForm(false);
+                      setUploadFailed(false);
                       setSelectedFiles([]);
                       setDescription('');
                       setTags([]);
@@ -893,24 +907,30 @@ export function PatientDocuments({
                   <button
                     type="button"
                     onClick={handleUpload}
-                    disabled={uploading || selectedFiles.length === 0}
+                    disabled={uploading || loading || selectedFiles.length === 0}
                     className="btn-primary"
                   >
                     {uploading 
-                      ? `Feltöltés... (${selectedFiles.length} fájl)` 
-                      : `Feltöltés (${selectedFiles.length} fájl)`}
+                      ? `Feltöltés… ${uploadProgress}%`
+                      : `${uploadFailed ? "Újrapróbálás" : "Feltöltés"} (${selectedFiles.length} fájl)`}
                   </button>
                 </div>
               </>
             )}
           </div>
-        </div>
+        </fieldset>
       )}
 
       {/* Documents List */}
+      {loadError && (
+        <div role="alert" className="my-4 text-sm text-red-700 dark:text-red-300">
+          A dokumentumok listája nem tölthető be. {documents.length > 0 && 'A látható lista hiányos lehet.'}
+          <button type="button" className="btn-secondary ml-2" onClick={() => setDocumentAttempt(n => n + 1)}>Újrapróbálás</button>
+        </div>
+      )}
       {loading ? (
         <div className="text-center py-8 text-gray-500 dark:text-gray-400">Betöltés...</div>
-      ) : documents.length === 0 ? (
+      ) : documents.length === 0 ? loadError ? null : (
         <div className="text-center py-8 text-gray-500 dark:text-gray-400">
           <File className="w-12 h-12 mx-auto mb-2 text-gray-300" />
           <p>Nincsenek dokumentumok</p>

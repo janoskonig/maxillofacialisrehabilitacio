@@ -1,12 +1,15 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { Calendar, Clock, MapPin, CheckCircle, XCircle, AlertCircle, X, ChevronLeft, ChevronRight } from 'lucide-react';
-import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
+import { Calendar, Clock, MapPin, X, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useToast } from '@/contexts/ToastContext';
 import { BookingModal } from './BookingModal';
 import { CancellationModal } from './CancellationModal';
+import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
+import { PortalAppointmentDecision } from './PortalAppointmentDecision';
+import { PortalAppointmentBadge } from './PortalAppointmentBadge';
+import { groupPatientAppointments } from '@/lib/patient-appointment-groups';
 
 interface Appointment {
   id: string;
@@ -31,7 +34,7 @@ interface TimeSlot {
 }
 
 export function PatientAppointmentsList() {
-  const router = useRouter();
+  const { push } = useRouter();
   const { showToast } = useToast();
   const [loading, setLoading] = useState(true);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
@@ -40,7 +43,9 @@ export function PatientAppointmentsList() {
   const [selectedDoctorEmail, setSelectedDoctorEmail] = useState<string | null>(null);
   const [slotsPage, setSlotsPage] = useState(1);
   const [slotsPagination, setSlotsPagination] = useState<{ page: number; limit: number; total: number; totalPages: number } | null>(null);
-  const [loadingSlots, setLoadingSlots] = useState(false);
+  const [loadingSlots, setLoadingSlots] = useState(true);
+  const [slotsFailed, setSlotsFailed] = useState(false);
+  const [appointmentsFailed, setAppointmentsFailed] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState<TimeSlot | null>(null);
   const [bookingLoading, setBookingLoading] = useState(false);
   const [cancellingAppointment, setCancellingAppointment] = useState<Appointment | null>(null);
@@ -50,43 +55,35 @@ export function PatientAppointmentsList() {
   const [pastAppointmentsPage, setPastAppointmentsPage] = useState(1);
   const ITEMS_PER_PAGE = 5;
 
-  useEffect(() => {
-    fetchAppointments();
-  }, []);
-
-  useEffect(() => {
-    setSlotsPage(1);
-  }, [selectedDoctorEmail]);
-
-  useEffect(() => {
-    fetchAvailableSlots();
-  }, [selectedDoctorEmail, slotsPage]);
-
-  const fetchAppointments = async () => {
+  const fetchAppointments = useCallback(async () => {
     try {
       setLoading(true);
-      const response = await fetch('/api/patient-portal/appointments', {
-        credentials: 'include',
-      });
-
-      if (!response.ok || response.status === 401) {
-        router.push('/patient-portal');
+      setAppointmentsFailed(false);
+      const response = await fetch('/api/patient-portal/appointments', { credentials: 'include', cache: 'no-store' });
+      if (response.status === 401) {
+        push('/patient-portal');
         return;
       }
-
+      if (!response.ok) throw new Error('Az időpontok nem tölthetők be.');
       const data = await response.json();
       setAppointments(data.appointments || []);
     } catch (error) {
       console.error('Hiba az időpontok betöltésekor:', error);
-      showToast('Hiba történt az időpontok betöltésekor', 'error');
+      setAppointmentsFailed(true);
     } finally {
       setLoading(false);
     }
-  };
+  }, [push]);
 
-  const fetchAvailableSlots = async () => {
+  const latestSlotRequest = useRef(0);
+  const fetchAvailableSlots = useCallback(async () => {
+    const version = ++latestSlotRequest.current;
     try {
       setLoadingSlots(true);
+      setSlotsFailed(false);
+      setAvailableSlots([]);
+      setSlotsPagination(null);
+      setSelectedSlot(null);
       const params = new URLSearchParams();
       if (selectedDoctorEmail) params.set('dentistEmail', selectedDoctorEmail);
       params.set('page', String(slotsPage));
@@ -95,28 +92,34 @@ export function PatientAppointmentsList() {
         credentials: 'include',
       });
 
-      if (!response.ok || response.status === 401) {
+      if (version !== latestSlotRequest.current) return;
+      if (response.status === 401) {
+        push('/patient-portal');
         return;
       }
+      if (!response.ok) throw new Error('A szabad időpontok betöltése sikertelen.');
 
       const data = await response.json();
+      if (version !== latestSlotRequest.current) return;
       setAvailableSlots(data.timeSlots || []);
-      setDoctors(data.doctors || []);
+      if (!selectedDoctorEmail) setDoctors(data.doctors || []);
       setSlotsPagination(data.pagination || null);
     } catch (error) {
-      console.error('Hiba a szabad időpontok betöltésekor:', error);
-      showToast('Hiba történt a szabad időpontok betöltésekor', 'error');
+      if (version === latestSlotRequest.current) setSlotsFailed(true);
     } finally {
-      setLoadingSlots(false);
+      if (version === latestSlotRequest.current) setLoadingSlots(false);
     }
-  };
+  }, [selectedDoctorEmail, slotsPage, push]);
+
+  useEffect(() => { void fetchAppointments(); }, [fetchAppointments]);
+  useEffect(() => { void fetchAvailableSlots(); }, [fetchAvailableSlots]);
 
   const handleBookSlot = (slot: TimeSlot) => {
     setSelectedSlot(slot);
   };
 
   const handleConfirmBooking = async () => {
-    if (!selectedSlot) return;
+    if (!selectedSlot || loadingSlots || slotsFailed || !availableSlots.includes(selectedSlot)) return;
 
     setBookingLoading(true);
     try {
@@ -170,19 +173,23 @@ export function PatientAppointmentsList() {
         credentials: 'include',
         body: JSON.stringify({
           cancellationReason,
+          timeSlotId: cancellingAppointment.timeSlotId,
         }),
       });
 
       const data = await response.json();
 
       if (!response.ok) {
+        if (response.status === 409) {
+          setCancellingAppointment(null);
+          await fetchAppointments();
+        }
         throw new Error(data.error || 'Hiba történt az időpont lemondásakor');
       }
 
       showToast('Időpont sikeresen lemondva!', 'success');
       setCancellingAppointment(null);
-      // Refresh appointments list
-      await fetchAppointments();
+      await Promise.all([fetchAppointments(), fetchAvailableSlots()]);
     } catch (error) {
       console.error('Hiba az időpont lemondásakor:', error);
       showToast(
@@ -194,66 +201,13 @@ export function PatientAppointmentsList() {
     }
   };
 
-  const getStatusBadge = (appointment: Appointment) => {
-    if (appointment.approvalStatus === 'pending') {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-orange-100 dark:bg-orange-950/50 text-orange-700 dark:text-orange-300 rounded">
-          <AlertCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Jóváhagyásra vár</span>
-          <span className="xs:hidden">Vár</span>
-        </span>
-      );
-    }
-    if (appointment.approvalStatus === 'rejected') {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-red-100 dark:bg-red-950/50 text-red-700 dark:text-red-300 rounded">
-          <XCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Elutasítva</span>
-          <span className="xs:hidden">Elutas.</span>
-        </span>
-      );
-    }
-    if (appointment.approvalStatus === 'approved') {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-green-100 dark:bg-green-950/50 text-green-700 dark:text-green-300 rounded">
-          <CheckCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Jóváhagyva</span>
-          <span className="xs:hidden">OK</span>
-        </span>
-      );
-    }
-    if (appointment.appointmentStatus === 'completed') {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-blue-100 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 rounded">
-          <CheckCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Lezárva</span>
-          <span className="xs:hidden">Lezárva</span>
-        </span>
-      );
-    }
-    if (appointment.appointmentStatus === 'cancelled_by_doctor' || appointment.appointmentStatus === 'cancelled_by_patient') {
-      return (
-        <span className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 text-[10px] sm:text-xs font-medium bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 rounded">
-          <XCircle className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
-          <span className="hidden xs:inline">Törölve</span>
-          <span className="xs:hidden">Törölve</span>
-        </span>
-      );
-    }
-    return null;
-  };
+  const { upcoming, history, undocumented } = groupPatientAppointments(appointments);
+  const activeGroups = [
+    { title: 'Következő időpontok', rows: upcoming.filter(a => a.approvalStatus !== 'pending') },
+    { title: 'Válaszra váró időpontok', rows: upcoming.filter(a => a.approvalStatus === 'pending') },
+  ];
+  const pastAppointments = [...history, ...undocumented].sort((a, b) => Date.parse(b.startTime) - Date.parse(a.startTime));
 
-  const isPast = (startTime: string) => {
-    return new Date(startTime) < new Date();
-  };
-
-  const upcomingAppointments = appointments
-    .filter((apt) => !isPast(apt.startTime))
-    .sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
-  const pastAppointments = appointments
-    .filter((apt) => isPast(apt.startTime))
-    .sort((a, b) => new Date(b.startTime).getTime() - new Date(a.startTime).getTime());
-  
   // Pagination calculations for past appointments
   const totalPastPages = Math.ceil(pastAppointments.length / ITEMS_PER_PAGE);
   const startIndex = (pastAppointmentsPage - 1) * ITEMS_PER_PAGE;
@@ -267,15 +221,8 @@ export function PatientAppointmentsList() {
     }
   }, [pastAppointments.length, pastAppointmentsPage, totalPastPages]);
 
-  const canCancelAppointment = (appointment: Appointment) => {
-    // Can cancel if:
-    // 1. Appointment is in the future
-    // 2. Not already cancelled
-    return (
-      !isPast(appointment.startTime) &&
-      appointment.appointmentStatus !== 'cancelled_by_patient' &&
-      appointment.appointmentStatus !== 'cancelled_by_doctor'
-    );
+  const refreshAfterDecision = async () => {
+    await Promise.all([fetchAppointments(), fetchAvailableSlots()]);
   };
 
   if (loading) {
@@ -302,13 +249,19 @@ export function PatientAppointmentsList() {
       </div>
 
       {/* Upcoming Appointments */}
-      {upcomingAppointments.length > 0 && (
-        <div className="bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-800 p-4 sm:p-6">
+      {appointmentsFailed && (
+        <div role="alert" className="card p-4">
+          Az időpontok betöltése nem sikerült. {appointments.length > 0 && 'A megjelenített adatok elavultak lehetnek.'}
+          <button type="button" className="btn-secondary ml-2" onClick={fetchAppointments}>Újrapróbálás</button>
+        </div>
+      )}
+      {activeGroups.map(({ title, rows }) => rows.length > 0 && (
+        <div key={title} className="bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-800 p-4 sm:p-6">
           <h2 className="text-base sm:text-lg font-semibold text-gray-900 dark:text-gray-100 mb-3 sm:mb-4">
-            Következő időpontok
+            {title}
           </h2>
           <div className="space-y-2 sm:space-y-3">
-            {upcomingAppointments.map((appointment) => {
+            {rows.map((appointment) => {
               return (
                 <div
                   key={appointment.id}
@@ -321,7 +274,7 @@ export function PatientAppointmentsList() {
                         <span className="font-semibold text-sm sm:text-base text-gray-900 dark:text-gray-100">
                           <AppointmentDateTime appointment={appointment} format="full" />
                         </span>
-                        {getStatusBadge(appointment)}
+                        <PortalAppointmentBadge appointment={appointment} />
                       </div>
                       {appointment.dentistName && (
                         <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 mb-1 truncate">
@@ -331,14 +284,13 @@ export function PatientAppointmentsList() {
                       {(appointment.cim || appointment.teremszam) && (
                         <div className="flex items-center gap-1 text-xs sm:text-sm text-gray-600 dark:text-gray-400">
                           <MapPin className="w-3 h-3 flex-shrink-0" />
-                          <span className="truncate">
-                            {appointment.cim}
-                            {appointment.teremszam && ` • ${appointment.teremszam}. terem`}
+                          <span className="break-words">
+                            {[appointment.cim, appointment.teremszam && `${appointment.teremszam}. terem`].filter(Boolean).join(' • ')}
                           </span>
                         </div>
                       )}
                     </div>
-                    {canCancelAppointment(appointment) && (
+                    {!appointmentsFailed && !appointment.appointmentStatus && appointment.approvalStatus !== 'pending' && appointment.approvalStatus !== 'rejected' && (
                       <button
                         onClick={() => handleCancelAppointment(appointment)}
                         className="bg-red-600 hover:bg-red-700 text-white px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm font-medium transition-colors flex items-center gap-1.5 sm:gap-2 flex-shrink-0 w-full sm:w-auto justify-center"
@@ -349,18 +301,23 @@ export function PatientAppointmentsList() {
                       </button>
                     )}
                   </div>
+                  {!appointmentsFailed && appointment.approvalStatus === 'pending' && !appointment.appointmentStatus && (
+                    <div className="mt-3">
+                      <PortalAppointmentDecision appointment={appointment} onRefresh={refreshAfterDecision} />
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
         </div>
-      )}
+      ))}
 
       {/* Past Appointments */}
       {pastAppointments.length > 0 && (
         <div className="bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-800 p-4 sm:p-6">
           <h2 className="text-base sm:text-lg font-semibold text-gray-900 dark:text-gray-100 mb-3 sm:mb-4">
-            Korábbi időpontok ({pastAppointments.length})
+            Korábbi és lezárt időpontok ({pastAppointments.length})
           </h2>
           <div className="space-y-2 sm:space-y-3">
             {paginatedPastAppointments.map((appointment) => {
@@ -376,7 +333,7 @@ export function PatientAppointmentsList() {
                         <span className="font-semibold text-sm sm:text-base text-gray-700 dark:text-gray-300">
                           <AppointmentDateTime appointment={appointment} format="full" />
                         </span>
-                        {getStatusBadge(appointment)}
+                        <PortalAppointmentBadge appointment={appointment} />
                       </div>
                       {appointment.dentistName && (
                         <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 mb-1 truncate">
@@ -386,9 +343,8 @@ export function PatientAppointmentsList() {
                       {(appointment.cim || appointment.teremszam) && (
                         <div className="flex items-center gap-1 text-xs sm:text-sm text-gray-600 dark:text-gray-400">
                           <MapPin className="w-3 h-3 flex-shrink-0" />
-                          <span className="truncate">
-                            {appointment.cim}
-                            {appointment.teremszam && ` • ${appointment.teremszam}. terem`}
+                          <span className="break-words">
+                            {[appointment.cim, appointment.teremszam && `${appointment.teremszam}. terem`].filter(Boolean).join(' • ')}
                           </span>
                         </div>
                       )}
@@ -407,6 +363,7 @@ export function PatientAppointmentsList() {
               </div>
               <div className="flex items-center gap-1.5 sm:gap-2">
                 <button
+                  aria-label="Előző oldal"
                   onClick={() => setPastAppointmentsPage(prev => Math.max(1, prev - 1))}
                   disabled={pastAppointmentsPage === 1}
                   className="px-2 sm:px-3 py-1 sm:py-1.5 text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-md hover:bg-gray-50 dark:hover:bg-gray-800/50 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1"
@@ -414,7 +371,7 @@ export function PatientAppointmentsList() {
                   <ChevronLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                   <span className="hidden xs:inline">Előző</span>
                 </button>
-                <div className="flex items-center gap-0.5 sm:gap-1">
+                <div className="flex flex-wrap items-center gap-0.5 sm:gap-1">
                   {Array.from({ length: totalPastPages }, (_, i) => i + 1).map((page) => (
                     <button
                       key={page}
@@ -430,6 +387,7 @@ export function PatientAppointmentsList() {
                   ))}
                 </div>
                 <button
+                  aria-label="Következő oldal"
                   onClick={() => setPastAppointmentsPage(prev => Math.min(totalPastPages, prev + 1))}
                   disabled={pastAppointmentsPage === totalPastPages}
                   className="px-2 sm:px-3 py-1 sm:py-1.5 text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-md hover:bg-gray-50 dark:hover:bg-gray-800/50 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1"
@@ -444,14 +402,15 @@ export function PatientAppointmentsList() {
       )}
 
       {/* Empty State */}
-      {appointments.length === 0 && (
+      {!appointmentsFailed && appointments.length === 0 && (
         <div className="bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-800 p-8 sm:p-12 text-center">
           <Calendar className="w-12 h-12 sm:w-16 sm:h-16 mx-auto mb-3 sm:mb-4 text-gray-300" />
           <h3 className="text-base sm:text-lg font-semibold text-gray-900 dark:text-gray-100 mb-2">
             Nincsenek időpontok
           </h3>
           <p className="text-sm sm:text-base text-gray-600 dark:text-gray-400">
-            Még nincs rögzített időpontja. Foglaljon időpontot az alábbi szabad időpontok közül.
+            Még nincs rögzített időpontja.
+            {!loadingSlots && !slotsFailed && availableSlots.length > 0 && ' Foglaljon időpontot az alábbi szabad időpontok közül.'}
           </p>
         </div>
       )}
@@ -467,7 +426,11 @@ export function PatientAppointmentsList() {
               <span className="text-gray-600 dark:text-gray-400">Orvos:</span>
               <select
                 value={selectedDoctorEmail ?? ''}
-                onChange={(e) => setSelectedDoctorEmail(e.target.value || null)}
+                onChange={(e) => {
+                  setLoadingSlots(true);
+                  setSlotsPage(1);
+                  setSelectedDoctorEmail(e.target.value || null);
+                }}
                 className="border border-gray-300 dark:border-gray-700 rounded-md px-2 py-1.5 text-gray-900 dark:text-gray-100 bg-white dark:bg-gray-900 min-w-[160px]"
               >
                 <option value="">Összes orvos</option>
@@ -484,6 +447,11 @@ export function PatientAppointmentsList() {
           <div className="flex items-center justify-center py-8">
             <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-medical-primary"></div>
             <span className="ml-3 text-gray-600 dark:text-gray-400">Betöltés...</span>
+          </div>
+        ) : slotsFailed ? (
+          <div role="alert" className="flex flex-wrap gap-3 items-center">
+            A szabad időpontok betöltése nem sikerült.
+            <button type="button" className="btn-secondary" onClick={fetchAvailableSlots}>Újrapróbálás</button>
           </div>
         ) : availableSlots.length > 0 ? (
           <div className="space-y-2 sm:space-y-3">
@@ -510,7 +478,7 @@ export function PatientAppointmentsList() {
                       )}
                       <div className="flex items-center gap-1 text-xs sm:text-sm text-gray-600 dark:text-gray-400">
                         <MapPin className="w-3 h-3 flex-shrink-0" />
-                        <span className="truncate">
+                        <span className="break-words">
                           {displayCim}
                           {slot.teremszam && ` • ${slot.teremszam}. terem`}
                         </span>
@@ -531,11 +499,15 @@ export function PatientAppointmentsList() {
           <div className="text-center py-6 sm:py-8">
             <Calendar className="w-10 h-10 sm:w-12 sm:h-12 mx-auto mb-2 sm:mb-3 text-gray-300" />
             <p className="text-sm sm:text-base text-gray-600 dark:text-gray-400">
-              Jelenleg nincs elérhető szabad időpont.
+              Jelenleg nincs elérhető szabad időpont.{' '}
+              {selectedDoctorEmail ? 'Válasszon másik orvost, vagy ' : ''}
+              <a className="text-medical-primary underline" href="/patient-portal/messages">
+                {selectedDoctorEmail ? 'írjon a rendelőnek' : 'Írjon a rendelőnek'}
+              </a>.
             </p>
           </div>
         )}
-        {slotsPagination && slotsPagination.totalPages > 1 && (
+        {!loadingSlots && !slotsFailed && slotsPagination && slotsPagination.totalPages > 1 && (
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 mt-4 sm:mt-6 pt-3 sm:pt-4 border-t border-gray-200 dark:border-gray-800">
             <div className="text-xs sm:text-sm text-gray-600 dark:text-gray-400">
               {(slotsPagination.page - 1) * slotsPagination.limit + 1}-
@@ -543,6 +515,7 @@ export function PatientAppointmentsList() {
             </div>
             <div className="flex items-center gap-1.5 sm:gap-2">
               <button
+                aria-label="Előző oldal"
                 onClick={() => setSlotsPage((prev) => Math.max(1, prev - 1))}
                 disabled={slotsPagination.page === 1}
                 className="px-2 sm:px-3 py-1 sm:py-1.5 text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-md hover:bg-gray-50 dark:hover:bg-gray-800/50 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1"
@@ -550,7 +523,7 @@ export function PatientAppointmentsList() {
                 <ChevronLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 <span className="hidden xs:inline">Előző</span>
               </button>
-              <div className="flex items-center gap-0.5 sm:gap-1">
+              <div className="flex flex-wrap items-center gap-0.5 sm:gap-1">
                 {Array.from({ length: slotsPagination.totalPages }, (_, i) => i + 1).map((page) => (
                   <button
                     key={page}
@@ -566,6 +539,7 @@ export function PatientAppointmentsList() {
                 ))}
               </div>
               <button
+                aria-label="Következő oldal"
                 onClick={() => setSlotsPage((prev) => Math.min(slotsPagination.totalPages, prev + 1))}
                 disabled={slotsPagination.page === slotsPagination.totalPages}
                 className="px-2 sm:px-3 py-1 sm:py-1.5 text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-md hover:bg-gray-50 dark:hover:bg-gray-800/50 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1"

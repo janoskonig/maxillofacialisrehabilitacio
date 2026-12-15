@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { MessageCircle, Search, User, X } from 'lucide-react';
 import { useToast } from '@/contexts/ToastContext';
 import { useRouter } from 'next/navigation';
-import { getCurrentUser } from '@/lib/auth';
+import { useStaffUser } from '@/contexts/StaffUserContext';
 import { MessageTextRenderer } from './MessageTextRenderer';
 import { useSocket } from '@/contexts/SocketContext';
 import { MessagesShell } from './mobile/MessagesShell';
@@ -33,7 +33,7 @@ export function PatientMessagesList({ initialConversationId, onLeaveLinkedThread
   const router = useRouter();
   const { showToast } = useToast();
   const { socket, isConnected } = useSocket();
-  const [user, setUser] = useState<Awaited<ReturnType<typeof getCurrentUser>>>(null);
+  const user = useStaffUser();
   const currentUserId = user?.id ?? null;
   const isAdmin = user?.role === 'admin';
   const canSendImages = isAdmin || user?.role === 'fogpótlástanász' || user?.role === 'beutalo_orvos';
@@ -44,16 +44,6 @@ export function PatientMessagesList({ initialConversationId, onLeaveLinkedThread
   const search = usePatientChatSearch(showPatientSelector, patientSearchQuery);
   const selectedPatientId = showPatientSelector ? null : selected?.id ?? null;
   const selectedPatientName = selected?.name ?? null;
-
-  useEffect(() => {
-    let cancelled = false;
-    void getCurrentUser().then(next => {
-      if (cancelled) return;
-      if (next?.id) setUser(next);
-      else router.push('/login');
-    });
-    return () => { cancelled = true; };
-  }, [router]);
 
   const { conversations, loading, updatePreview, reduceUnread } = usePatientConversations({
     viewerId: currentUserId, isAdmin,
