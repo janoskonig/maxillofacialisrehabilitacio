@@ -205,7 +205,7 @@ export const POST = authedHandler(async (req, { auth, params }) => {
       sentMessageIds.push(newMessage.id);
 
       try {
-        await sendConsiliumPrepShareEmail(
+        const submitted = await sendConsiliumPrepShareEmail(
           recipient.email,
           recipient.doktorNeve,
           senderName || auth.email,
@@ -214,7 +214,7 @@ export const POST = authedHandler(async (req, { auth, params }) => {
           baseUrl,
           note,
         );
-        sentEmails.push(recipient.email);
+        if (submitted) sentEmails.push(recipient.email);
       } catch (emailError) {
         logger.error('[consilium-prep-share] email notification failed', {
           recipientId: recipient.id,
@@ -252,7 +252,7 @@ export const POST = authedHandler(async (req, { auth, params }) => {
 
   for (const email of externalEmails) {
     try {
-      await sendConsiliumPrepShareEmail(
+      const submitted = await sendConsiliumPrepShareEmail(
         email,
         null,
         senderName || auth.email,
@@ -261,7 +261,7 @@ export const POST = authedHandler(async (req, { auth, params }) => {
         baseUrl,
         note,
       );
-      sentEmails.push(email);
+      if (submitted) sentEmails.push(email);
     } catch (emailError) {
       logger.error('[consilium-prep-share] external email failed', {
         email,

@@ -14,7 +14,9 @@ import {
   findActiveInvitationForAttendee,
 } from '@/lib/consilium-invitations';
 import { recordInvitationEmailSent } from '@/lib/consilium-session-tracking';
-import { sendConsiliumInvitationEmail } from '@/lib/email';
+import { isEmailDryRun, sendConsiliumInvitationEmail } from '@/lib/email';
+import { isNotificationOwner, isNotificationWindowOpen } from '@/lib/notification-window';
+import { deferOwnerNotification } from '@/lib/email/deferred-notifications';
 import { logActivityWithAuth } from '@/lib/activity';
 import { logger } from '@/lib/logger';
 
@@ -137,7 +139,7 @@ export const POST = authedHandler(async (req, { auth, params }) => {
     attendeeEmail: string | null;
     sent: boolean;
     rotated: boolean;
-    skipReason?: 'no_user' | 'inactive' | 'no_email' | 'email_failed' | 'log_failed';
+    skipReason?: 'no_user' | 'inactive' | 'no_email' | 'email_failed' | 'log_failed' | 'deferred';
   };
   const results: SendOutcome[] = [];
 
@@ -175,6 +177,21 @@ export const POST = authedHandler(async (req, { auth, params }) => {
         rotated: false,
         skipReason: 'no_email',
       });
+      continue;
+    }
+
+    // Don't rotate an existing token or clear a previous RSVP for a muted invite.
+    if (isNotificationOwner(recipientEmail) && !isNotificationWindowOpen()) {
+      const result = {
+        attendeeId: att.id, attendeeName: att.name, attendeeEmail: recipientEmail, sent: false, rotated: false,
+      };
+      try {
+        if (!isEmailDryRun()) await deferOwnerNotification('mail_consilium_invitation');
+        results.push({ ...result, skipReason: 'deferred' });
+      } catch (error) {
+        logger.error('[consilium-invitations.send] Failed to queue invitation notice', error);
+        results.push({ ...result, skipReason: 'email_failed' });
+      }
       continue;
     }
 
@@ -228,7 +245,7 @@ export const POST = authedHandler(async (req, { auth, params }) => {
     const rsvpUrl = `${baseUrl}/consilium/rsvp/${encodeURIComponent(rawTokenForLink)}`;
 
     try {
-      await sendConsiliumInvitationEmail(
+      const submitted = await sendConsiliumInvitationEmail(
         recipientEmail,
         u.doktorNeve || att.name,
         senderName,
@@ -239,6 +256,13 @@ export const POST = authedHandler(async (req, { auth, params }) => {
         note ?? null,
         { patientCount, agendaUrl },
       );
+      if (!submitted) {
+        results.push({
+          attendeeId: att.id, attendeeName: att.name, attendeeEmail: recipientEmail,
+          sent: false, rotated, skipReason: 'deferred',
+        });
+        continue;
+      }
       const logClient = await pool.connect();
       let sendLogged = false;
       try {

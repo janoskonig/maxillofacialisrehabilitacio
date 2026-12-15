@@ -139,9 +139,8 @@ export const GET = apiHandler(async (req, { correlationId }) => {
       }
     );
 
-    // Csak tényleges kézbesítés után tekintjük elküldöttnek. Ha nincs aktív
-    // subscription, az órán belüli következő cronfutás még próbálkozhat.
-    if (delivery.sent === 0) {
+    // A tartósan sorba tett emlékeztetőt sem ismételjük meg a következő futáskor.
+    if (delivery.sent + delivery.deferred === 0) {
       await client.query('COMMIT');
       transactionOpen = false;
       logger.error(
@@ -170,11 +169,12 @@ export const GET = apiHandler(async (req, { correlationId }) => {
     const duration = Date.now() - startTime;
     logger.info(
       `[feedback-summary][${correlationId}] Kritikus digest: count=${summary.critical_count} ` +
-        `sent=${delivery.sent} failed=${delivery.failed} duration=${duration}ms`
+        `sent=${delivery.sent} deferred=${delivery.deferred} failed=${delivery.failed} duration=${duration}ms`
     );
     return NextResponse.json({
       success: true,
-      sent: true,
+      sent: delivery.sent > 0,
+      deferredRecipients: delivery.deferred,
       criticalCount: summary.critical_count,
       new24h: summary.new_24h,
       deliveredSubscriptions: delivery.sent,

@@ -3,6 +3,7 @@ import { getDbPool } from '@/lib/db';
 import { sendEmail } from '@/lib/email';
 import { logger } from '@/lib/logger';
 import { roleHandler } from '@/lib/api/route-handler';
+import { isNotificationOwner } from '@/lib/notification-window';
 
 export const dynamic = 'force-dynamic';
 
@@ -63,8 +64,7 @@ export const POST = roleHandler(['admin'], async (req, { auth }) => {
     );
   }
 
-  const KONIG_EMAIL = 'konig.janos@semmelweis.hu';
-  const toRecipient = allRecipients.includes(KONIG_EMAIL) ? KONIG_EMAIL : allRecipients[0];
+  const toRecipient = allRecipients.find(isNotificationOwner) ?? allRecipients[0];
   const bccRecipients = allRecipients.filter(email => email !== toRecipient);
 
   const selectedUserDetails = result.rows.map((row) => ({
@@ -89,7 +89,9 @@ export const POST = roleHandler(['admin'], async (req, { auth }) => {
   const userDetails = Array.from(userDetailsMap.values());
 
   try {
+    let ownerDeferred = false;
     await sendEmail({
+      onOwnerDeferred: () => { ownerDeferred = true; },
       to: toRecipient,
       bcc: bccRecipients.length > 0 ? bccRecipients : undefined,
       subject,
@@ -97,16 +99,20 @@ export const POST = roleHandler(['admin'], async (req, { auth }) => {
       text,
     });
 
-    const selectedCount = selectedRecipients.length;
-    const adminCount = adminRecipients.length;
-    const message = adminCount > 0 && !roles.includes('admin')
+    const included = (email: string) => !ownerDeferred || !isNotificationOwner(email);
+    const delivered = userDetails.filter(user => included(user.email));
+    const selectedCount = selectedRecipients.filter(included).length;
+    const adminCount = adminRecipients.filter(included).length;
+    const message = ownerDeferred
+      ? `Az e-mailt ${delivered.length} címzettnek küldtük el. Egy címzett csak az összefoglalóban kap értesítést.`
+      : adminCount > 0 && !roles.includes('admin')
       ? `E-mail sikeresen elküldve ${selectedCount} címzettnek (+ ${adminCount} admin másolatként)`
       : `E-mail sikeresen elküldve ${allRecipients.length} címzettnek`;
 
     return NextResponse.json({
       success: true,
       message,
-      recipients: userDetails,
+      recipients: delivered,
       selectedCount,
       adminCount: adminCount > 0 && !roles.includes('admin') ? adminCount : 0,
     });

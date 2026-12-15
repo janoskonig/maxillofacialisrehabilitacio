@@ -3,6 +3,13 @@ import { formatDateForEmail, formatDateForEmailShort, getBaseUrlForEmail } from 
 import { queueAdminNotification } from './admin-notification-queue';
 import { ohip14TimepointOptions } from '@/lib/types';
 
+/** For callers that record a sent timestamp or report the number delivered. */
+async function submitStaffEmail(options: SendEmailOptions): Promise<boolean> {
+  let submitted = true;
+  await sendEmail({ ...options, onSkipped: () => { submitted = false; } });
+  return submitted;
+}
+
 function patientGreeting(name: string | null, nem?: string | null, fallback = 'Betegünk'): string {
   if (name) return `Kedves ${name.trim()}`;
   if (nem === 'no') return 'Tisztelt Asszonyom';
@@ -25,6 +32,7 @@ export async function sendApprovalEmail(userEmail: string): Promise<void> {
   `;
 
   await sendEmail({
+    emailType: 'account',
     to: userEmail,
     subject: 'Fiók jóváhagyva - Maxillofaciális Rehabilitáció',
     html,
@@ -109,6 +117,7 @@ export async function sendPasswordResetEmail(
   `;
 
   await sendEmail({
+    emailType: 'account',
     to: userEmail,
     subject: 'Jelszó-visszaállítás - Maxillofaciális Rehabilitáció',
     html,
@@ -150,6 +159,7 @@ export async function sendAppointmentBookingNotification(
   `;
 
   await sendEmail({
+    emailType: 'appointment',
     to: dentistEmail,
     subject: 'Új időpont foglalás - Maxillofaciális Rehabilitáció',
     html,
@@ -288,6 +298,7 @@ export async function sendAppointmentCancellationNotification(
   `;
 
   await sendEmail({
+    emailType: 'appointment',
     onSkipped,
     to: dentistEmail,
     subject: 'Időpont lemondva - Maxillofaciális Rehabilitáció',
@@ -360,6 +371,7 @@ export async function sendAppointmentModificationNotification(
   `;
 
   await sendEmail({
+    emailType: 'appointment',
     onSkipped,
     to: dentistEmail,
     subject: 'Időpont módosítva - Maxillofaciális Rehabilitáció',
@@ -463,6 +475,7 @@ export async function sendAppointmentTimeSlotFreedNotification(
   `;
 
   await sendEmail({
+    emailType: 'appointment',
     to: recipientEmail,
     subject: 'Időpont felszabadult - Maxillofaciális Rehabilitáció',
     html,
@@ -797,6 +810,7 @@ export async function sendNewMessageNotification(
   `;
 
   await sendEmail({
+    emailType: 'message',
     to: recipientEmail,
     subject: messageSubject 
       ? `Új üzenet: ${messageSubject} - Maxillofaciális Rehabilitáció`
@@ -856,6 +870,7 @@ export async function sendDoctorMessageNotification(
   `;
 
   await sendEmail({
+    emailType: 'message',
     to: recipientEmail,
     subject: messageSubject 
       ? `Új üzenet kollégától: ${messageSubject} - Maxillofaciális Rehabilitáció`
@@ -878,7 +893,7 @@ export async function sendConsiliumPrepShareEmail(
   prepUrl: string,
   baseUrl: string,
   note: string | null,
-): Promise<void> {
+): Promise<boolean> {
   const escapeHtml = (s: string) =>
     s
       .replace(/&/g, '&amp;')
@@ -933,7 +948,8 @@ export async function sendConsiliumPrepShareEmail(
     </div>
   `;
 
-  await sendEmail({
+  return submitStaffEmail({
+    emailType: 'consilium_prep',
     to: recipientEmail,
     subject: patientName
       ? `Konzílium előkészítő – ${patientName} – Maxillofaciális Rehabilitáció`
@@ -964,7 +980,7 @@ export async function sendConsiliumInvitationEmail(
     invitationId: string;
     sentBy?: string;
   },
-): Promise<void> {
+): Promise<boolean> {
   const escapeHtml = (s: string) =>
     s
       .replace(/&/g, '&amp;')
@@ -1094,7 +1110,7 @@ export async function sendConsiliumInvitationEmail(
     </div>
   `;
 
-  await sendEmail({
+  return submitStaffEmail({
     to: recipientEmail,
     subject: `Konzílium meghívó – ${sessionTitle} – Maxillofaciális Rehabilitáció`,
     html,
@@ -1329,6 +1345,7 @@ export async function sendConsentRequestEmail(
  * reminder cron.
  */
 export async function sendTaskReminderEmail(params: {
+  onSkipped?: SendEmailOptions['onSkipped'];
   to: string;
   assigneeName: string | null;
   title: string;
@@ -1375,6 +1392,7 @@ export async function sendTaskReminderEmail(params: {
     subject: `${overdue ? 'Lejárt teendő' : 'Teendő emlékeztető'} – Maxillofaciális Rehabilitáció`,
     html,
     emailType: 'task_reminder',
+    onSkipped: params.onSkipped,
     sentBy: 'system',
     metadata: { taskId },
   });
@@ -1415,7 +1433,7 @@ export async function sendFeedbackResponseEmail(params: {
   originalDescription: string;
   response: string;
   status: string;
-}): Promise<void> {
+}): Promise<boolean> {
   const { to, feedbackId, type, title, originalDescription, response, status } = params;
   const typeLabel = FEEDBACK_TYPE_LABELS_HU[type] || type;
   const statusLabel = FEEDBACK_STATUS_LABELS_HU[status] || status;
@@ -1437,7 +1455,7 @@ export async function sendFeedbackResponseEmail(params: {
     </div>
   `;
 
-  await sendEmail({
+  return submitStaffEmail({
     to,
     subject: `Válasz a visszajelzésére – ${subjectTitle}`,
     html,
@@ -1472,6 +1490,7 @@ export type MissingDataDigestKind = 'kezeloorvos' | 'beutalo' | 'escalation';
  * elnyomta a tényleges információt.
  */
 export async function sendMissingDataDigestEmail(params: {
+  onSkipped?: SendEmailOptions['onSkipped'];
   to: string;
   recipientName: string | null;
   kind: MissingDataDigestKind;
@@ -1589,6 +1608,7 @@ export async function sendMissingDataDigestEmail(params: {
       : `${patientCount} beteg`;
 
   await sendEmail({
+    onSkipped: params.onSkipped,
     to,
     subject: `${subjectPrefix} – ${subjectScope} – Maxillofaciális Rehabilitáció`,
     html,

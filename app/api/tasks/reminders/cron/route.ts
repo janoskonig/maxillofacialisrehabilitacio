@@ -92,6 +92,7 @@ export const GET = apiHandler(async (req, { correlationId }) => {
 
   let pushSent = 0;
   let emailSent = 0;
+  let deferred = 0;
   let failed = 0;
 
   /** Beállítja a megadott "reminded" kulcsot, hogy ne ismételjük az adott csatornát. */
@@ -115,7 +116,7 @@ export const GET = apiHandler(async (req, { correlationId }) => {
 
     if (task.want_push) {
       try {
-        await sendPushNotification(task.assignee_user_id, {
+        const delivery = await sendPushNotification(task.assignee_user_id, {
           title: overdue ? 'Lejárt teendő' : 'Közelgő teendő határidő',
           body: overdue
             ? `„${task.title}" határideje lejárt (${dueLabel}).`
@@ -129,7 +130,8 @@ export const GET = apiHandler(async (req, { correlationId }) => {
           },
         });
         await markReminded(task.id, 'reminded');
-        pushSent++;
+        if (delivery.deferred) deferred++;
+        else if (delivery.sent) pushSent++;
       } catch (error) {
         failed++;
         logger.error(
@@ -141,7 +143,12 @@ export const GET = apiHandler(async (req, { correlationId }) => {
 
     if (task.want_email && task.assignee_email) {
       try {
+        let submitted = true;
         await sendTaskReminderEmail({
+          onSkipped: reason => {
+            submitted = false;
+            if (reason === 'deferred') deferred++;
+          },
           to: task.assignee_email,
           assigneeName: task.assignee_name,
           title: task.title,
@@ -151,7 +158,7 @@ export const GET = apiHandler(async (req, { correlationId }) => {
           taskId: task.id,
         });
         await markReminded(task.id, 'remindedEmail');
-        emailSent++;
+        if (submitted) emailSent++;
       } catch (error) {
         failed++;
         logger.error(
@@ -175,6 +182,7 @@ export const GET = apiHandler(async (req, { correlationId }) => {
       eligible: rows.length,
       pushSent,
       emailSent,
+      deferred,
       failed,
       duration,
     },

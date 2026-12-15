@@ -1,3 +1,6 @@
+import addressparser from 'nodemailer/lib/addressparser';
+import { isNotificationOwner, NOTIFICATION_OWNER_EMAIL, notificationWindow } from '../notification-window';
+import { ensureAdminNotificationQueueSchema } from './notification-queue-schema';
 import { getDbPool } from '../db';
 import { sendEmail } from './config';
 import { formatDateForEmail, formatDateForEmailShort, getBaseUrlForEmail } from './templates';
@@ -7,51 +10,6 @@ import {
   renderAdminDigestHtml,
   type DigestNotification,
 } from './admin-digest-render';
-
-type NotificationRow = DigestNotification;
-
-let queueSchemaReady: Promise<void> | null = null;
-
-async function ensureAdminNotificationQueueSchema(): Promise<void> {
-  if (!queueSchemaReady) {
-    queueSchemaReady = (async () => {
-      const pool = getDbPool();
-      await pool.query(`
-        CREATE TABLE IF NOT EXISTS admin_notification_queue (
-          id SERIAL PRIMARY KEY,
-          notification_type VARCHAR(50) NOT NULL,
-          summary_text TEXT NOT NULL,
-          detail_json JSONB NOT NULL DEFAULT '{}',
-          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-          processed BOOLEAN NOT NULL DEFAULT FALSE,
-          processed_at TIMESTAMPTZ
-        )
-      `);
-      await pool.query(`
-        CREATE INDEX IF NOT EXISTS idx_admin_notif_queue_unprocessed
-          ON admin_notification_queue (processed, created_at)
-          WHERE processed = FALSE
-      `);
-      await pool.query(`
-        CREATE TABLE IF NOT EXISTS admin_notification_batch_state (
-          id INTEGER PRIMARY KEY CHECK (id = 1),
-          last_sent_at TIMESTAMPTZ
-        )
-      `);
-      await pool.query(`
-        INSERT INTO admin_notification_batch_state (id, last_sent_at)
-        VALUES (1, NULL)
-        ON CONFLICT (id) DO NOTHING
-      `);
-    })().catch((error) => {
-      // Allow retry on next call if initialization fails once.
-      queueSchemaReady = null;
-      throw error;
-    });
-  }
-
-  await queueSchemaReady;
-}
 
 function escapeHtmlForEmail(text: string): string {
   return text
@@ -67,15 +25,10 @@ export async function getAdminNotificationRecipients(): Promise<string[]> {
   const { rows: admins } = await pool.query<{ email: string }>(
     "SELECT email FROM users WHERE role = 'admin' AND active = true"
   );
-  const fallbackRecipient = process.env.SMTP_REPLY_TO?.trim().toLowerCase();
-  return Array.from(
-    new Set(
-      [
-        ...admins.map((a) => a.email.trim().toLowerCase()).filter(Boolean),
-        ...(fallbackRecipient ? [fallbackRecipient] : []),
-      ]
-    )
-  );
+  const raw = [...admins.map(admin => admin.email), process.env.SMTP_REPLY_TO ?? ''];
+  const recipients = raw.flatMap(value => addressparser(value, { flatten: true }))
+    .map(item => item.address.trim().toLowerCase()).filter(Boolean);
+  return Array.from(new Set(recipients));
 }
 
 function renderSingleAdminNotificationHtml(
@@ -168,123 +121,144 @@ export async function queueAdminNotification(
       return;
     }
 
-    const recipients = await getAdminNotificationRecipients();
-    if (recipients.length === 0) {
-      console.warn('[AdminNotifQueue] No admin recipients; notification left unprocessed for later batch.');
-      return;
-    }
-
-    const label = notificationTypeLabel(notificationType);
-    const html = renderSingleAdminNotificationHtml(
-      notificationType,
-      summaryText,
-      new Date(row.created_at)
-    );
-
-    try {
-      await sendEmail({
-        to: recipients,
-        subject: `${label} — Maxillofaciális Rehabilitáció`,
-        html,
-      });
-      await pool.query(
-        `UPDATE admin_notification_queue
-         SET processed = TRUE, processed_at = NOW()
-         WHERE id = $1`,
-        [row.id]
-      );
-    } catch (sendErr) {
-      console.error(
-        '[AdminNotifQueue] Immediate email failed; row stays unprocessed for optional batch summary:',
-        sendErr
-      );
-    }
+    await deliverNotifications({ immediateId: row.id });
   } catch (error) {
-    console.error('[AdminNotifQueue] Failed to queue notification:', error);
+    console.error('[AdminNotifQueue] Queue or immediate delivery failed:', error);
   }
 }
 
 export type AdminDailySummaryResult = {
   sent: boolean;
   count: number;
-  /** Üres sor, nincs címzett, sikeres küldés, vagy throttle — cron / manuális hívásnál diagnosztika */
-  reason?: 'queue_empty' | 'no_recipients' | 'sent' | 'throttled';
+  reason: 'queue_empty' | 'no_recipients' | 'sent' | 'throttled' | 'quiet_hours' | 'dry_run' | 'busy';
 };
 
-export async function sendAdminDailySummary(
-  options?: { bypassMinInterval?: boolean }
+type DeliveryOptions = { immediateId?: number; bypassMinInterval?: boolean };
+type Audience = 'owner' | 'others';
+type BatchState = { last_sent_at: Date | null; last_owner_sent_at: Date | null };
+
+function digestContent(rows: DigestNotification[]) {
+  const oldest = new Date(rows[0].created_at);
+  const newest = new Date(rows[rows.length - 1].created_at);
+  const periodText = `${formatDateForEmail(oldest)} – ${formatDateForEmail(newest)}`;
+  return {
+    subject: `Aktivitás — ${rows.length} értesítés · Maxillofaciális Rehabilitáció`,
+    html: renderAdminDigestHtml(rows, { periodText, appUrl: getBaseUrlForEmail() }),
+    text: buildAdminDigestText(rows, { periodText }),
+  };
+}
+
+/**
+ * Each audience commits independently. A row starts as 'all', becomes 'owner'
+ * or 'others' after a partial delivery, and is processed only after the last
+ * successful delivery. 'personal' rows never go to the shared admin list.
+ */
+async function deliverAudience(
+  audience: Audience,
+  admins: string[],
+  options: DeliveryOptions,
 ): Promise<AdminDailySummaryResult> {
-  await ensureAdminNotificationQueueSchema();
-  const pool = getDbPool();
+  const owner = audience === 'owner';
+  const ownerIsAdmin = admins.some(isNotificationOwner);
+  const others = admins.filter(email => !isNotificationOwner(email));
+  const recipients = owner ? [NOTIFICATION_OWNER_EMAIL] : others;
+  if (!recipients.length) return { sent: false, count: 0, reason: 'no_recipients' };
+  const window = notificationWindow();
+  if (owner && !window) return { sent: false, count: 0, reason: 'quiet_hours' };
 
-  const { rows: notifications } = await pool.query<NotificationRow>(
-    `SELECT id, notification_type, summary_text, created_at, detail_json
-     FROM admin_notification_queue
-     WHERE processed = FALSE
-     ORDER BY created_at ASC`
-  );
+  const scopes = !owner ? ['all', 'others'] : ownerIsAdmin ? ['all', 'owner', 'personal'] : ['personal'];
+  const remaining = owner ? (others.length ? 'others' : null) : (ownerIsAdmin ? 'owner' : null);
+  const client = await getDbPool().connect();
+  let committed = false;
+  try {
+    await client.query('BEGIN');
+    // Immediate sends lock only their own row. Concurrent cron invocations skip
+    // an active batch rather than waiting with a second SMTP submission ready.
+    const state = options.immediateId ? null : (await client.query<BatchState>(
+      'SELECT last_sent_at, last_owner_sent_at FROM admin_notification_batch_state WHERE id = 1 FOR UPDATE SKIP LOCKED'
+    )).rows[0];
+    if (!options.immediateId && !state) return { sent: false, count: 0, reason: 'busy' };
 
-  if (notifications.length === 0) {
-    console.info('[DailySummary] No pending notifications (queue empty).');
-    return { sent: false, count: 0, reason: 'queue_empty' };
-  }
-
-  const intervalH = adminNotificationBatchIntervalHours();
-  if (!options?.bypassMinInterval && intervalH > 0) {
-    const { rows: stateRows } = await pool.query<{ last_sent_at: Date | null }>(
-      `SELECT last_sent_at FROM admin_notification_batch_state WHERE id = 1`
+    const { rows } = await client.query<DigestNotification>(
+      `SELECT id, notification_type, summary_text, created_at, detail_json,
+              pending_for = 'personal' AS personal
+         FROM admin_notification_queue
+        WHERE processed = FALSE AND pending_for = ANY($1::text[])
+          AND ($2::int IS NULL OR id = $2)
+        ORDER BY created_at, id
+        FOR UPDATE SKIP LOCKED`,
+      [scopes, options.immediateId ?? null],
     );
-    const lastSent = stateRows[0]?.last_sent_at;
-    if (lastSent) {
-      const minMs = intervalH * 60 * 60 * 1000;
-      const elapsed = Date.now() - new Date(lastSent).getTime();
-      if (elapsed < minMs) {
-        console.info(
-          `[DailySummary] Throttled (${intervalH}h interval): ${Math.round(elapsed / 60000)} min since last batch, pending ${notifications.length} items`
-        );
-        return { sent: false, count: notifications.length, reason: 'throttled' };
-      }
+    const count = rows.length;
+    if (!count) return { sent: false, count, reason: 'queue_empty' };
+
+    // The first run after a break drains all pending items, even if a long
+    // normal batching interval is configured or the 08:00 run was missed.
+    const lastSent = owner ? state?.last_owner_sent_at : state?.last_sent_at;
+    const beforeOpening = owner && window && new Date(rows[0].created_at).getTime() < window.startsAt;
+    if (options.immediateId && beforeOpening) return { sent: false, count, reason: 'quiet_hours' };
+    if (!options.bypassMinInterval && !beforeOpening && lastSent &&
+        Date.now() - new Date(lastSent).getTime() < adminNotificationBatchIntervalHours() * 3_600_000) {
+      return { sent: false, count, reason: 'throttled' };
+    }
+
+    const first = rows[0];
+    const content = options.immediateId ? {
+      subject: `${notificationTypeLabel(first.notification_type)} — Maxillofaciális Rehabilitáció`,
+      html: renderSingleAdminNotificationHtml(first.notification_type, first.summary_text, new Date(first.created_at)),
+    } : digestContent(rows);
+    let skipped: 'dry_run' | 'quiet_hours' | undefined;
+    await sendEmail({
+      ...content,
+      to: recipients,
+      emailType: 'admin_notification_queue',
+      onSkipped: reason => { skipped = reason === 'dry_run' ? 'dry_run' : 'quiet_hours'; },
+    });
+    if (skipped) return { sent: false, count, reason: skipped };
+
+    await client.query(
+      `UPDATE admin_notification_queue
+          SET processed = pending_for <> 'all' OR $2::text IS NULL,
+              processed_at = CASE WHEN pending_for <> 'all' OR $2::text IS NULL THEN NOW() END,
+              pending_for = CASE WHEN pending_for = 'all' THEN COALESCE($2, pending_for) ELSE pending_for END
+        WHERE id = ANY($1::int[])`,
+      [rows.map(row => row.id), remaining],
+    );
+    if (!options.immediateId) {
+      await client.query(owner
+        ? 'UPDATE admin_notification_batch_state SET last_owner_sent_at = NOW() WHERE id = 1'
+        : 'UPDATE admin_notification_batch_state SET last_sent_at = NOW() WHERE id = 1');
+    }
+    await client.query('COMMIT');
+    committed = true;
+    return { sent: true, count, reason: 'sent' };
+  } finally {
+    // Includes no-op returns, a window closing during rendering, and SMTP failure.
+    if (!committed) await client.query('ROLLBACK').catch(() => undefined);
+    client.release();
+  }
+}
+
+async function deliverNotifications(options: DeliveryOptions): Promise<AdminDailySummaryResult> {
+  const admins = await getAdminNotificationRecipients();
+  const results: AdminDailySummaryResult[] = [];
+  let failure: unknown;
+  for (const audience of ['owner', 'others'] as const) {
+    try {
+      results.push(await deliverAudience(audience, admins, options));
+    } catch (error) {
+      failure = error;
     }
   }
+  if (failure) throw failure;
+  return results.find(result => result.sent) ??
+    results.find(result => result.reason !== 'queue_empty' && result.reason !== 'no_recipients') ??
+    results.find(result => result.reason === 'queue_empty') ?? results[0];
+}
 
-  const recipients = await getAdminNotificationRecipients();
-
-  if (recipients.length === 0) {
-    console.warn('[DailySummary] No recipients (admin or SMTP_REPLY_TO), skipping.');
-    return { sent: false, count: notifications.length, reason: 'no_recipients' };
-  }
-
-  const oldest = new Date(notifications[0].created_at);
-  const newest = new Date(notifications[notifications.length - 1].created_at);
-  /** Fejléc: a levélben szereplő események ideje (nem a küldés ütemezése). */
-  const periodText = `${formatDateForEmail(oldest)} – ${formatDateForEmail(newest)}`;
-
-  const html = renderAdminDigestHtml(notifications, {
-    periodText,
-    appUrl: getBaseUrlForEmail(),
-  });
-  const plainText = buildAdminDigestText(notifications, { periodText });
-
-  await sendEmail({
-    to: recipients,
-    subject: `Aktivitás — ${notifications.length} esemény · Maxillofaciális Rehabilitáció`,
-    html,
-    text: plainText,
-  });
-
-  await pool.query(`
-    INSERT INTO admin_notification_batch_state (id, last_sent_at)
-    VALUES (1, NOW())
-    ON CONFLICT (id) DO UPDATE SET last_sent_at = EXCLUDED.last_sent_at
-  `);
-
-  const ids = notifications.map((n) => n.id);
-  await pool.query(
-    `UPDATE admin_notification_queue
-     SET processed = TRUE, processed_at = NOW()
-     WHERE id = ANY($1)`,
-    [ids]
-  );
-
-  return { sent: true, count: notifications.length, reason: 'sent' };
+export async function sendAdminDailySummary(
+  options: { bypassMinInterval?: boolean } = {},
+): Promise<AdminDailySummaryResult> {
+  await ensureAdminNotificationQueueSchema();
+  return deliverNotifications(options);
 }

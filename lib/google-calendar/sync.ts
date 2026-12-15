@@ -1,7 +1,44 @@
 import { getDbPool } from '../db';
 import { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET } from './auth';
-import { fetchGoogleCalendarEvents, createGoogleCalendarEvent, deleteGoogleCalendarEvent } from './api';
+import {
+  fetchGoogleCalendarEvents,
+  createGoogleCalendarEvent,
+  deleteGoogleCalendarEvent,
+  restrictLinkedReminders,
+  type GoogleCalendarEvent,
+} from './api';
 import { SQL_APPOINTMENT_ACTIVE_STATUS_FRAGMENT } from '../active-appointment';
+import { isNotificationOwner } from '../notification-window';
+
+const nextReminderCheck = new Map<string, number>();
+
+async function checkAppointmentReminders(
+  userId: string,
+  targetCalendarId: string,
+  now: Date,
+  timeMax: Date,
+  sourceEvents?: GoogleCalendarEvent[]
+) {
+  const key = `${userId}:${targetCalendarId}`;
+  if ((nextReminderCheck.get(key) ?? 0) > now.getTime()) return;
+  // Retry incomplete batches in five minutes. A completed scan lasts a day.
+  nextReminderCheck.set(key, now.getTime() + 5 * 60_000);
+  const { rows } = await getDbPool().query<{ google_calendar_event_id: string }>(
+    `SELECT a.google_calendar_event_id FROM appointments a
+     JOIN available_time_slots ats ON ats.id = a.time_slot_id
+     WHERE ats.user_id = $1 AND ats.start_time > NOW() AND ats.start_time <= $2
+       AND a.google_calendar_event_id IS NOT NULL AND ${SQL_APPOINTMENT_ACTIVE_STATUS_FRAGMENT}`,
+    [userId, timeMax]
+  );
+  if (rows.length) {
+    const ids = new Set(rows.map(row => row.google_calendar_event_id));
+    const events = sourceEvents ?? await fetchGoogleCalendarEvents(userId, now, timeMax, targetCalendarId);
+    if (!events.length) return;
+    const linked = events.filter(event => ids.has(event.id));
+    if (linked.length && !(await restrictLinkedReminders(userId, targetCalendarId, linked))) return;
+  }
+  nextReminderCheck.set(key, now.getTime() + 24 * 60 * 60_000);
+}
 
 export async function syncTimeSlotsFromGoogleCalendar(userId: string): Promise<{
   created: number;
@@ -35,7 +72,7 @@ export async function syncTimeSlotsFromGoogleCalendar(userId: string): Promise<{
     let userResult;
     try {
       userResult = await pool.query(
-        `SELECT id, email, google_calendar_source_calendar_id 
+        `SELECT id, email, google_calendar_source_calendar_id, google_calendar_target_calendar_id
          FROM users 
          WHERE id = $1 AND google_calendar_enabled = true`,
         [userId]
@@ -205,6 +242,15 @@ export async function syncTimeSlotsFromGoogleCalendar(userId: string): Promise<{
       }
     }
     
+    if (isNotificationOwner(user.email)) {
+      const target = user.google_calendar_target_calendar_id || 'primary';
+      try {
+        await checkAppointmentReminders(userId, target, now, timeMax, target === sourceCalendarId ? events : undefined);
+      } catch (error) {
+        result.errors.push(`Appointment reminder sync failed: ${error instanceof Error ? error.message : 'unknown error'}`);
+      }
+    }
+
     return result;
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';

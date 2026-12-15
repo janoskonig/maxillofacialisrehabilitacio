@@ -19,6 +19,7 @@ export interface DigestNotification {
   summary_text: string;
   created_at: Date;
   detail_json: Record<string, unknown>;
+  personal?: boolean;
 }
 
 export const NOTIFICATION_TYPE_LABELS: Record<string, string> = {
@@ -223,7 +224,19 @@ export type DigestModel = {
   typeTotals: Array<{ type: string; count: number }>;
   highlights: Array<{ type: string; summary: string; createdAt: Date }>;
   otherSummaries: string[];
+  personal: Array<{ label: string; count: number; path?: string }>;
 };
+
+// Only link to authenticated views. Never replay a token or a URL from a notification.
+function personalNotificationPath(kind: string): string | undefined {
+  if (kind.startsWith('mail_missing_data')) return '/patients?phase=all&filters=missing_data';
+  if (kind.includes('consilium')) return '/consilium';
+  if (kind.includes('message')) return '/messages';
+  if (kind.includes('feedback')) return '/admin#feedback-log';
+  if (kind === 'mail_appointment_request') return '/tasks';
+  if (kind.includes('appointment')) return '/calendar';
+  if (kind.includes('task') || kind === 'mail_consent_conflict') return '/tasks';
+}
 
 function toActorSummaries(
   counts: Map<string, Map<string, number>>,
@@ -247,6 +260,7 @@ export function buildDigestModel(notifications: DigestNotification[]): DigestMod
   const patientDisplay = new Map<string, string>();
   const typeCounts = new Map<string, number>();
   const otherSummaries: string[] = [];
+  const personalCounts = new Map<string, DigestModel['personal'][number]>();
   const highlights: DigestModel['highlights'] = [];
 
   const bump = (counts: Map<string, Map<string, number>>, key: string, type: string) => {
@@ -256,6 +270,14 @@ export function buildDigestModel(notifications: DigestNotification[]): DigestMod
   };
 
   for (const n of notifications) {
+    if (n.personal) {
+      const current = personalCounts.get(n.notification_type);
+      if (current) current.count++;
+      else personalCounts.set(n.notification_type, {
+        label: n.summary_text, count: 1, path: personalNotificationPath(n.notification_type),
+      });
+      continue;
+    }
     const detail = parseDetailJson(n.detail_json);
     const { key, display, bucket } = extractActorForDigest(detail);
 
@@ -301,6 +323,8 @@ export function buildDigestModel(notifications: DigestNotification[]): DigestMod
       .sort((a, b) => b.count - a.count || notificationTypeLabel(a.type).localeCompare(notificationTypeLabel(b.type), 'hu')),
     highlights,
     otherSummaries,
+    personal: Array.from(personalCounts.values())
+      .sort((a, b) => b.count - a.count),
   };
 }
 
@@ -442,6 +466,13 @@ export function renderAdminDigestHtml(
   opts: { periodText: string; appUrl?: string }
 ): string {
   const model = buildDigestModel(notifications);
+  const personal = model.personal.length ? sectionTitle('Személyes értesítések a szünetben', C.teal) +
+    model.personal.map(({ label, count, path }) => {
+      const title = opts.appUrl && path
+        ? `<a href="${esc(opts.appUrl.replace(/\/$/, '') + path)}" style="color:${C.teal};">${esc(label)}</a>`
+        : esc(label);
+      return `<tr><td style="padding:6px 0;font-size:14px;color:${C.body};">${title} · <strong>${count}</strong></td></tr>`;
+    }).join('') : '';
 
   const stats = `
     <tr><td style="padding:4px 0 2px;">
@@ -465,10 +496,11 @@ export function renderAdminDigestHtml(
   return `
 <table role="presentation" width="100%" style="width:100%;border-collapse:collapse;font-family:Arial,'Helvetica Neue',Helvetica,sans-serif;">
   <tr><td style="padding:0 0 2px;">
-    <div style="font-size:20px;font-weight:700;line-height:1.3;color:${C.ink};">Aktivitás — ${model.total} esemény</div>
+    <div style="font-size:20px;font-weight:700;line-height:1.3;color:${C.ink};">Aktivitás — ${model.total} ${personal ? 'értesítés' : 'esemény'}</div>
     <div style="font-size:13px;line-height:1.5;color:${C.muted};padding:4px 0 16px;">${esc(opts.periodText)}</div>
   </td></tr>
-  ${stats}
+  ${personal}
+  ${model.typeTotals.length ? stats : ''}
   ${renderHighlights(model)}
   ${renderTypeTotals(model)}
   ${renderActorSection(model.staff, 'Munkatársak', C.blue, 'Orvosi és rendszerfelhasználók e-mail szerint.')}
@@ -508,9 +540,14 @@ export function buildAdminDigestText(
 ): string {
   const model = buildDigestModel(notifications);
   const lines: string[] = [
-    `AKTIVITÁS — ${model.total} esemény`,
+    `AKTIVITÁS — ${model.total} ${model.personal.length ? 'értesítés' : 'esemény'}`,
     opts.periodText,
   ];
+
+  if (model.personal.length) {
+    lines.push('', 'SZEMÉLYES ÉRTESÍTÉSEK A SZÜNETBEN');
+    for (const item of model.personal) lines.push(`- ${item.label} × ${item.count}`);
+  }
 
   if (model.highlights.length > 0) {
     lines.push('', `KIEMELT ESEMÉNYEK (${model.highlights.length})`);

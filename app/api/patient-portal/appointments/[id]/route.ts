@@ -240,6 +240,7 @@ export const DELETE = apiHandler(async (req, { correlationId, params }) => {
         `;
 
         await sendEmail({
+          emailType: 'appointment',
           to: adminEmails,
           subject: 'Időpont lemondva - Páciens portál - Maxillofaciális Rehabilitáció',
           html,

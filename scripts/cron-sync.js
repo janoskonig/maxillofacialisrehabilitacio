@@ -205,6 +205,10 @@ async function callEndpoint(path, label) {
       `[${new Date().toISOString()}] Cron timing (Europe/Budapest): hour=${hour} minute=${minute} isMonday=${isMonday}`
     );
 
+    // A 08:00-kor esedékes összefoglaló ne várjon a heti, betegenkénti küldésekre.
+    // A végpont kezeli a címzettenkénti időablakot és az összesítések gyakoriságát.
+    await callEndpoint('/api/admin/daily-summary', 'Admin notification batch summary');
+
     // Weekly OHIP-14 reminders — run on Mondays between 08:00-08:59 Budapest time.
     // The ohip_reminder_log table guarantees at most one email per patient per 7 days,
     // so a wider window is safe and avoids missing the slot due to cold-start / sync delays.
@@ -256,9 +260,6 @@ async function callEndpoint(path, label) {
     if (minute % 5 === 0) {
       await callEndpoint('/api/scheduling/stuck-slot-reaper', 'Stuck-slot reaper');
     }
-
-    // Admin összegyűjtő email: minden cron futáskor hívjuk; a szerver max. ADMIN_NOTIFICATION_BATCH_INTERVAL_HOURS (alap 3) szerint küld.
-    await callEndpoint('/api/admin/daily-summary', 'Admin notification batch summary');
 
     try {
       await syncCalendar();
