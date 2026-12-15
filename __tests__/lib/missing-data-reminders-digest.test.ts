@@ -8,6 +8,7 @@ import type { MissingItem } from '@/lib/patient-data-completeness';
  */
 
 type DigestEmailParams = {
+  onSkipped?: (reason: 'deferred') => void;
   to: string;
   recipientName: string | null;
   kind: 'kezeloorvos' | 'beutalo' | 'escalation';
@@ -129,6 +130,19 @@ beforeEach(() => {
 });
 
 describe('sendMissingDataReminders — összesített (digest) küldés', () => {
+  it('a személyes összefoglalóba került emlékeztetőről nem küld második adminértesítést', async () => {
+    getPatientDataCompleteness.mockResolvedValue({
+      patients: [patientRow('p1', 'Beteg', [clinical('taj')])],
+    });
+    installDb({ kezeloFor: ['p1'] });
+    sendMissingDataDigestEmail.mockImplementationOnce(async ({ onSkipped }) => onSkipped?.('deferred'));
+    const result = await sendMissingDataReminders();
+    expect(result.emailsSent).toBe(0);
+    expect(result.emailsDeferred).toBe(1);
+    expect(mocks.queueAdminNotification).not.toHaveBeenCalled();
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO missing_data_reminder_log'), expect.any(Array));
+  });
+
   it('egy kezelőorvos három hiányos betegéről EGY levelet küld', async () => {
     getPatientDataCompleteness.mockResolvedValue({
       patients: ['p1', 'p2', 'p3'].map((id) => patientRow(id, `Beteg ${id}`, [clinical('taj')])),

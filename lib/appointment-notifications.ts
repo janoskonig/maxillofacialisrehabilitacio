@@ -1,4 +1,6 @@
-export type NotificationStatus = 'submitted' | 'failed' | 'no_address' | 'blocked' | 'dry_run';
+import type { SendEmailOptions } from './email/config';
+
+export type NotificationStatus = 'submitted' | 'failed' | 'no_address' | 'blocked' | 'dry_run' | 'deferred';
 export interface AppointmentNotifications {
   patient?: NotificationStatus;
   dentist?: NotificationStatus;
@@ -7,7 +9,7 @@ export interface AppointmentNotifications {
 
 /** A booking has already committed. A rejected mail promise must not turn it into a failed booking. */
 export async function trackNotification(
-  send: ((onSkipped: (reason: 'blocked' | 'dry_run') => void) => Promise<void>) | null,
+  send: ((onSkipped: NonNullable<SendEmailOptions['onSkipped']>) => Promise<void>) | null,
 ): Promise<NotificationStatus> {
   if (!send) return 'no_address';
   let status: NotificationStatus = 'submitted';
@@ -26,6 +28,7 @@ export function notificationSummary(notifications?: AppointmentNotifications): s
     failed: 'az e-mail küldése sikertelen',
     no_address: 'nincs e-mail cím, az értesítés elmaradt',
     blocked: 'az értesítés letiltva',
+    deferred: 'az értesítés a következő összefoglalóba kerül',
     dry_run: 'tesztüzem, nem ment ki e-mail',
   };
   return (['patient', 'dentist'] as const).map(recipient => {

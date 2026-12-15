@@ -9,6 +9,7 @@ import { Patient, patientSchema } from '@/lib/types';
 import { getLabQuoteTargets, isLabQuoteTargetId } from '@/lib/email/lab-quote-targets';
 import { createLabQuoteUploadLink, LAB_QUOTE_UPLOAD_DAYS } from '@/lib/lab-quote-upload';
 import { getBaseUrlForEmail } from '@/lib/email/templates';
+import { isNotificationOwner } from '@/lib/notification-window';
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -174,8 +175,12 @@ export const POST = authedHandler(async (req, { auth, params }) => {
         </div>
       `;
 
+  let ownerDeferred = false;
+  let fullyDeferred = false;
   try {
     await sendEmail({
+    onOwnerDeferred: () => { ownerDeferred = true; },
+    onSkipped: reason => { fullyDeferred = reason === 'deferred'; },
     to: plan.to,
     ...(plan.cc.length > 0 && { cc: plan.cc }),
     replyTo: plan.replyTo,
@@ -222,6 +227,11 @@ Fogpótlástani Klinika
       uploadLinkId: uploadLink?.id ?? null,
     },
   });
+    if (fullyDeferred) {
+      throw new HttpError(409,
+        'Az árajánlatkérőt nem küldtük el. A címzettnél értesítési szünet van. Kérjük, küldje el újra a szünet után, hétfőtől péntekig 8 és 16 óra között.',
+        'NOTIFICATION_DEFERRED');
+    }
   } catch (error) {
     if (uploadLink) {
       await pool.query('UPDATE lab_quote_upload_links SET revoked_at = now() WHERE id = $1', [uploadLink.id]);
@@ -229,13 +239,19 @@ Fogpótlástani Klinika
     throw error;
   }
 
+  const included = (email: string) => !ownerDeferred || !isNotificationOwner(email);
+  const cc = plan.cc.filter(included);
+  // Uploaded documents are attributed to the recipient recorded on the link.
+  if (uploadLink && !included(plan.to) && cc.length) {
+    await pool.query('UPDATE lab_quote_upload_links SET recipient_email = $1 WHERE id = $2', [cc[0], uploadLink.id]);
+  }
   return NextResponse.json(
     {
       success: true,
-      message: 'Email sikeresen elküldve a kiválasztott címzettnek',
-      recipient: plan.to,
-      cc: plan.cc,
-      recipients: [plan.to, ...plan.cc],
+      message: ownerDeferred ? 'Az értesítési szünetet kérő címzett kimaradt a küldésből.' : 'Email sikeresen elküldve a kiválasztott címzettnek',
+      recipient: included(plan.to) ? plan.to : null,
+      cc,
+      recipients: [plan.to, ...plan.cc].filter(included),
       emailLog: {
         status: 'sent' as const,
         sentAt: new Date().toISOString(),

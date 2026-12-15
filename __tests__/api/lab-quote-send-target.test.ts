@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { LAB_QUOTE_TARGETS } from '@/lib/email/lab-quote-target-catalog';
+import { NOTIFICATION_OWNER_EMAIL as owner } from '@/lib/notification-window';
 
 const mocks = vi.hoisted(() => ({ query: vi.fn(), send: vi.fn(), pdf: vi.fn(), link: vi.fn() }));
 vi.mock('@/lib/db', () => ({ getDbPool: () => ({ query: mocks.query }) }));
@@ -71,5 +72,27 @@ describe('targeted quote email', () => {
     mocks.send.mockRejectedValueOnce(new Error('SMTP unavailable'));
     expect((await call({ targetId: 'fogtechnika' })).status).toBe(500);
     expect(mocks.query).toHaveBeenCalledWith('UPDATE lab_quote_upload_links SET revoked_at = now() WHERE id = $1', ['l1']);
+  });
+
+  it('revokes the unused link and asks staff to retry when no recipient could receive the PDF', async () => {
+    mocks.send.mockImplementationOnce(async ({ onOwnerDeferred, onSkipped }) => {
+      onOwnerDeferred();
+      onSkipped('deferred');
+    });
+    const response = await call({ recipients: [owner] });
+    expect(response.status).toBe(409);
+    const result = await response.json();
+    expect(result.error).toContain('küldje el újra');
+    expect(result.emailLog).toBeUndefined();
+    expect(mocks.query).toHaveBeenCalledWith('UPDATE lab_quote_upload_links SET revoked_at = now() WHERE id = $1', ['l1']);
+  });
+
+  it('reports only actual recipients and keeps the link for the remaining recipient', async () => {
+    mocks.send.mockImplementationOnce(async ({ onOwnerDeferred }) => onOwnerDeferred());
+    const response = await call({ recipients: [owner, 'lab@example.com'] });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ recipient: null, recipients: ['lab@example.com'], cc: ['lab@example.com'] });
+    expect(mocks.query).toHaveBeenCalledWith('UPDATE lab_quote_upload_links SET recipient_email = $1 WHERE id = $2', ['lab@example.com', 'l1']);
+    expect(mocks.query).not.toHaveBeenCalledWith(expect.stringContaining('revoked_at'), expect.anything());
   });
 });

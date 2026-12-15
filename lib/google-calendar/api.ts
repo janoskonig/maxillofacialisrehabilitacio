@@ -1,4 +1,7 @@
-import { google } from 'googleapis';
+import { google, type calendar_v3 } from 'googleapis';
+import { getDbPool } from '../db';
+import { extractHttpStatus } from '../google-errors';
+import { isNotificationOwner, isNotificationWindowOpen } from '../notification-window';
 import {
   GOOGLE_CLIENT_ID,
   GOOGLE_CLIENT_SECRET,
@@ -37,6 +40,28 @@ export interface GoogleCalendarEventData {
   endTime: Date;
   location?: string;
   calendarId?: string;
+}
+
+type Reminders = calendar_v3.Schema$Event['reminders'];
+
+const appReminders = [
+  { method: 'email', minutes: 24 * 60 },
+  { method: 'popup', minutes: 60 },
+];
+
+/** Google sends these independently of the app, at the offset from event start. */
+function restrictAppReminders(start: Date, reminders: Reminders): Reminders {
+  if (reminders?.useDefault || !reminders?.overrides?.length) return reminders;
+  const overrides = reminders.overrides.filter(({ method, minutes }) => {
+    if (minutes == null || !appReminders.some(r => r.method === method && r.minutes === minutes)) return true;
+    return isNotificationWindowOpen(new Date(start.getTime() - minutes * 60_000));
+  });
+  return overrides.length === reminders.overrides.length ? reminders : { useDefault: false, overrides };
+}
+
+async function remindersForUser(userId: string, start: Date, reminders: Reminders): Promise<Reminders> {
+  const { rows } = await getDbPool().query<{ email: string }>('SELECT email FROM users WHERE id = $1', [userId]);
+  return isNotificationOwner(rows[0]?.email) ? restrictAppReminders(start, reminders) : reminders;
 }
 
 interface CalendarCacheEntry {
@@ -142,6 +167,10 @@ export async function createGoogleCalendarEvent(
       }
     }
 
+    const reminders = await remindersForUser(userId, eventData.startTime, {
+      useDefault: false,
+      overrides: appReminders,
+    });
     const eventId = await callGoogleCalendar(userId, async (accessToken) => {
       const oauth2Client = getOAuth2Client();
       if (!oauth2Client) {
@@ -167,13 +196,7 @@ export async function createGoogleCalendarEvent(
           timeZone: 'UTC',
         },
         status: 'confirmed' as const,
-        reminders: {
-          useDefault: false,
-          overrides: [
-            { method: 'email', minutes: 24 * 60 },
-            { method: 'popup', minutes: 60 },
-          ],
-        },
+        reminders,
       };
 
       const response = await calendar.events.insert({
@@ -296,6 +319,7 @@ export async function updateGoogleCalendarEvent(
 
       const updatedEvent = {
         ...existingEvent.data,
+        reminders: await remindersForUser(userId, eventData.startTime, existingEvent.data.reminders),
         summary: eventData.summary,
         description: eventData.description,
         location: eventData.location || 'Maxillofaciális Rehabilitáció',
@@ -332,6 +356,45 @@ export interface GoogleCalendarEvent {
   summary: string;
   start: { dateTime?: string; date?: string };
   end: { dateTime?: string; date?: string };
+  reminders?: Reminders;
+  etag?: string;
+}
+
+/** Only called for the owner's future, DB-linked appointments. Conditional
+ * patches leave concurrent Google edits intact. Limit writes per cron run. */
+export async function restrictLinkedReminders(
+  userId: string,
+  calendarId: string,
+  events: GoogleCalendarEvent[]
+): Promise<boolean> {
+  const target = calendarId.includes('@') ? calendarId : await getCalendarIdByName(userId, calendarId);
+  if (!target) return false;
+  const calendar = await getCalendarClient(userId);
+  if (!calendar) return false;
+  let attempts = 0;
+  let needsRefresh = false;
+  for (const event of events) {
+    if (!event.etag || !event.start.dateTime) continue;
+    const start = new Date(event.start.dateTime);
+    if (!(start.getTime() > Date.now())) continue;
+    const reminders = restrictAppReminders(start, event.reminders);
+    if (reminders === event.reminders) continue;
+    if (++attempts > 20) return false;
+    try {
+      await calendar.events.patch({
+        calendarId: target,
+        eventId: event.id,
+        sendUpdates: 'none',
+        requestBody: { reminders },
+      }, { headers: { 'If-Match': event.etag } });
+    } catch (error) {
+      // Re-read changed or deleted events on the next pass. Never overwrite an edit.
+      const status = extractHttpStatus(error);
+      if (status !== 404 && status !== 412) throw error;
+      needsRefresh = true;
+    }
+  }
+  return !needsRefresh;
 }
 
 export async function fetchGoogleCalendarEvents(
@@ -401,6 +464,8 @@ export async function fetchGoogleCalendarEvents(
 
     return allEvents.map((event) => ({
       id: event.id || '',
+      etag: event.etag,
+      reminders: event.reminders,
       summary: event.summary || '',
       start: event.start || { dateTime: '', date: '' },
       end: event.end || { dateTime: '', date: '' },

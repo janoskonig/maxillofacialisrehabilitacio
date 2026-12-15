@@ -1,6 +1,9 @@
 import nodemailer from 'nodemailer';
+import addressparser from 'nodemailer/lib/addressparser';
 import { logOutboundEmail, type EmailLogMetadata } from './outbound-log';
 import { canContactPatient } from '@/lib/patient-contact-policy';
+import { isNotificationOwner, isNotificationWindowOpen } from '../notification-window';
+import { deferOwnerNotification } from './deferred-notifications';
 
 // Trim whitespace to avoid authentication issues from copy/paste
 const SMTP_HOST = process.env.SMTP_HOST?.trim();
@@ -31,6 +34,10 @@ const transporter = nodemailer.createTransport({
   },
 });
 
+// The SMTP pool has one connection. Wait outside its internal queue for
+// time-limited deliveries so the cutoff is checked when the connection frees up.
+let lastSubmission: Promise<unknown> | undefined;
+
 export interface EmailAttachment {
   filename: string;
   content: Buffer | string;
@@ -39,7 +46,9 @@ export interface EmailAttachment {
 
 export interface SendEmailOptions {
   /** Distinguish an intentional skip from successful submission to SMTP. */
-  onSkipped?: (reason: 'blocked' | 'dry_run') => void;
+  onSkipped?: (reason: 'blocked' | 'dry_run' | 'deferred') => void;
+  /** Also fired on a partial delivery (for example a deferred copy). */
+  onOwnerDeferred?: () => void | Promise<void>;
   to: string | string[];
   subject: string;
   html: string;
@@ -55,6 +64,13 @@ export interface SendEmailOptions {
   sentBy?: string;
   /** Ha a címzett beteg, a központi elhunyt-beteg kapuhoz kötelező megadni. */
   patientId?: string;
+}
+
+function addresses(value?: string | string[]): string[] {
+  const entries = Array.isArray(value) ? value : value ? [value] : [];
+  return entries.flatMap(entry =>
+    addressparser(entry, { flatten: true }).map(item => item.address).filter(Boolean)
+  );
 }
 
 /**
@@ -185,6 +201,46 @@ export async function sendEmail(options: SendEmailOptions): Promise<void> {
     return;
   }
 
+  // Keep the original To/BCC boundary even when the sole visible address
+  // is muted. Never expose a blind recipient by promoting it into To.
+  const [primary, ...copies] = addresses(options.to);
+  let toAddress: string | undefined = primary;
+  let ccAddresses = addresses(options.cc);
+  let bccAddresses = [...copies, ...addresses(options.bcc)];
+  const hasOwner = isNotificationOwner(primary) ||
+    ccAddresses.some(isNotificationOwner) || bccAddresses.some(isNotificationOwner);
+  while (hasOwner && lastSubmission && isNotificationWindowOpen()) {
+    await lastSubmission.catch(() => undefined);
+  }
+  if (hasOwner && !isNotificationWindowOpen()) {
+    try {
+      await options.onOwnerDeferred?.();
+    } catch (error) {
+      // Keep other recipients and the summary independent of this hook.
+      console.error('[Email] Failed to record deferred recipient action', error);
+    }
+    if (isNotificationOwner(primary)) toAddress = undefined;
+    ccAddresses = ccAddresses.filter(address => !isNotificationOwner(address));
+    bccAddresses = bccAddresses.filter(address => !isNotificationOwner(address));
+    const onlyOwner = !toAddress && !ccAddresses.length && !bccAddresses.length;
+    // Queue deliveries are already durable. A cutoff during rendering must
+    // leave the original rows pending, never enqueue a digest of a digest.
+    if (options.emailType !== 'admin_notification_queue') {
+      try {
+        await deferOwnerNotification(`mail_${options.emailType ?? 'generic'}`);
+      } catch (error) {
+        if (onlyOwner) throw error;
+        console.error('[Email] Failed to record deferred copy', error);
+      }
+    }
+    if (onlyOwner) {
+      options.onSkipped?.('deferred');
+      return;
+    }
+  }
+  const allRecipients = [...(toAddress ? [toAddress] : []), ...bccAddresses, ...ccAddresses];
+  if (!allRecipients.length) throw new Error('Missing email recipient');
+
   if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS || !SMTP_FROM) {
     console.error('Email configuration is missing. Please check SMTP_* environment variables.');
     throw new Error('Email configuration is missing');
@@ -199,27 +255,11 @@ export async function sendEmail(options: SendEmailOptions): Promise<void> {
 
     const textVersion = options.text || htmlToText(options.html);
 
-    const toRecipients = Array.isArray(options.to) ? options.to : [options.to];
-    const bccRecipients = options.bcc 
-      ? (Array.isArray(options.bcc) ? options.bcc : [options.bcc])
-      : undefined;
-    
-    const toAddress = toRecipients[0];
-    const bccAddresses = bccRecipients || (toRecipients.length > 1 ? toRecipients.slice(1) : undefined);
-    const ccAddresses = options.cc
-      ? (Array.isArray(options.cc) ? options.cc : [options.cc]).filter(Boolean)
-      : [];
-
-    const allRecipients = [
-      ...(bccRecipients ? [...toRecipients, ...bccRecipients] : toRecipients),
-      ...ccAddresses,
-    ];
-
     const htmlWithMeta = wrapEmailHtml(options.html);
 
     const mailOptions: any = {
       from: fromAddress,
-      to: toAddress,
+      to: toAddress ?? 'undisclosed-recipients:;',
       replyTo: options.replyTo || SMTP_REPLY_TO,
       subject: options.subject,
       text: textVersion,
@@ -247,12 +287,16 @@ export async function sendEmail(options: SendEmailOptions): Promise<void> {
       },
     };
 
-    const info = await transporter.sendMail(mailOptions);
+    const submission = transporter.sendMail(mailOptions);
+    lastSubmission = submission;
+    const info = await submission.finally(() => {
+      if (lastSubmission === submission) lastSubmission = undefined;
+    });
     console.log('Email sent successfully:', info.messageId);
 
     await logOutboundEmail({
       emailType: options.emailType ?? 'generic',
-      recipient: toAddress,
+      recipient: allRecipients[0],
       subject: options.subject,
       messageId: info.messageId ?? null,
       status: 'sent',
@@ -266,10 +310,9 @@ export async function sendEmail(options: SendEmailOptions): Promise<void> {
   } catch (error) {
     console.error('Error sending email:', error);
 
-    const toRecipients = Array.isArray(options.to) ? options.to : [options.to];
     await logOutboundEmail({
       emailType: options.emailType ?? 'generic',
-      recipient: toRecipients[0] ?? 'unknown',
+      recipient: allRecipients[0],
       subject: options.subject,
       status: 'failed',
       errorMessage: error instanceof Error ? error.message : String(error),

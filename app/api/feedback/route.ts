@@ -57,7 +57,7 @@ export const POST = optionalAuthHandler(async (req, { correlationId, auth }) => 
 
   const ticket = result.rows[0];
 
-  // Minden új ticket külön, azonnali push-t kap. A lock screenen szándékosan
+  // Az időablakon kívül a push az összefoglalóba kerül. A lock screenen szándékosan
   // nincs leírás, email vagy URL: ezek betegadatot is tartalmazhatnak.
   try {
     const { rows: adminRows } = await pool.query<{ id: string }>(
@@ -77,10 +77,10 @@ export const POST = optionalAuthHandler(async (req, { correlationId, auth }) => 
       }
     );
     const deliveryLog =
-      `[feedback][${correlationId}] Azonnali admin push: ticket=${ticket.id} ` +
-      `priority=${triage.priority} sent=${delivery.sent} failed=${delivery.failed} ` +
+      `[feedback][${correlationId}] Admin push: ticket=${ticket.id} ` +
+      `priority=${triage.priority} sent=${delivery.sent} deferred=${delivery.deferred} failed=${delivery.failed} ` +
       `expired=${delivery.expired} skipped=${delivery.skipped}`;
-    if (delivery.sent === 0 || delivery.failed > 0) logger.error(deliveryLog);
+    if (delivery.sent + delivery.deferred === 0 || delivery.failed > 0) logger.error(deliveryLog);
     else logger.info(deliveryLog);
   } catch (error) {
     // A feedback mentése fontosabb a pushnál: kézbesítési hiba miatt ne vesszen el.

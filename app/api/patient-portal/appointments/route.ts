@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
+import { isNotificationOwner } from '@/lib/notification-window';
+import { insertUserTask } from '@/lib/user-tasks';
 import { verifyPatientPortalSession } from '@/lib/patient-portal-server';
 import { sendEmail, sendAppointmentBookingNotification, sendAppointmentBookingNotificationToPatient, sendAppointmentBookingNotificationToAdmins } from '@/lib/email';
 import { generateIcsFile } from '@/lib/calendar';
@@ -114,10 +116,11 @@ export const POST = apiHandler(async (req, { correlationId }) => {
 
   try {
     const adminResult = await pool.query(
-      'SELECT email FROM users WHERE role = $1 AND active = true',
+      'SELECT id, email FROM users WHERE role = $1 AND active = true',
       ['admin']
     );
     const adminEmails = adminResult.rows.map((row: { email: string }) => row.email);
+    const owner = adminResult.rows.find(row => isNotificationOwner(row.email));
 
     if (adminEmails.length > 0) {
       const html = `
@@ -138,6 +141,17 @@ export const POST = apiHandler(async (req, { correlationId }) => {
       `;
 
       await sendEmail({
+        emailType: 'appointment_request',
+        // Without a chosen slot there is no booking record. Keep the request
+        // actionable behind staff login, without patient data in the digest.
+        onOwnerDeferred: async () => {
+          if (!owner) return;
+          await insertUserTask({
+            assigneeKind: 'staff', assigneeUserId: owner.id, assigneePatientId: null,
+            patientId, taskType: 'manual', title: 'Új időpontkérés a betegportálon',
+            metadata: { source: 'portal_appointment_request' }, createdByUserId: owner.id,
+          });
+        },
         to: adminEmails,
         subject: 'Új időpont kérés a páciens portálról - Maxillofaciális Rehabilitáció',
         html,

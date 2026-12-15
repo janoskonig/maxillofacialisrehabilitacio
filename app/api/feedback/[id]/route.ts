@@ -118,7 +118,7 @@ export const PUT = roleHandler(['admin'], async (req, { auth, params, correlatio
   const responseText = hasResponse ? adminResponse.trim() : '';
   if (notifyReporter && responseText && ticket.user_email) {
     try {
-      await sendFeedbackResponseEmail({
+      emailSent = await sendFeedbackResponseEmail({
         to: ticket.user_email,
         feedbackId: ticket.id,
         type: ticket.type,
@@ -127,7 +127,6 @@ export const PUT = roleHandler(['admin'], async (req, { auth, params, correlatio
         response: responseText,
         status: ticket.status,
       });
-      emailSent = true;
     } catch (error) {
       // A válasz mentve maradt; csak az email-küldés bukott — ne dőljön el a kérés.
       logger.error(

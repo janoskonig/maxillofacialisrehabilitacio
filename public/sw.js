@@ -1,5 +1,5 @@
 /* eslint-disable no-restricted-globals */
-const SW_VERSION = "v4"; // emeld, ha logikát változtatsz (nem kötelező, de hasznos)
+const SW_VERSION = "v5"; // emeld, ha logikát változtatsz (nem kötelező, de hasznos)
 const CACHE_NAME = `maxrehab-static-${SW_VERSION}`;
 
 const STATIC_ASSETS = [
@@ -93,6 +93,10 @@ self.addEventListener("push", (event) => {
       body: "Új értesítés",
     };
   }
+
+  // Az eszköz a push szolgáltató TTL-jén belül átvett üzenetet is feldolgozhatja később.
+  // Csak az időablakhoz kötött címzettek üzenetei kapnak lejáratot (UTC ezredmásodperc).
+  if (data.expiresAt !== undefined && Date.now() >= data.expiresAt) return;
 
   const options = {
     title: data.title || "MaxRehab",

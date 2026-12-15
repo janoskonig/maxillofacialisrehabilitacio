@@ -76,6 +76,7 @@ export interface MissingDataReminderResult {
   patientsWithMissing: number;
   /** Ténylegesen kiküldött e-mailek száma (címzettenként/típusonként EGY összesítő). */
   emailsSent: number;
+  emailsDeferred: number;
   tasksCreated: number;
   tasksClosed: number;
   /** Eszkalált betegek száma (nem levélszám — az adminok is összesítőt kapnak). */
@@ -231,6 +232,7 @@ export async function sendMissingDataReminders(): Promise<MissingDataReminderRes
   const result: MissingDataReminderResult = {
     patientsWithMissing: 0,
     emailsSent: 0,
+    emailsDeferred: 0,
     tasksCreated: 0,
     tasksClosed: 0,
     escalations: 0,
@@ -458,7 +460,9 @@ async function flushDigests(
       }
       if (due.length === 0) continue;
 
+      let deferred = false;
       await sendMissingDataDigestEmail({
+        onSkipped: reason => { deferred = reason === 'deferred'; },
         to: recipient.email,
         recipientName: recipient.name,
         kind,
@@ -469,7 +473,10 @@ async function flushDigests(
           isFollowUp: e.isFollowUp,
         })),
       });
-      result.emailsSent++;
+      // The durable digest entry also consumes the weekly reminder. Otherwise
+      // each of the 60 cron runs would add the same notice again.
+      if (deferred) result.emailsDeferred++;
+      else result.emailsSent++;
 
       for (const entry of due) {
         await pool.query(
@@ -486,6 +493,8 @@ async function flushDigests(
         );
       }
 
+      // A saját összefoglaló már tartalmazza a várakozó tételt.
+      if (deferred) continue;
       // Az admin-digestbe is EGY sor kerül levelenként (nem betegenként).
       await queueAdminNotification(
         kind === 'escalation' ? 'missing_data_escalated' : 'missing_data_reminder_sent',
