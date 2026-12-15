@@ -23,16 +23,23 @@ import {
 
 interface PortalLayoutProps {
   children: ReactNode;
+  // Pass through information already loaded by the current page.
+  patientName?: string | null;
+  ohipPending?: boolean;
 }
 
-export function PortalLayout({ children }: PortalLayoutProps) {
+export function PortalLayout({ children, patientName: suppliedName, ohipPending: suppliedPending }: PortalLayoutProps) {
   const router = useRouter();
   const pathname = usePathname();
   const chatViewport = pathname === '/patient-portal/messages';
   const viewportRef = useChatViewport(chatViewport);
   const { showToast } = useToast();
-  const [patientName, setPatientName] = useState<string | null>(null);
-  const [ohipPending, setOhipPending] = useState(false);
+  const [fetchedName, setPatientName] = useState<string | null>(null);
+  const [fetchedPending, setOhipPending] = useState(false);
+  const needsName = suppliedName === undefined;
+  const needsOhip = suppliedPending === undefined;
+  const patientName = needsName ? fetchedName : suppliedName;
+  const ohipPending = suppliedPending ?? fetchedPending;
   const [displayScale, setDisplayScale] = useState<PortalDisplayScale>('normal');
   const [consent, setConsent] = useState<{
     needsAction: boolean;
@@ -125,7 +132,7 @@ export function PortalLayout({ children }: PortalLayoutProps) {
 
         const { getTimepointAvailability } = await import('@/lib/ohip14-timepoint-stage');
         const { ohip14TimepointOptions } = await import('@/lib/types');
-        const pending = ohip14TimepointOptions.some((tp) => {
+        const pending = !!cs?.episodeId && ohip14TimepointOptions.some((tp) => {
           const avail = getTimepointAvailability(tp.value, stageCode, dd);
           return avail.allowed && !completedTps.includes(tp.value);
         });
@@ -155,15 +162,17 @@ export function PortalLayout({ children }: PortalLayoutProps) {
       }
     };
 
-    void fetchPatientInfo();
-    void checkOhipStatus();
+    if (needsName) void fetchPatientInfo();
+    if (needsOhip) {
+      void checkOhipStatus();
+      window.addEventListener('portal-ohip-saved', checkOhipStatus);
+    }
     void checkConsentStatus();
-    window.addEventListener('portal-ohip-saved', checkOhipStatus);
     return () => {
       window.removeEventListener('portal-ohip-saved', checkOhipStatus);
       ac.abort();
     };
-  }, []);
+  }, [needsName, needsOhip]);
 
   const handleLogout = async () => {
     window.dispatchEvent(new Event('chat-logout'));

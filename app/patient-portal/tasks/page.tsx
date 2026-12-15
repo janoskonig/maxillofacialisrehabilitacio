@@ -84,6 +84,7 @@ function TreatmentPlanBlock({
 export default function PatientPortalTasksPage() {
   const { push } = useRouter();
   const [failed, setFailed] = useState(false);
+  const [ohipUnavailable, setOhipUnavailable] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const [items, setItems] = useState<PortalTaskItem[]>([]);
@@ -103,6 +104,7 @@ export default function PatientPortalTasksPage() {
         const data = await res.json();
         if (controller.signal.aborted) return;
         setFailed(false);
+        setOhipUnavailable(data.ohipStatusKnown === false);
         setItems(data.items || []);
         if (data.treatmentPlan && typeof data.treatmentPlan === 'object') {
           setTreatmentPlan(data.treatmentPlan as PortalTreatmentPlan);
@@ -120,7 +122,7 @@ export default function PatientPortalTasksPage() {
   }, [push, attempt]);
 
   return (
-    <PortalLayout>
+    <PortalLayout ohipPending={!failed && !ohipUnavailable && items.some(item => item.taskType === 'ohip14')}>
       <div className="max-w-2xl mx-auto">
         <h1 className="text-xl font-bold text-gray-900 dark:text-gray-100 mb-2">Feladataim</h1>
         <p className="text-sm text-gray-600 dark:text-gray-400 mb-6">
@@ -131,6 +133,12 @@ export default function PatientPortalTasksPage() {
           <div className="card p-4 mb-4" role="alert">
             A feladatok és a kezelési terv betöltése nem sikerült.
             {(items.length > 0 || treatmentPlanHasRows) && ' A megjelenített adatok elavultak lehetnek.'}
+            <button type="button" className="btn-secondary ml-2" onClick={() => setAttempt(n => n + 1)}>Újrapróbálás</button>
+          </div>
+        )}
+        {!failed && ohipUnavailable && (
+          <div className="card p-4 mb-4" role="alert">
+            Az OHIP-14 kérdőív állapotát nem sikerült ellenőrizni.
             <button type="button" className="btn-secondary ml-2" onClick={() => setAttempt(n => n + 1)}>Újrapróbálás</button>
           </div>
         )}
@@ -164,7 +172,7 @@ export default function PatientPortalTasksPage() {
               </div>
             </section>}
 
-            {items.length === 0 ? !failed && (
+            {items.length === 0 ? !failed && !ohipUnavailable && (
               <div className="card p-8 text-center text-gray-600 dark:text-gray-400">
                 <ClipboardList className="w-12 h-12 mx-auto mb-3 text-gray-300 dark:text-gray-600" />
                 Jelenleg nincs nyitott feladat.

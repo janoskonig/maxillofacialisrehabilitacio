@@ -100,6 +100,36 @@ describe('Patient portal account workflows', () => {
 });
 
 describe('Portal documents and tasks', () => {
+  it('keeps task totals and the questionnaire link in sync without another status request', async () => {
+    const href = '/patient-portal/ohip14?episodeId=active&timepoint=T0';
+    const items = [{ taskType: 'ohip14', description: 'T0 – Teszt', href }];
+    const fetch = vi.fn(async (url: string) => url.endsWith('/tasks')
+      ? Response.json({ items, ohipStatusKnown: true })
+      : Response.json({ patient, appointments: [], messages: [] }));
+    vi.stubGlobal('fetch', fetch);
+    const overview = vi.fn();
+    render(<PortalDashboard onOverviewChange={overview} />);
+    expect(await screen.findByText('1 nyitott feladat.')).toBeInTheDocument();
+    await waitFor(() => expect(overview).toHaveBeenLastCalledWith({ patientName: patient.nev, ohipPending: true }));
+    expect(screen.getByText('Kitöltendő kérdőív: T0 – Teszt')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Kérdőív kitöltése' }));
+    expect(router.push).toHaveBeenCalledWith(href);
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/tasks'))).toHaveLength(1);
+    expect(fetch.mock.calls.some(([url]) => /ohip14|stages/.test(url))).toBe(false);
+  });
+
+  it('does not present a partial questionnaire lookup as a confirmed empty list', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({ items: [], ohipStatusKnown: false }))
+      .mockResolvedValueOnce(Response.json({ items: [], ohipStatusKnown: true })));
+    render(<PatientPortalTasksPage />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('OHIP-14');
+    expect(screen.queryByText('Jelenleg nincs nyitott feladat.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Újrapróbálás' }));
+    expect(await screen.findByText('Jelenleg nincs nyitott feladat.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('only shows empty states after a successful retry', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(failure()).mockResolvedValueOnce(Response.json({ items: [] })));
     render(<PatientPortalTasksPage />);

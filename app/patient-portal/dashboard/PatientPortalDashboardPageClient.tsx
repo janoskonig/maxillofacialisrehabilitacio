@@ -1,12 +1,16 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { PortalDashboard } from '@/components/patient-portal/PortalDashboard';
 import { PortalLayout } from '@/components/patient-portal/PortalLayout';
 import { useToast } from '@/contexts/ToastContext';
 
 export default function PatientPortalDashboardPageClient() {
+  const [overview, setOverview] = useState<{ patientName: string | null; ohipPending: boolean }>({
+    patientName: null,
+    ohipPending: false,
+  });
   const searchParams = useSearchParams();
   const { showToast } = useToast();
 
@@ -23,8 +27,8 @@ export default function PatientPortalDashboardPageClient() {
   }, [searchParams, showToast]);
 
   return (
-    <PortalLayout>
-      <PortalDashboard />
+    <PortalLayout {...overview}>
+      <PortalDashboard onOverviewChange={setOverview} />
     </PortalLayout>
   );
 }

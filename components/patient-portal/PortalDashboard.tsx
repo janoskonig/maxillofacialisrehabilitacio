@@ -33,22 +33,30 @@ interface Patient {
   iranyitoszam: string | null;
 }
 
-export function PortalDashboard() {
+interface PortalDashboardProps {
+  onOverviewChange?: (overview: { patientName: string | null; ohipPending: boolean }) => void;
+}
+
+export function PortalDashboard({ onOverviewChange }: PortalDashboardProps) {
   const { push } = useRouter();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [patient, setPatient] = useState<Patient | null>(null);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [unreadMessageCount, setUnreadMessageCount] = useState<number | null>(null);
-  const [ohipPending, setOhipPending] = useState<boolean | null>(null);
-  const [ohipTimepointLabel, setOhipTimepointLabel] = useState<string | null>(null);
+  // undefined = unavailable, null = confirmed no questionnaire due.
+  const [ohipTask, setOhipTask] = useState<{ description: string; href: string } | null>();
   const [openTaskCount, setOpenTaskCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    onOverviewChange?.({ patientName: patient?.nev ?? null, ohipPending: Boolean(ohipTask) });
+  }, [onOverviewChange, patient?.nev, ohipTask]);
 
   const fetchData = useCallback(async () => {
     try {
       setLoading(true);
       setLoadError(null);
-      setOhipPending(null);
+      setOhipTask(undefined);
       setOpenTaskCount(null);
       setUnreadMessageCount(null);
 
@@ -78,38 +86,15 @@ export function PortalDashboard() {
       setPatient(patientData.patient);
       setAppointments(appointmentsData.appointments || []);
 
-      // Fetch OHIP status
+      // The count and the questionnaire card must describe the same episode.
       try {
-        const [ohipRes, stagesRes] = await Promise.all([
-          fetch('/api/patient-portal/ohip14', { credentials: 'include' }),
-          fetch('/api/patient-portal/stages/current', { credentials: 'include' }),
-        ]);
-        if (ohipRes.ok && stagesRes.ok) {
-          const ohipData = await ohipRes.json();
-          const stagesData = await stagesRes.json();
-          const cs = stagesData.currentStage;
-          const stageCode = cs?.stageCode ?? null;
-          const dd = cs?.deliveryDate ? new Date(cs.deliveryDate) : null;
-          const completedTps = (ohipData.responses || []).map((r: any) => r.timepoint);
-
-          const { getTimepointAvailability } = await import('@/lib/ohip14-timepoint-stage');
-          const { ohip14TimepointOptions } = await import('@/lib/types');
-          const pending = ohip14TimepointOptions.find((tp) => {
-            const avail = getTimepointAvailability(tp.value, stageCode, dd);
-            return avail.allowed && !completedTps.includes(tp.value);
-          });
-          setOhipPending(!!pending);
-          setOhipTimepointLabel(pending ? `${pending.label} – ${pending.description}` : null);
-        }
-      } catch (error) {
-        console.error('Error fetching OHIP status:', error);
-      }
-
-      try {
-        const tasksRes = await fetch('/api/patient-portal/tasks', { credentials: 'include' });
+        const tasksRes = await fetch('/api/patient-portal/tasks', { credentials: 'include', cache: 'no-store' });
         if (tasksRes.ok) {
-          const tasksData = await tasksRes.json();
-          setOpenTaskCount((tasksData.items || []).length);
+          const { items, ohipStatusKnown } = await tasksRes.json();
+          if (Array.isArray(items) && ohipStatusKnown === true) {
+            setOpenTaskCount(items.length);
+            setOhipTask(items.find(item => item.taskType === 'ohip14') ?? null);
+          }
         }
       } catch {
         setOpenTaskCount(null);
@@ -318,19 +303,19 @@ export function PortalDashboard() {
               <ClipboardList className="w-4 h-4 sm:w-5 sm:h-5 text-medical-primary" />
               OHIP-14 Kérdőív
             </h2>
-            {ohipPending ? (
+            {ohipTask ? (
               <p className="text-sm sm:text-base text-amber-700 dark:text-amber-300 font-medium">
-                Kitöltendő kérdőív: {ohipTimepointLabel}
+                Kitöltendő kérdőív: {ohipTask.description}
               </p>
             ) : (
               <p className="text-sm sm:text-base text-gray-600 dark:text-gray-400">
-                {ohipPending === null ? 'A kérdőív állapota nem érhető el.' : 'Jelenleg nincs kitöltendő kérdőív'}
+                {ohipTask === undefined ? 'A kérdőív állapota nem érhető el.' : 'Jelenleg nincs kitöltendő kérdőív'}
               </p>
             )}
           </div>
-          {ohipPending && (
+          {ohipTask && (
             <button
-              onClick={() => push('/patient-portal/ohip14')}
+              onClick={() => push(ohipTask.href)}
               className="btn-primary flex items-center gap-2 text-sm sm:text-base px-4 sm:px-6 py-2 sm:py-2.5 w-full sm:w-auto mobile-touch-target justify-center"
             >
               <ClipboardList className="w-4 h-4 sm:w-5 sm:h-5" />

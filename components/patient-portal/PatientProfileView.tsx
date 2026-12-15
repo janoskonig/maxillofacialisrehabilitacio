@@ -72,6 +72,16 @@ export function PatientProfileView() {
     fetchPatientData();
   }, [fetchPatientData]);
 
+  // Next.js navigates before the profile data and the task targets are mounted.
+  useEffect(() => {
+    if (loading || !patient?.id) return;
+    const target = window.location.hash.slice(1);
+    if (target !== 'health-habits' && target !== 'consent') return;
+    const section = document.getElementById(target);
+    section?.focus({ preventScroll: true });
+    section?.scrollIntoView({ block: 'start' });
+  }, [loading, patient?.id]);
+
   const handleEdit = () => {
     setEditing(true);
     setEditedPatient(patient ? { ...patient } : {});
@@ -514,9 +524,10 @@ export function PatientProfileView() {
 
       <QuestionnaireReminderOptOutCard mode="portal" />
 
-      <PrivacyNoticeCard />
-
-      <ResearchConsentCard />
+      <section id="consent" tabIndex={-1} aria-label="Nyilatkozatok" className="scroll-mt-28 space-y-4 sm:space-y-6">
+        <PrivacyNoticeCard />
+        <ResearchConsentCard />
+      </section>
 
       {/* GDPR Data Rights Section */}
       <div className="bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-800 p-4 sm:p-6">

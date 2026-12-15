@@ -110,7 +110,7 @@ export function HealthHabitsCard() {
   );
 
   return (
-    <div id="health-habits" className="bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-800 p-4 sm:p-6">
+    <div id="health-habits" tabIndex={-1} className="scroll-mt-28 bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-800 p-4 sm:p-6">
       <h2 className="text-base sm:text-lg font-semibold text-gray-900 dark:text-gray-100 mb-1 flex items-center gap-2">
         <HeartPulse className="w-5 h-5 text-medical-primary" aria-hidden="true" />
         Egészségi adataim
