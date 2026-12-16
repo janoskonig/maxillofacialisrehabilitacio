@@ -12,7 +12,7 @@ import type { WorkPhaseBookingApi } from '@/hooks/useWorkPhaseBooking';
  * (EpisodeStepsManager) rendereli. A prop-származtatás megegyezik a
  * PatientWorklistWidget-ben bevált mintával.
  */
-export function WorkPhaseBookingModals({ api }: { api: WorkPhaseBookingApi }) {
+export function WorkPhaseBookingModals({ api, previousEnd }: { api: WorkPhaseBookingApi; previousEnd?: number }) {
   const {
     slotPickerItem,
     slotPickerRetryContext,
@@ -52,6 +52,7 @@ export function WorkPhaseBookingModals({ api }: { api: WorkPhaseBookingApi }) {
           onClose={closeSlotPicker}
           pool={(slotPickerItem.pool as 'work' | 'consult' | 'control') || 'work'}
           durationMinutes={slotPickerItem.durationMinutes || 30}
+          previousEnd={previousEnd}
           windowStart={
             slotPickerItem.bookableWindowStart
               ? new Date(slotPickerItem.bookableWindowStart)

@@ -88,19 +88,28 @@ function bookedEnd(visit: PlannerVisit) {
   return visit.actualEnd ? Date.parse(visit.actualEnd) : Date.parse(visit.actual!) + (visit.minutes ?? 0) * 60000;
 }
 
-/** Search dates may shorten a planned gap, but cannot precede an earlier booking. */
-export function searchDates(visits: PlannerVisit[], index: number, requested?: string, now = new Date()) {
-  let earliest = now.getTime();
+/** Only actual bookings constrain an earlier search, never a projected gap. */
+export function previousBookingEnd(visits: PlannerVisit[], index: number) {
+  let latestEnd = 0;
   for (const visit of visits.slice(0, index)) {
     if (visit.status !== 'booked' || !visit.actual || dateOnly.test(visit.actual)) continue;
-    earliest = Math.max(earliest, bookedEnd(visit));
+    latestEnd = Math.max(latestEnd, bookedEnd(visit));
   }
+  return latestEnd;
+}
+
+export function slotSearchDates(start: string | null, previousEnd: number, requested?: string, now = new Date()) {
+  const earliest = Math.max(now.getTime(), previousEnd);
   const firstInstant = new Date(earliest).toISOString();
   const min = dayKey(firstInstant);
-  const start = visits[index].start && dayKey(visits[index].start);
-  const planned = start && start > min ? start : min;
+  const suggested = start && dayKey(start);
+  const planned = suggested && suggested > min ? suggested : min;
   const day = requested && requested >= min ? requested : planned;
   return { min, planned, day, from: day === min && earliest > now.getTime() ? firstInstant : day };
+}
+
+export function searchDates(visits: PlannerVisit[], index: number, requested?: string, now = new Date()) {
+  return slotSearchDates(visits[index].start, previousBookingEnd(visits, index), requested, now);
 }
 
 /** A shortened gap is advisory. Two actual chair times cannot overlap. */

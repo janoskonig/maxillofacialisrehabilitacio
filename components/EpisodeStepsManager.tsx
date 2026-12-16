@@ -65,6 +65,7 @@ import { VisitBookingButton } from './visit-plan/VisitBookingButton';
 import { Scope, type DentalStatus } from './visit-plan/planner/Scope';
 import { VisitPlanner } from './visit-plan/planner/VisitPlanner';
 import { fetchPlannerSlots, fetchMorePlannerSlots, plannerGroups, toPlannerVisit } from './visit-plan/planner/live';
+import { previousBookingEnd } from './visit-plan/planner/model';
 
 import { PlanVisitOverview } from './visit-plan/PlanVisitOverview';
 
@@ -635,12 +636,19 @@ export function EpisodeStepsManager({
   });
   const { itemByWorkPhaseId, rowStateFor, blockedItem, loading: fetchingWorklist, convertAllBusy } = booking;
   const visibleGroups = useMemo(() => plannerGroups(board.groups), [board.groups]);
-  const plannerVisits = useMemo(() => !planner ? [] :
+  const needVisits = planner || !!booking.slotPickerItem;
+  const plannerVisits = useMemo(() => !needVisits ? [] :
     visibleGroups.map(group => toPlannerVisit(group, getStepLabel, board.projectionByPhaseId, {
       itemByWorkPhaseId, rowStateFor, blockedItem, loading: fetchingWorklist, convertAllBusy,
-    })), [planner, visibleGroups, board.projectionByPhaseId, getStepLabel,
+    })), [needVisits, visibleGroups, board.projectionByPhaseId, getStepLabel,
       itemByWorkPhaseId, rowStateFor, blockedItem, fetchingWorklist, convertAllBusy]);
-  const canPlan = booking.enabled && plannerVisits.length > 0;
+  const pickerPhaseId = booking.slotPickerItem?.workPhaseId;
+  const pickerIndex = pickerPhaseId ? plannerVisits.findIndex(v => v.phase?.id === pickerPhaseId) : -1;
+  const bookingModals = booking.enabled && <WorkPhaseBookingModals
+    api={booking}
+    previousEnd={pickerIndex > 0 ? previousBookingEnd(plannerVisits, pickerIndex) : undefined}
+  />;
+  const canPlan = planner && booking.enabled && plannerVisits.length > 0;
   const chart = dentalStatus && !board.loading && <Scope
     status={dentalStatus} patientName={patientName || 'Beteg'}
     visit={editingPlan ? plannerVisits.find(v => v.id === board.activeVisitId) : undefined}
@@ -740,7 +748,7 @@ export function EpisodeStepsManager({
           {unattached.length > 0 && <p>{unattached.length} időpont még nincs a tervhez rendelve.</p>}
           <button type="button" className="mt-1 underline" onClick={() => startEditing()}>Hozzárendelés a tervben</button>
         </div>}
-        <WorkPhaseBookingModals api={booking} />
+        {bookingModals}
       </>
     );
   }
@@ -785,7 +793,7 @@ export function EpisodeStepsManager({
           />
           {showConvertAll && <div className="border-t border-gray-100 px-4 py-3 dark:border-gray-800"><button type="button" onClick={() => void handleConvertAll()} disabled={booking.convertAllBusy} className="text-sm font-medium text-medical-primary hover:underline disabled:opacity-50">{booking.convertAllBusy ? 'Lefoglalás…' : 'Hátralévő alkalmak foglalása egyszerre'}</button></div>}
         </>}
-        {booking.enabled && <WorkPhaseBookingModals api={booking} />}
+        {bookingModals}
       </section>
     );
   }
@@ -1172,7 +1180,7 @@ export function EpisodeStepsManager({
           )}
         </div>
       )}
-      {booking.enabled && <WorkPhaseBookingModals api={booking} />}
+      {bookingModals}
     </div>
   );
 }

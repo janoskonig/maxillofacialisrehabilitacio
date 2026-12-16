@@ -18,7 +18,7 @@ const slot = { id: 's1', startTime: '2027-01-12T09:00:00Z', durationMinutes: 60,
 const late = { ...slot, id: 's2', startTime: '2027-01-15T12:00:00Z' };
 
 async function setup({ blocked = false, merge = false, status = null as string | null, taken = false,
-  openings = [slot, late] as PlannerSlot[], minutes = 60, failChange = false } = {}) {
+  openings = [slot, late] as PlannerSlot[], minutes = 60, failChange = false, previousBooked = false, planner = true } = {}) {
   vi.setSystemTime(new Date('2026-12-15T13:00:00Z'));
   const calls: { url: string; method: string; body: unknown }[] = [];
   let booked = false;
@@ -37,7 +37,8 @@ async function setup({ blocked = false, merge = false, status = null as string |
     const body = JSON.parse(String(init?.body || 'null'));
     calls.push({ url, method: init?.method || 'GET', body });
     if (url.endsWith('/work-phases')) return Response.json({
-      visits: [{ id: 'v0', label: 'Lenyomat', appointmentId: 'a0', appointmentStart: '2027-01-05T09:00:00Z', appointmentStatus: 'completed', seq: 0 }, visit()],
+      visits: [{ id: 'v0', label: 'Lenyomat', appointmentId: 'a0', appointmentStart: '2027-01-05T09:00:00Z',
+        appointmentEnd: '2027-01-05T09:45:00Z', appointmentStatus: previousBooked ? null : 'completed', seq: 0 }, visit()],
       workPhases: [{ ...phase, appointmentId: visit().appointmentId, status: booked ? 'scheduled' : 'pending' },
         ...(merge ? [{ ...phase, id: 'w2', seq: 2 }] : [])],
     });
@@ -59,6 +60,7 @@ async function setup({ blocked = false, merge = false, status = null as string |
       minutes = body.plannedDurationMinutes ?? minutes;
       return Response.json({ visit: visit() });
     }
+    if (url === '/api/time-slots' && init?.method === 'POST') return Response.json({ timeSlot: { id: 'early' } });
     if (url === '/api/appointments' && init?.method === 'POST') {
       if (taken) return Response.json({ code: 'SLOT_ALREADY_BOOKED' }, { status: 409 });
       booked = true;
@@ -67,7 +69,7 @@ async function setup({ blocked = false, merge = false, status = null as string |
     return Response.json({});
   }));
   await act(async () => { render(<ToastProvider>
-    <EpisodeStepsManager episodeId="ep" patientId="patient" patientName="Teszt Beteg" carePathwayId="path" presentation="workspace" planner />
+    <EpisodeStepsManager episodeId="ep" patientId="patient" patientName="Teszt Beteg" carePathwayId="path" presentation="workspace" planner={planner} />
   </ToastProvider>); });
   return calls;
 }
@@ -163,6 +165,24 @@ describe('Integrated treatment planner', () => {
     await screen.findByText(/jan. 15. · 13:00/);
     expect(date).toHaveValue('2027-01-10');
     expect(calls.every(c => c.method === 'GET')).toBe(true);
+  });
+
+  it.each([false, true])('books the visit earlier, after the previous booking, with planner=%s', async planner => {
+    const calls = await setup({ previousBooked: true, planner });
+    if (planner) click('Egyszerű lista');
+    click('Foglalás');
+    expect(screen.getByTestId('plan-visit-overview')).toBeInTheDocument();
+    click('Új szabad időpont kiírása és lefoglalása');
+    expect(screen.getByLabelText('Dátum')).toHaveValue('2027-01-12');
+    expect(screen.getByLabelText('Dátum')).toHaveAttribute('min', '2027-01-05');
+    click('Legkorábbi időpont');
+    expect(screen.getByLabelText('Idő')).toHaveValue('10:45');
+    click('Kiírás és lefoglalás');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls.filter(c => c.method === 'POST')).toMatchObject([
+      { url: '/api/time-slots', body: { startTime: '2027-01-05T09:45:00.000Z', durationMinutes: 60, userId: 'doctor' } },
+      { url: '/api/appointments', body: { timeSlotId: 'early', workPhaseId: 'w1', patientId: 'patient', episodeId: 'ep' } },
+    ]);
   });
 
   it('discards late searches and resets the filters on the next visit', async () => {

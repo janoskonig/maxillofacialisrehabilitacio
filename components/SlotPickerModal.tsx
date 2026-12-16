@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { X, Calendar, Clock, Users, Plus, CalendarClock, AlertTriangle } from 'lucide-react';
-import { toBudapestStartOfDayISO } from '@/lib/datetime';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { X, Calendar, Users, Plus, CalendarClock, AlertTriangle } from 'lucide-react';
 import { useModalA11y } from '@/hooks/useModalA11y';
+import { dateLabel, dateRange, dayKey, slotSearchDates, time } from './visit-plan/planner/model';
+import { appointmentInstant } from './visit-plan/planner/outcome';
 
 interface Doctor {
   id: string;
@@ -22,6 +23,19 @@ interface Slot {
   dentistUserId?: string;
 }
 
+// Keep the usual 09:00 default when possible. For an earlier visit today,
+// suggest the next quarter hour without rounding a time the user entered.
+function suggestedTime(day: string, previousEnd: number) {
+  const earliest = Math.max(Date.now() + 1, previousEnd);
+  const quarter = 15 * 60_000;
+  const rounded = new Date(Math.ceil(earliest / quarter) * quarter).toISOString();
+  const firstDay = dayKey(rounded);
+  if (firstDay > day) return '';
+  if (firstDay < day) return '09:00';
+  const clock = time(rounded);
+  return clock > '09:00' ? clock : '09:00';
+}
+
 export interface SlotPickerModalProps {
   open: boolean;
   onClose: () => void;
@@ -29,7 +43,9 @@ export interface SlotPickerModalProps {
   durationMinutes: number;
   windowStart: Date;
   windowEnd: Date;
-  /** If true (default), list earliest free slots even after the plan window end — not only in-window. */
+  /** End of the last booked preceding visit, in milliseconds since epoch. */
+  previousEnd?: number;
+  /** In manual mode the suggested window is advisory in both directions. */
   useNearestFreeSlots?: boolean;
   providerId?: string;
   patientId: string;
@@ -67,6 +83,7 @@ export function SlotPickerModal({
   durationMinutes,
   windowStart,
   windowEnd,
+  previousEnd = 0,
   useNearestFreeSlots = true,
   providerId,
   patientId,
@@ -78,7 +95,6 @@ export function SlotPickerModal({
 }: SlotPickerModalProps) {
   const [slots, setSlots] = useState<Slot[]>([]);
   const [loading, setLoading] = useState(false);
-  const [queryEcho, setQueryEcho] = useState<Record<string, unknown> | null>(null);
   const [slotError, setSlotError] = useState<string | null>(null);
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [posting, setPosting] = useState(false);
@@ -87,54 +103,73 @@ export function SlotPickerModal({
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [selectedProviderId, setSelectedProviderId] = useState<string | undefined>(undefined);
   const [showCreateForm, setShowCreateForm] = useState(false);
-  const [createDate, setCreateDate] = useState('');
-  const [createTime, setCreateTime] = useState('09:00');
+  const [requestedDay, setRequestedDay] = useState<string>();
+  const [enteredTime, setEnteredTime] = useState<string>();
   const [createProviderId, setCreateProviderId] = useState('');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  const windowStartISO = toBudapestStartOfDayISO(windowStart);
-  const windowEndISO = toBudapestStartOfDayISO(windowEnd);
+  const startDay = dayKey(windowStart.toISOString());
+  const endDay = dayKey(windowEnd.toISOString());
+  const dates = slotSearchDates(startDay, previousEnd, requestedDay);
+  const minDay = useNearestFreeSlots ? dates.min : dates.planned;
+  const selectedDay = requestedDay ?? dates.planned;
+  const createTime = useMemo(
+    () => enteredTime ?? suggestedTime(selectedDay, previousEnd),
+    [enteredTime, selectedDay, previousEnd]
+  );
+  const from = useNearestFreeSlots ? dates.from : windowStart.toISOString();
+  const until = useNearestFreeSlots ? undefined : windowEnd.toISOString();
 
-  const fetchSlots = useCallback(async () => {
+  useEffect(() => {
     if (!open) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    if (slotsRef.current) slotsRef.current.scrollTop = 0;
     setLoading(true);
     setSlotError(null);
-    try {
-      const params = new URLSearchParams({
-        pool,
-        durationMinutes: String(durationMinutes),
-        windowStart: windowStart.toISOString(),
-        windowEnd: windowEnd.toISOString(),
-        limit: '50',
-      });
-      if (useNearestFreeSlots) params.set('nearestFree', '1');
-      const effectiveProviderId = selectedProviderId ?? providerId;
-      if (effectiveProviderId) params.set('providerId', effectiveProviderId);
-      const res = await fetch(`/api/worklists/slots-for-booking?${params}`, { credentials: 'include' });
-      const data = await res.json();
-      if (!res.ok) {
-        setSlotError(data.error ?? 'Hiba történt');
+    const params = new URLSearchParams({
+      pool,
+      durationMinutes: String(durationMinutes),
+      windowStart: from,
+      limit: '50',
+    });
+    if (until) params.set('windowEnd', until);
+    else params.set('nearestFree', '1');
+    const effectiveProviderId = providerId ?? selectedProviderId;
+    if (effectiveProviderId) params.set('providerId', effectiveProviderId);
+    fetch(`/api/worklists/slots-for-booking?${params}`, { credentials: 'include', signal })
+      .then(async (res) => {
+        const data = await res.json();
+        if (signal.aborted) return;
+        if (!res.ok) {
+          setSlotError(data.error ?? 'Hiba történt');
+          setSlots([]);
+          return;
+        }
+        setSlots(data.slots ?? []);
+      })
+      .catch(() => {
+        if (signal.aborted) return;
+        setSlotError('Hálózati hiba');
         setSlots([]);
-        return;
-      }
-      setSlots(data.slots ?? []);
-      setQueryEcho(data.queryEcho ?? null);
-    } catch (e) {
-      setSlotError('Hálózati hiba');
-      setSlots([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [open, pool, durationMinutes, windowStart, windowEnd, useNearestFreeSlots, providerId, selectedProviderId]);
+      })
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [open, pool, durationMinutes, from, until, providerId, selectedProviderId]);
 
   useEffect(() => {
     if (open) {
-      setSelectedProviderId(providerId ?? undefined);
-      setCreateDate(windowStartISO.slice(0, 10));
+      setSelectedProviderId(undefined);
+      setRequestedDay(undefined);
+      setEnteredTime(undefined);
+      setShowCreateForm(false);
+      setCreateError(null);
       setCreateProviderId(providerId ?? '');
     }
-  }, [open, providerId, windowStartISO]);
+  }, [open, patientId, episodeId, providerId, startDay]);
 
   useEffect(() => {
     if (open && doctors.length > 0 && !createProviderId) setCreateProviderId(doctors[0].id);
@@ -150,12 +185,6 @@ export function SlotPickerModal({
       })
       .catch(() => {});
   }, [open]);
-
-  useEffect(() => {
-    if (open) {
-      fetchSlots();
-    }
-  }, [open, fetchSlots]);
 
   // Fetch intent density for week labels
   useEffect(() => {
@@ -192,10 +221,24 @@ export function SlotPickerModal({
   };
 
   const handleCreateAndBook = async () => {
-    if (!createDate || !createTime || !createProviderId || creating) return;
-    const startTime = new Date(`${createDate}T${createTime}:00`);
-    if (startTime <= new Date()) {
+    if (!selectedDay || !createTime || !createProviderId || creating || posting) return;
+    const startTime = appointmentInstant(selectedDay, createTime);
+    if (!startTime) {
+      setCreateError('Érvénytelen vagy nem egyértelmű időpont. Válassz másik időt.');
+      return;
+    }
+    const start = Date.parse(startTime);
+    if (start <= Date.now()) {
       setCreateError('Csak jövőbeli időpont adható meg.');
+      return;
+    }
+    if (start < previousEnd) {
+      const end = new Date(previousEnd).toISOString();
+      setCreateError(`Az időpont legkorábban az előző foglalás végén kezdődhet (${dateLabel(end)} ${time(end)}).`);
+      return;
+    }
+    if (!useNearestFreeSlots && selectedDay < startDay) {
+      setCreateError('Válassz dátumot a megadott időszak kezdetétől.');
       return;
     }
     setCreating(true);
@@ -206,7 +249,7 @@ export function SlotPickerModal({
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
-          startTime: startTime.toISOString(),
+          startTime,
           userId: createProviderId,
           slotPurpose: pool,
           durationMinutes,
@@ -243,15 +286,8 @@ export function SlotPickerModal({
     return weeklyDemand.get(key) ?? 0;
   }
 
-  function toBudapestDate(iso: string): string {
-    return new Date(iso).toLocaleDateString('sv-SE', { timeZone: 'Europe/Budapest' });
-  }
-  function toBudapestTime(iso: string): string {
-    return new Date(iso).toLocaleTimeString('hu-HU', { timeZone: 'Europe/Budapest', hour: '2-digit', minute: '2-digit' });
-  }
-
   const groupedByDay = slots.reduce<Record<string, Slot[]>>((acc, slot) => {
-    const d = toBudapestDate(slot.startTime);
+    const d = dayKey(slot.startTime);
     if (!acc[d]) acc[d] = [];
     acc[d].push(slot);
     return acc;
@@ -261,6 +297,27 @@ export function SlotPickerModal({
   const modalRef = useModalA11y({ active: open, onClose });
 
   if (!open) return null;
+
+  const changeDay = (day: string) => {
+    setRequestedDay(day);
+    setCreateError(null);
+  };
+  const dateShortcuts = useNearestFreeSlots && (
+    <>
+      {selectedDay > minDay && (
+        <button type="button" className="text-xs font-medium text-medical-primary dark:text-medical-primary-lighter hover:underline"
+          onClick={() => changeDay(minDay)}>
+          Legkorábbi időpont
+        </button>
+      )}
+      {selectedDay !== dates.planned && (
+        <button type="button" className="text-xs font-medium text-medical-primary dark:text-medical-primary-lighter hover:underline"
+          onClick={() => changeDay(dates.planned)}>
+          Ajánlott dátum
+        </button>
+      )}
+    </>
+  );
 
   const rescheduleFromLabel = rescheduleFromIso
     ? new Date(rescheduleFromIso).toLocaleString('hu-HU', {
@@ -350,45 +407,53 @@ export function SlotPickerModal({
         )}
 
         <div className="flex flex-wrap gap-2 p-4 border-b bg-gray-50 dark:bg-gray-800/60 items-center">
-          <span className="px-2 py-1 rounded text-xs font-medium bg-medical-primary/20 text-medical-primary">{pool}</span>
+          <span className="px-2 py-1 rounded text-xs font-medium bg-medical-primary/20 text-medical-primary dark:text-medical-primary-lighter">{pool}</span>
           <span className="px-2 py-1 rounded text-xs font-medium bg-gray-200 dark:bg-gray-700">{durationMinutes} perc</span>
           <span className="px-2 py-1 rounded text-xs font-medium bg-gray-200 dark:bg-gray-700">
-            {windowStartISO} – {windowEndISO}
+            {useNearestFreeSlots && 'Ajánlott időszak · '}{dateRange(startDay, endDay, true)}
           </span>
-          {useNearestFreeSlots && (
-            <span className="w-full text-xs text-gray-600 dark:text-gray-400">
-              A lista a lehető legkorábbi szabad időpontokat mutatja (nem csak az ajánlott ablak végéig).
-            </span>
-          )}
-          <label className="flex items-center gap-1.5">
-            <span className="text-xs font-medium text-gray-600 dark:text-gray-400">Orvos:</span>
-            <select
-              value={selectedProviderId ?? ''}
-              onChange={(e) => setSelectedProviderId(e.target.value || undefined)}
-              disabled={!!providerId}
-              className="text-xs rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-2 py-1.5 min-w-[140px] focus:outline-none focus:ring-2 focus:ring-medical-primary/50 disabled:opacity-70 disabled:cursor-not-allowed"
-              aria-label="Orvos szűrő"
-            >
-              {!providerId && <option value="">Összes orvos</option>}
-              {doctors.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                </option>
-              ))}
-            </select>
-            {providerId && (
-              <span className="text-xs text-gray-500 dark:text-gray-400" title="Csak a kijelölt orvos slotjai foglalhatók">zárolva</span>
+          <div className="w-full flex flex-wrap items-center gap-x-3 gap-y-2">
+            {useNearestFreeSlots && !showCreateForm && (
+              <>
+                <label className="flex items-center gap-1.5 text-xs font-medium text-gray-600 dark:text-gray-400">
+                  Keresés ettől
+                  <input
+                    type="date"
+                    min={minDay}
+                    value={dates.day}
+                    onChange={e => {
+                      if (e.target.value && e.target.validity.valid) changeDay(e.target.value);
+                    }}
+                    className="rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-2 py-1.5 text-gray-900 dark:text-gray-100 dark:[color-scheme:dark]"
+                  />
+                </label>
+                {dateShortcuts}
+              </>
             )}
-          </label>
+            <label className="flex items-center gap-1.5">
+              <span className="text-xs font-medium text-gray-600 dark:text-gray-400">Orvos</span>
+              <select
+                value={providerId ?? selectedProviderId ?? ''}
+                onChange={(e) => setSelectedProviderId(e.target.value || undefined)}
+                disabled={!!providerId}
+                className="text-xs rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-2 py-1.5 min-w-[140px] focus:outline-none focus:ring-2 focus:ring-medical-primary/50 disabled:opacity-70 disabled:cursor-not-allowed"
+                aria-label="Orvos szűrő"
+              >
+                {!providerId && <option value="">Összes orvos</option>}
+                {doctors.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+              {providerId && (
+                <span className="text-xs text-gray-500 dark:text-gray-400" title="Csak a kijelölt orvoshoz lehet foglalni">zárolva</span>
+              )}
+            </label>
+          </div>
         </div>
 
         <div ref={slotsRef} className="flex-1 overflow-y-auto p-4">
-          {loading && (
-            <div className="flex items-center justify-center py-8">
-              <div className="animate-spin rounded-full h-8 w-8 border-2 border-medical-primary/20 border-t-medical-primary" />
-              <span className="ml-3 text-sm">Időpontok betöltése...</span>
-            </div>
-          )}
           {slotError && (
             <div className="p-4 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-md text-red-700 dark:text-red-300 text-sm" role="alert">
               {slotError}
@@ -414,8 +479,11 @@ export function SlotPickerModal({
             {!showCreateForm ? (
               <button
                 type="button"
-                onClick={() => setShowCreateForm(true)}
-                className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-medical-primary border border-medical-primary rounded-lg hover:bg-medical-primary/5"
+                onClick={() => {
+                  if (selectedProviderId) setCreateProviderId(selectedProviderId);
+                  setShowCreateForm(true);
+                }}
+                className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-medical-primary dark:text-medical-primary-lighter border border-medical-primary rounded-lg hover:bg-medical-primary/5"
               >
                 <Plus className="w-4 h-4" />
                 Új szabad időpont kiírása és lefoglalása
@@ -428,10 +496,10 @@ export function SlotPickerModal({
                     <span className="text-xs text-gray-600 dark:text-gray-400">Dátum</span>
                     <input
                       type="date"
-                      value={createDate}
-                      onChange={(e) => setCreateDate(e.target.value)}
-                      min={windowStartISO.slice(0, 10)}
-                      className="mt-0.5 block w-full rounded border border-gray-300 dark:border-gray-700 px-2 py-1.5 text-sm"
+                      value={selectedDay}
+                      onChange={(e) => changeDay(e.target.value)}
+                      min={minDay}
+                      className="mt-0.5 block w-full rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-2 py-1.5 text-sm text-gray-900 dark:text-gray-100 dark:[color-scheme:dark]"
                     />
                   </label>
                   <label className="block">
@@ -439,16 +507,27 @@ export function SlotPickerModal({
                     <input
                       type="time"
                       value={createTime}
-                      onChange={(e) => setCreateTime(e.target.value)}
-                      className="mt-0.5 block w-full rounded border border-gray-300 dark:border-gray-700 px-2 py-1.5 text-sm"
+                      onChange={(e) => { setEnteredTime(e.target.value); setCreateError(null); }}
+                      className="mt-0.5 block w-full rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-2 py-1.5 text-sm text-gray-900 dark:text-gray-100 dark:[color-scheme:dark]"
                     />
                   </label>
                 </div>
+                {useNearestFreeSlots && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    {dateShortcuts}
+                    {selectedDay >= minDay && selectedDay < startDay && (
+                      <span role="status" className="text-xs text-amber-700 dark:text-amber-300">
+                        A választott nap korábbi az ajánlottnál.
+                      </span>
+                    )}
+                  </div>
+                )}
                 <label className="block">
                   <span className="text-xs text-gray-600 dark:text-gray-400">Orvos</span>
                   <select
                     value={createProviderId}
                     onChange={(e) => setCreateProviderId(e.target.value)}
+                    disabled={!!providerId}
                     className="mt-0.5 block w-full rounded border border-gray-300 dark:border-gray-700 px-2 py-1.5 text-sm bg-white dark:bg-gray-800"
                   >
                     {doctors.map((d) => (
@@ -463,14 +542,14 @@ export function SlotPickerModal({
                   <button
                     type="button"
                     onClick={handleCreateAndBook}
-                    disabled={creating || !createDate || !createTime || !createProviderId}
+                    disabled={creating || posting || !selectedDay || !createTime || !createProviderId}
                     className="px-3 py-1.5 text-sm font-medium text-white bg-medical-primary rounded-lg hover:bg-medical-primary/90 disabled:opacity-50"
                   >
                     {creating ? 'Létrehozás...' : 'Kiírás és lefoglalás'}
                   </button>
                   <button
                     type="button"
-                    onClick={() => { setShowCreateForm(false); setCreateError(null); }}
+                    onClick={() => { setShowCreateForm(false); changeDay(dates.day); }}
                     className="px-3 py-1.5 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800/50"
                   >
                     Mégse
@@ -479,16 +558,25 @@ export function SlotPickerModal({
               </div>
             )}
           </div>
+          {loading && (
+            <div className="flex items-center justify-center py-8">
+              <div className="animate-spin rounded-full h-8 w-8 border-2 border-medical-primary/20 border-t-medical-primary" />
+              <span className="ml-3 text-sm">Időpontok betöltése...</span>
+            </div>
+          )}
           {!loading && !slotError && dayKeys.length > 0 && (
             <div className="space-y-4">
               {dayKeys.map((day) => {
                 const demand = getDemandForDay(day);
                 return (
                 <div key={day}>
-                  <div className="sticky top-0 bg-white dark:bg-gray-900 py-2 font-medium text-gray-700 dark:text-gray-300 border-b flex items-center justify-between">
-                    <span>{new Date(day).toLocaleDateString('hu-HU', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</span>
+                  <div className="sticky top-0 bg-white dark:bg-gray-900 py-2 font-medium text-gray-700 dark:text-gray-300 border-b flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                    <span className="basis-full sm:basis-auto">{dateLabel(day, true)}</span>
+                    {day < startDay && (
+                      <span className="text-xs text-amber-700 dark:text-amber-300">Az ajánlottnál korábban</span>
+                    )}
                     {demand > 0 && (
-                      <span className="flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 rounded-full" title="Erre a hétre ennyi beteg demand projection-je esik">
+                      <span className="flex items-center whitespace-nowrap gap-1 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 rounded-full" title="Erre a hétre ennyi beteg demand projection-je esik">
                         <Users className="w-3 h-3" />
                         {demand} tervezett
                       </span>
@@ -496,19 +584,18 @@ export function SlotPickerModal({
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-2">
                     {groupedByDay[day].map((slot) => {
-                      const time = toBudapestTime(slot.startTime);
                       const isSelected = selectedSlotId === slot.id;
                       return (
                         <button
                           key={slot.id}
                           type="button"
                           onClick={() => handleSelectSlot(slot.id)}
-                          disabled={posting}
+                          disabled={posting || creating}
                           className={`flex flex-col items-start p-3 rounded-lg border text-left transition-colors ${
                             isSelected ? 'border-medical-primary bg-medical-primary/10' : 'border-gray-200 dark:border-gray-800 hover:border-medical-primary/50 hover:bg-gray-50 dark:hover:bg-gray-800/50'
                           } ${posting ? 'opacity-70' : ''}`}
                         >
-                          <span className="text-lg font-semibold text-gray-900 dark:text-gray-100">{time}</span>
+                          <span className="text-lg font-semibold text-gray-900 dark:text-gray-100">{time(slot.startTime)}</span>
                           <span className="text-xs text-gray-600 dark:text-gray-400 mt-0.5 truncate w-full">
                             {slot.dentistName ?? slot.dentistEmail ?? '–'}
                           </span>
