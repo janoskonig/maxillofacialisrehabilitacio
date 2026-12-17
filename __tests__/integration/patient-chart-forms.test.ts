@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect } from 'vitest';
 import { getDbPool } from '@/lib/db';
-import { GET as list } from '@/app/api/patients/route';
+import { GET as list, POST } from '@/app/api/patients/route';
 import { PUT } from '@/app/api/patients/[id]/route';
 import { GET as chart, PATCH } from '@/app/api/patients/[id]/chart/route';
 import { getPatientCompletenessRow } from '@/lib/patient-data-completeness';
@@ -9,6 +9,18 @@ import { createTestPatient, createTestUser, cleanupCreated } from './helpers/fac
 
 afterEach(cleanupCreated);
 describe('limited patient forms',()=>{
+  it('keeps quick intake and referrals without manufacturing negative findings or opening an episode',async()=>{
+    const doctor=await createTestUser(undefined,{role:'admin'});
+    const user={...doctor,role:'admin' as const};
+    const body={nev:'Szintetikus regisztráció',beutaloIndokolas:'Konzílium',radioterapia:false,chemoterapia:false,meglevoFogak:{},kezelesiTervFelso:[]};
+    const result=await POST(await authedRequest('http://test.local/api/patients',{user,method:'POST',body}));
+    expect(result.status).toBe(201);
+    const {patient,episode}=await result.json();
+    try {
+      expect(episode).toBeNull();
+      expect(patient).toMatchObject({beutaloIndokolas:body.beutaloIndokolas,radioterapia:null,felsoFogpotlasElegedett:null});
+    } finally {await getDbPool().query('DELETE FROM patients WHERE id=$1',[patient.id]);}
+  });
   it('only writes fields belonging to the selected tab, refusing a stale tab',async()=>{
     const db = getDbPool();
     const patient=await createTestPatient();
@@ -28,15 +40,22 @@ describe('limited patient forms',()=>{
       nev:'Teszt Elek', email:'teszt-karton@integration.local', kezelesreErkezesIndoka:reason, primerMutetLeirasa:'Megőrzendő műtét',
       meglevoFogak:{11:{status:'M'}}, szakorvosiVelemény:'Megőrzendő vélemény',
     };
-    expect((await put(original)).status).toBe(200);
+    expect((await put(original)).status).toBe(409);
+    expect((await POST(await authedRequest('http://test.local/api/patients',{user,method:'POST',body:original}),context)).status).toBe(409);
+    // Seed a genuine pre-migration chart. Neither profile nor document writes may overwrite it.
+    await db.query('UPDATE patients SET email=$2 WHERE id=$1',[patient.id,original.email]);
+    await db.query('INSERT INTO patient_referral(patient_id,primer_mutet_leirasa) VALUES($1,$2)',[patient.id,original.primerMutetLeirasa]);
+    await db.query('INSERT INTO patient_anamnesis(patient_id,kezelesre_erkezes_indoka) VALUES($1,$2)',[patient.id,reason]);
+    await db.query('INSERT INTO patient_dental_status(patient_id,meglevo_fogak) VALUES($1,$2)',[patient.id,original.meglevoFogak]);
+    await db.query('INSERT INTO patient_treatment_plans(patient_id,szakorvosi_velemeny) VALUES($1,$2)',[patient.id,original.szakorvosiVelemény]);
     const stale = await token();
     expect((await put({nev:'Teszt Minta'},'profile')).status).toBe(200);
     expect((await put({nev:'Teszt Elek',kortortenetiOsszefoglalo:'Régi szerkesztés'},'documents',stale)).status).toBe(409);
-    expect((await put({nev:'Hibás név',kortortenetiOsszefoglalo:'Új összefoglaló'},'documents')).status).toBe(200);
+    expect((await put({nev:'Hibás név',kortortenetiOsszefoglalo:'Új összefoglaló'},'documents')).status).toBe(409);
     const saved=(await db.query('SELECT * FROM patients_full WHERE id=$1',[patient.id])).rows[0];
     expect(saved).toMatchObject({
       nev:'Teszt Minta', email:original.email, kezelesre_erkezes_indoka:reason,primer_mutet_leirasa:original.primerMutetLeirasa,
-      meglevo_fogak:original.meglevoFogak,szakorvosi_velemeny:original.szakorvosiVelemény,kortorteneti_osszefoglalo:'Új összefoglaló',
+      meglevo_fogak:original.meglevoFogak,szakorvosi_velemeny:original.szakorvosiVelemény,kortorteneti_osszefoglalo:null,
     });
     const data = await getPatientCompletenessRow(patient.id);
     expect(data?.etiologia).toBe(reason);

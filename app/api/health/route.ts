@@ -1,14 +1,16 @@
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
+import { databaseWritePaused } from '@/lib/clinical-write-state';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
   const pool = getDbPool();
   let dbOk = false;
+  let readOnly = true;
 
   try {
-    await pool.query('SELECT 1');
+    readOnly = await databaseWritePaused(pool) || process.env.PATIENT_CHART_READ_ONLY === 'true';
     dbOk = true;
   } catch {
     // DB unreachable
@@ -17,6 +19,7 @@ export async function GET() {
   const body = {
     status: dbOk ? 'ok' : 'degraded',
     db: dbOk,
+    readOnly,
     uptime: process.uptime(),
     pool: {
       total: pool.totalCount,
@@ -26,6 +29,7 @@ export async function GET() {
   };
 
   const response = NextResponse.json(body, { status: dbOk ? 200 : 503 });
+  response.headers.set('Cache-Control', 'no-store');
   // Identify the instance serving traffic even during a rolling deployment.
   const revision = process.env.RENDER_GIT_COMMIT;
   if (revision && /^[0-9a-f]{40}$/i.test(revision)) {

@@ -17,10 +17,12 @@ if (fs.existsSync(envLocalPath)) {
   dotenv.config();
 }
 import { getDbPool } from '../lib/db';
+import { clinicalWritePaused } from '../lib/clinical-write-stop';
 import { getComplianceFeatureFlag } from '../lib/research-registry/feature-flags';
 import { processQualityRecomputeBatch } from '../lib/research-registry/quality-queue';
 
 async function main() {
+  if (await clinicalWritePaused()) return;
   const enabled = await getComplianceFeatureFlag('quality_recompute_queue');
   if (!enabled) {
     console.log(

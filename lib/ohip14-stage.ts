@@ -1,228 +1,108 @@
-import type { Pool } from 'pg';
-import type { OHIP14Timepoint } from './types';
-import {
-  isTimepointAllowedForStage as isTimepointAllowedForStagePure,
-  OHIP_TIMEPOINT_STAGE_CODES,
-  LEGACY_OHIP_TIMEPOINT_STAGES,
-} from './ohip14-timepoint-stage';
-import { LEGACY_PATIENT_STAGE_TO_CODE } from './legacy-patient-stage-map';
+import type { Pool, PoolClient } from 'pg';
+import { OHIP14_TIMEPOINTS, type OHIP14Timepoint } from './types';
+import { getTimepointAvailability, type OhipEligibility } from './ohip14-timepoint-stage';
 import { HttpError } from './auth-server';
 import { isValidUUID } from './validation';
 
-export { OHIP_TIMEPOINT_STAGE_CODES, LEGACY_OHIP_TIMEPOINT_STAGES };
+export { isTimepointAllowedForStage, OHIP_TIMEPOINT_STAGE_CODES, LEGACY_OHIP_TIMEPOINT_STAGES } from './ohip14-timepoint-stage';
 
-export interface CurrentEpisodeAndStage {
+type Db = Pool | PoolClient;
+export interface CurrentEpisodeAndStage extends OhipEligibility {
   episodeId: string | null;
   stageCode: string | null;
-  stage: string | null;
-  useNewModel: boolean;
+  stage: null;
+  useNewModel: true;
   deliveryDate: Date | null;
+  openedOn: string | null;
+  reminderOptOut: boolean;
+  completed: OHIP14Timepoint[];
 }
 
-/**
- * Beteg aktuális epizódja és stádiuma (új modell: stage_events, régi: patient_current_stage).
- * OHIP és betegportál egyaránt ezt használja az epizód + engedélyezett timepoint meghatározásához.
- */
-export async function getCurrentEpisodeAndStage(
-  pool: Pool,
-  patientId: string,
-): Promise<CurrentEpisodeAndStage> {
-  const hasStageEvents = await pool.query(
-    `SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'stage_events'`,
+const noSelection: CurrentEpisodeAndStage = {
+  episodeId: null, stageCode: null, stage: null, useNewModel: true, deliveryDate: null,
+  openedOn: null, reminderOptOut: false, episodeStatus: null, isRepair: false, deceased: false, completed: [],
+};
+
+/** Read the episode and delivery from the same snapshot. No fallback to a stage,
+ * another episode or an unmatched legacy questionnaire. */
+export async function listOhipContexts(db: Db, patientId: string, requestedEpisodeId?: string | null) {
+  if (requestedEpisodeId != null && !isValidUUID(requestedEpisodeId)) {
+    throw new HttpError(400, 'Érvénytelen epizódazonosító.');
+  }
+  const { rows } = await db.query<CurrentEpisodeAndStage>(
+    `SELECT pe.id AS "episodeId", pe.status AS "episodeStatus",
+            (pe.opened_at AT TIME ZONE 'Europe/Budapest')::date::text AS "openedOn",
+            p.halal_datum IS NOT NULL AS deceased,
+            p.kerdoiv_emlekezteto_tiltva IS TRUE AS "reminderOptOut",
+            (a.episode_id IS NULL AND EXISTS (SELECT 1 FROM prosthesis_episode_links l
+              WHERE l.episode_id=pe.id AND l.purpose='repair') AND NOT EXISTS (
+              SELECT 1 FROM prosthesis_episode_links l WHERE l.episode_id=pe.id AND l.purpose='construction'
+            )) AS "isRepair",
+            (SELECT s.stage_code FROM stage_events s WHERE s.episode_id=pe.id AND s.patient_id=pe.patient_id
+             ORDER BY s.at DESC, s.id DESC LIMIT 1) AS "stageCode",
+            a.delivery_date::timestamp AT TIME ZONE 'Europe/Budapest' AS "deliveryDate",
+            ARRAY(SELECT r.timepoint FROM ohip14_responses r WHERE r.episode_id=pe.id AND r.patient_id=pe.patient_id
+                  ORDER BY r.timepoint) AS completed,
+            NULL AS stage, true AS "useNewModel"
+       FROM patient_episodes pe
+       JOIN patients p ON p.id=pe.patient_id
+       LEFT JOIN ohip14_episode_anchors a ON a.episode_id=pe.id
+      WHERE pe.patient_id=$1 AND ($2::uuid IS NULL OR pe.id=$2)
+      ORDER BY pe.opened_at DESC, pe.id`,
+    [patientId, requestedEpisodeId ?? null],
   );
-
-  if (hasStageEvents.rows.length > 0) {
-    const openEp = await pool.query(
-      `SELECT id FROM patient_episodes WHERE patient_id = $1 AND status = 'open' ORDER BY opened_at DESC LIMIT 1`,
-      [patientId],
-    );
-    const episodeId = openEp.rows[0]?.id ?? null;
-    if (episodeId) {
-      const row = await pool.query(
-        `SELECT stage_code FROM stage_events WHERE patient_id = $1 AND episode_id = $2 ORDER BY at DESC LIMIT 1`,
-        [patientId, episodeId],
-      );
-      const stageCode = row.rows[0]?.stage_code ?? null;
-      const deliveryDate = await getDeliveryDate(pool, patientId, episodeId);
-      if (stageCode) {
-        return { episodeId, stageCode, stage: null, useNewModel: true, deliveryDate };
-      }
-      return { episodeId, stageCode: null, stage: null, useNewModel: true, deliveryDate };
-    }
-    return { episodeId: null, stageCode: null, stage: null, useNewModel: true, deliveryDate: null };
-  }
-
-  const legacy = await pool.query(`SELECT episode_id, stage FROM patient_current_stage WHERE patient_id = $1`, [
-    patientId,
-  ]);
-  if (legacy.rows.length === 0) {
-    return { episodeId: null, stageCode: null, stage: null, useNewModel: false, deliveryDate: null };
-  }
-  const stage = legacy.rows[0].stage as string;
-  const episodeId = legacy.rows[0].episode_id ?? null;
-  const stageCode = LEGACY_PATIENT_STAGE_TO_CODE[stage] ?? 'STAGE_0';
-  const deliveryDate =
-    stage === 'fogpotlas_kesz' || stage === 'gondozas_alatt' ? await getDeliveryDateLegacy(pool, patientId) : null;
-  return { episodeId, stageCode, stage, useNewModel: false, deliveryDate };
+  if (requestedEpisodeId != null && !rows.length) throw new HttpError(404, 'Az epizód nem a beteghez tartozik.');
+  return rows;
 }
 
-/**
- * OHIP kontextus: nyitott epizód, vagy — ha nincs — utolsó OHIP kitöltés / STAGE_6 epizódja.
- * Staff nézet és zárt epizódú betegek számára is ad értelmes deliveryDate-et.
- */
+export function pendingOhipTimepoint(ctx: CurrentEpisodeAndStage, now = new Date()): OHIP14Timepoint | null {
+  if (!ctx.episodeId) return null;
+  return OHIP14_TIMEPOINTS.find(tp => !ctx.completed.includes(tp)
+    && getTimepointAvailability(tp, ctx.stageCode, ctx.deliveryDate, now, ctx).allowed) ?? null;
+}
+
+export async function getCurrentEpisodeAndStage(db: Db, patientId: string): Promise<CurrentEpisodeAndStage> {
+  const open = (await listOhipContexts(db, patientId)).filter(c => c.episodeStatus === 'open');
+  return open.length === 1 ? open[0] : noSelection;
+}
+
 export async function getOhipPatientContext(
-  pool: Pool,
-  patientId: string,
-  requestedEpisodeId?:string|null,
+  db: Db, patientId: string, requestedEpisodeId?: string | null,
 ): Promise<CurrentEpisodeAndStage> {
-  if(requestedEpisodeId){
-    if(!isValidUUID(requestedEpisodeId))throw new HttpError(400,'Érvénytelen epizódazonosító.');
-    if(!(await pool.query('SELECT id FROM patient_episodes WHERE id=$1 AND patient_id=$2',[requestedEpisodeId,patientId])).rows.length)throw new HttpError(404,'Az epizód nem a beteghez tartozik.');
-    return {episodeId:requestedEpisodeId,stageCode:await getCurrentStageCodeForOhip(pool,patientId,requestedEpisodeId),stage:null,useNewModel:true,deliveryDate:await getDeliveryDate(pool,patientId,requestedEpisodeId)};
-  }
-  const current = await getCurrentEpisodeAndStage(pool, patientId);
-  if (current.episodeId) {
-    return current;
-  }
-
-  const ohipEp = await pool.query(
-    `SELECT episode_id
-     FROM ohip14_responses
-     WHERE patient_id = $1 AND episode_id IS NOT NULL
-     ORDER BY completed_at DESC NULLS LAST, created_at DESC
-     LIMIT 1`,
-    [patientId],
-  );
-  const fromOhip = ohipEp.rows[0]?.episode_id as string | undefined;
-  if (fromOhip) {
-    const stageCode = await getCurrentStageCodeForOhip(pool, patientId, fromOhip);
-    const deliveryDate = await getDeliveryDate(pool, patientId, fromOhip);
-    return {
-      episodeId: fromOhip,
-      stageCode,
-      stage: null,
-      useNewModel: current.useNewModel,
-      deliveryDate,
-    };
-  }
-
-  try {
-    // Az utolsó átadás-vagy-későbbi (STAGE_6/STAGE_7) esemény epizódja — a
-    // pontos átadás-dátumot ezután a getDeliveryDate priorizálja (STAGE_6
-    // előnyben, különben legkorábbi STAGE_7).
-    const delivered = await pool.query(
-      `SELECT episode_id
-       FROM stage_events
-       WHERE patient_id = $1 AND stage_code IN ('STAGE_6', 'STAGE_7')
-       ORDER BY at DESC
-       LIMIT 1`,
-      [patientId],
-    );
-    const episodeId = delivered.rows[0]?.episode_id as string | undefined;
-    if (episodeId) {
-      const stageCode = await getCurrentStageCodeForOhip(pool, patientId, episodeId);
-      const deliveryDate = await getDeliveryDate(pool, patientId, episodeId);
-      return {
-        episodeId,
-        stageCode,
-        stage: null,
-        useNewModel: true,
-        deliveryDate,
-      };
-    }
-  } catch {
-    // stage_events may not exist on legacy installs
-  }
-
-  return current;
+  const contexts = await listOhipContexts(db, patientId, requestedEpisodeId);
+  if (contexts.length === 1) return contexts[0];
+  const open = contexts.filter(c => c.episodeStatus === 'open');
+  return open.length === 1 ? open[0] : noSelection;
 }
 
-/** Szerver oldali wrapper a tiszta függvényre */
-export function isTimepointAllowedForStage(
-  timepoint: OHIP14Timepoint,
-  stageCodeOrLegacyStage: string | null,
-  useNewModel: boolean,
-  deliveryDate: Date | null = null,
-): boolean {
-  return isTimepointAllowedForStagePure(timepoint, stageCodeOrLegacyStage, useNewModel, deliveryDate);
+export async function getCurrentStageCodeForOhip(db: Db, patientId: string, episodeId: string | null) {
+  return (await getOhipPatientContext(db, patientId, episodeId)).stageCode;
 }
 
-/**
- * Visszaadja a beteg aktuális stádium kódját (STAGE_0..STAGE_7).
- */
-export async function getCurrentStageCodeForOhip(
-  pool: Pool,
-  patientId: string,
-  episodeId: string | null,
-): Promise<string | null> {
-  const hasStageEvents = await pool.query(
-    `SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'stage_events'`,
-  );
-
-  if (hasStageEvents.rows.length > 0) {
-    let targetEpisodeId = episodeId;
-    if (!targetEpisodeId) {
-      const openEp = await pool.query(
-        `SELECT id FROM patient_episodes WHERE patient_id = $1 AND status = 'open' ORDER BY opened_at DESC LIMIT 1`,
-        [patientId],
-      );
-      targetEpisodeId = openEp.rows[0]?.id ?? null;
-    }
-    if (!targetEpisodeId) return null;
-    const row = await pool.query(
-      `SELECT stage_code FROM stage_events WHERE patient_id = $1 AND episode_id = $2 ORDER BY at DESC LIMIT 1`,
-      [patientId, targetEpisodeId],
-    );
-    return row.rows[0]?.stage_code ?? null;
-  }
-
-  const legacy = await pool.query(`SELECT stage FROM patient_current_stage WHERE patient_id = $1`, [patientId]);
-  const legacyStage = legacy.rows[0]?.stage as string | undefined;
-  if (!legacyStage) return null;
-  return LEGACY_PATIENT_STAGE_TO_CODE[legacyStage] ?? 'STAGE_0';
-}
-
-/**
- * Return the delivery date for a patient episode.
- * New model: the latest STAGE_6 ('Átadás megtörtént') stage event; if the
- * episode was moved past the delivery stage without STAGE_6 ever being
- * recorded (e.g. straight to STAGE_7 'Gondozás'), the earliest such
- * beyond-delivery event approximates the delivery date, so the T1..T5
- * questionnaire windows still open.
- */
-export async function getDeliveryDate(
-  pool: Pool,
-  patientId: string,
-  episodeId: string | null,
-): Promise<Date | null> {
+export async function getDeliveryDate(db: Db, patientId: string, episodeId: string | null) {
   if (!episodeId) return null;
-  try {
-    const row = await pool.query(
-      `SELECT COALESCE(
-         (SELECT at FROM stage_events
-           WHERE patient_id = $1 AND episode_id = $2 AND stage_code = 'STAGE_6'
-           ORDER BY at DESC LIMIT 1),
-         (SELECT at FROM stage_events
-           WHERE patient_id = $1 AND episode_id = $2 AND stage_code = 'STAGE_7'
-           ORDER BY at ASC LIMIT 1)
-       ) AS at`,
-      [patientId, episodeId],
-    );
-    return row.rows[0]?.at ?? null;
-  } catch {
-    return null;
-  }
+  return (await getOhipPatientContext(db, patientId, episodeId)).deliveryDate;
 }
 
-/**
- * Legacy fallback: try to approximate delivery date from patient_current_stage
- * when stage is fogpotlas_kesz or gondozas_alatt.
- */
-async function getDeliveryDateLegacy(pool: Pool, patientId: string): Promise<Date | null> {
+/** Serialize with clinical commands, plan edits, closure and competing portal writes. */
+export async function withOhipEpisode<T>(
+  pool: Pool, patientId: string, episodeId: string,
+  work: (db: PoolClient, ctx: CurrentEpisodeAndStage) => Promise<T>,
+): Promise<T> {
+  if (!isValidUUID(episodeId)) throw new HttpError(400, 'Válasszon kezelési epizódot.');
+  const db = await pool.connect();
   try {
-    const row = await pool.query(`SELECT stage_date FROM patient_current_stage WHERE patient_id = $1`, [patientId]);
-    return row.rows[0]?.stage_date ?? null;
-  } catch {
-    return null;
+    await db.query('BEGIN');
+    await db.query('SELECT id FROM patients WHERE id=$1 FOR UPDATE', [patientId]);
+    await db.query('SELECT id FROM patient_episodes WHERE patient_id=$1 AND id=$2 FOR UPDATE', [patientId, episodeId]);
+    const ctx = await getOhipPatientContext(db, patientId, episodeId);
+    const result = await work(db, ctx);
+    await db.query('COMMIT');
+    return result;
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  } finally {
+    db.release();
   }
 }

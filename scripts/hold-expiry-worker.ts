@@ -6,9 +6,11 @@
  */
 
 import 'dotenv/config';
+import { clinicalWritePaused } from '../lib/clinical-write-stop';
 import { runHoldExpiry } from '../lib/hold-expiry';
 
-runHoldExpiry()
+clinicalWritePaused()
+  .then(paused => paused ? { expired: 0, errors: [] } : runHoldExpiry())
   .then((r) => {
     if (r.expired > 0 || r.errors.length > 0) {
       console.log(JSON.stringify({ expired: r.expired, errors: r.errors }, null, 2));

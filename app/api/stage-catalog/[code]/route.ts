@@ -3,7 +3,8 @@ import { getDbPool } from '@/lib/db';
 import { roleHandler } from '@/lib/api/route-handler';
 import { stageCatalogPatchSchema } from '@/lib/admin-process-schemas';
 
-const REASON_VALUES = ['traumás sérülés', 'veleszületett rendellenesség', 'onkológiai kezelés utáni állapot'];
+import { REASON_VALUES as EPISODE_REASONS } from '@/lib/types/episode';
+const REASON_VALUES: readonly string[] = EPISODE_REASONS;
 
 export const dynamic = 'force-dynamic';
 

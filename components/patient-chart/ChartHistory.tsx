@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowUpRight, CheckCircle, Pencil, Plus } from 'lucide-react';
-import { episodeAnamnesisHref } from '@/lib/episode-overview';
+import { episodeAnamnesisHref, newReviewHref } from '@/lib/episode-overview';
 import type { ChartExam, ChartResult, ChartSource, PatientChart, Surgery } from '@/lib/patient-chart/model';
 import type { Patient } from '@/lib/types';
 import { ChartEditor, type ChartEdit } from './ChartEditor';
@@ -16,7 +16,7 @@ const heading = 'text-lg font-semibold';
 const day = (date:string) => date.replace(/-/g,'. ')+'.';
 const time = (date:string) => new Date(date).toLocaleString('hu-HU',{timeZone:'Europe/Budapest',dateStyle:'medium',timeStyle:'short'});
 const examUrl = (patientId:string,exam:ChartExam) =>
-  `${episodeAnamnesisHref(patientId,exam.episodeId)}&clinicalReviewId=${encodeURIComponent(exam.id)}#adatfelulvizsgalat`;
+  episodeAnamnesisHref(patientId,exam.episodeId,exam.id);
 
 function Sources({patientId,sources}:{patientId:string;sources:ChartSource[]}) {
   return <ul className={'space-y-1 '+hint}>
@@ -40,7 +40,8 @@ function SurgeryText({surgery}:{surgery:Surgery}) {
 
 const surgeryDate = (s:Surgery)=>s.occurredOn ? day(s.occurredOn) : s.approximateDate || 'Ismeretlen időpont';
 
-export function ChartHistory({chart,patient,onSaved}:{
+export function ChartHistory({chart,patient,onSaved,episodeId}:{
+  episodeId?:string|null;
   chart:PatientChart; patient:Patient; onSaved:(result:ChartResult)=>void;
 }) {
   const [edit,setEdit] = useState<ChartEdit|null>(null);
@@ -50,6 +51,8 @@ export function ChartHistory({chart,patient,onSaved}:{
   const latest = chart.exams[0];
   const visible = showAll ? chart.surgeries : chart.surgeries.slice(0,3);
   const history = chart.changes;
+  const active = chart.episodes.filter(e=>e.status==='open');
+  const selected = episodeId ? chart.episodes.find(e=>e.id===episodeId) : active.length===1 ? active[0] : null;
   const open = (edit:ChartEdit)=>{setSaved(false);setEdit(edit);};
   useEffect(()=>{
     const target = window.location.hash.slice(1);
@@ -66,11 +69,17 @@ export function ChartHistory({chart,patient,onSaved}:{
           <Pencil size={16} aria-hidden/>Anamnézis
         </button>}
       </div>
-      {!chart.editable&&<p role="status" className="my-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">A karton most csak olvasható.</p>}
+      {chart.episodeOnly ? <div className="my-2 rounded-lg bg-teal-50 p-3 text-sm dark:bg-teal-950">
+        <p>Az előzmények itt olvashatók. Új adatot az aktív epizód vizsgálatánál rögzíthetsz.</p>
+        <Link className={action} href={selected?.status==='open'?newReviewHref(chart.patientId,selected.id):episodeAnamnesisHref(chart.patientId,selected?.id)}>
+          {selected?.status==='open' ? 'Vizsgálat megnyitása' : selected ? 'Leletek megtekintése' :
+            active.length ? 'Epizód kiválasztása' : 'Anamnézis és vizsgálat'}<ArrowUpRight size={16}/>
+        </Link>
+      </div> : !chart.editable&&<p role="status"  className="my-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">A karton most csak olvasható.</p>}
       {saved&&<p role="status" className="my-2 flex items-center gap-2 text-sm font-medium text-teal-800 dark:text-teal-200"><CheckCircle size={16}/>A bejegyzést mentettük.</p>}
       <div className="flex scroll-mt-64 flex-wrap items-center justify-between gap-x-3 py-3" id="karton-indok">
         <div className="min-w-0">
-          <h3 className={hint}>Kezelésre érkezés indoka</h3>
+          <h3 className={hint}>{chart.episodeOnly ? 'Korábbi kartonon rögzített indok' : 'Kezelésre érkezés indoka'}</h3>
           <p className="mt-1 font-medium first-letter:uppercase">{chart.reason||'Még nincs rögzítve'}</p>
         </div>
         {chart.editable&&<button type="button" aria-label="Kezelésre érkezés indokának szerkesztése" className={action} onClick={()=>open({kind:'reason'})}><Pencil aria-hidden size={16}/>Szerkesztés</button>}
@@ -149,7 +158,7 @@ export function ChartHistory({chart,patient,onSaved}:{
       </div>)}
       {chart.editable&&<button type="button" className={action} onClick={()=>open({kind:'referral'})}><Plus size={18}/>Új beutaló</button>}
     </details>
-    {edit&&<ChartEditor edit={edit} patient={patient} chart={chart} onClose={()=>setEdit(null)}
+    {chart.editable&&edit&&<ChartEditor edit={edit} patient={patient} chart={chart} onClose={()=>setEdit(null)}
       onSaved={result=>{setEdit(null);setSaved(true);onSaved(result);}}/>}
   </div>;
 }
@@ -173,10 +182,16 @@ export function ChartExams({chart,episodeId,onReview,onDocuments}:{chart:Patient
           </div>)}
         </details>}
       </div>}
+    {!!chart.priorExams?.length && <details>
+      <summary className={sub}>Javítás előtti leletek ({chart.priorExams.length})</summary>
+      {chart.priorExams.map(exam=><Link className={action} key={exam.id} href={examUrl(chart.patientId,exam)}>
+        {day(exam.effectiveOn)} · {exam.version}. változat<ArrowUpRight size={16}/>
+      </Link>)}
+    </details>}
     <div className="mt-2 flex flex-col items-start">
       <button type="button" className={action} onClick={onDocuments}>Dokumentumok és NEAK-kérelem<ArrowUpRight className="shrink-0" size={16}/></button>
       {episodeId ?
-        <Link className={action} href={episodeAnamnesisHref(chart.patientId,episodeId)+'&newReview=1#adatfelulvizsgalat'}>
+        <Link className={action} href={newReviewHref(chart.patientId,episodeId)}>
           <Plus size={18} className="shrink-0"/>Új vizsgálat rögzítése
         </Link> :
         <button type="button" className={action} onClick={onReview}><Plus size={18} className="shrink-0"/>Új vizsgálat rögzítése</button>}

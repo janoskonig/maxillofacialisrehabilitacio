@@ -18,6 +18,7 @@ export function existingTypes(types: string[] | null | undefined, legacy: string
   return types ?? (legacy ? [legacy] : []);
 }
 export const isFixedDevice = (type: string) => ['fixed','screw_retained_implant_bridge'].includes(type);
-export function canAddDevice(devices: Array<{jaw:string;prosthesis_type:string}>, jaw: string, type: string): boolean {
-  return isFixedDevice(type) || !devices.some(p => p.jaw === jaw && !isFixedDevice(p.prosthesis_type));
+export function canAddDevice(devices: Array<{jaw:string;prosthesis_type:string;role?:string}>, jaw: string, type: string, role='unknown'): boolean {
+  return isFixedDevice(type) || !devices.some(p => p.jaw === jaw && !isFixedDevice(p.prosthesis_type) &&
+    (!p.role || p.role==='unknown' || role==='unknown' || p.role===role));
 }

@@ -31,6 +31,6 @@ SELECT
 
 - Öt munkatárs közül legalább négy találja meg tíz másodpercen belül a jelentkezési indokot és a műtéti leírást. Próbálják ki azonos nevű, eltérő születési idejű betegekkel is.
 - Ellenőrizz egy időpontot két munkafázissal, egy párhuzamos javítást két ablakban, valamint két eltérő kezeléshez tartozó árajánlatot. A mobilos mentősávot nyitott billentyűzet mellett is próbáld ki. A nyomtatási próbához használj hosszú ékezetes nevet, többoldalas leírást és A4-es fekete-fehér nyomatot.
-- Eltérés esetén állítsd meg a bevezetést. A `PATIENT_CHART_READ_ONLY=true` letiltja az új karton írási végpontját. A többi funkció mentését ez a kapcsoló nem érinti.
+- Eltérés esetén állítsd meg a bevezetést. A 135-ös migráció után a [klinikai írásstop](KLINIKAI_IRASSTOP.md) közösen védi a régi és az új mentési útvonalakat. A `PATIENT_CHART_READ_ONLY=true` az adott frissített alkalmazáspéldányon is tiltja a módosítást.
 - A `PATIENT_CHART_LEGACY_VIEW=true` a korábbi áttekintő elrendezést mutatja, az új műtéti bejegyzések és változataik olvashatók maradnak. A két szerveroldali kapcsoló egymástól független. Módosításuk után indítsd újra a kiszolgálót, és töltsd be újra a kartont.
 - A visszakapcsoláskor a napló maradjon meg. A 117 előtti alkalmazásverzió önmagában nem jeleníti meg a napló új bejegyzéseit. Egy korábbi adatbázismentés visszatöltése felülírhatná az időközben rögzített adatokat.

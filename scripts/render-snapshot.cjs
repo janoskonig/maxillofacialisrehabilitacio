@@ -36,7 +36,7 @@ function recipientKey(text) {
   return key;
 }
 
-async function prepare(db) {
+async function prepare(db, preEpisode) {
   const lock = await db.query(
     "SELECT pg_try_advisory_xact_lock(hashtext('maxrehab_archive.daily')) AS acquired"
   );
@@ -53,9 +53,13 @@ async function prepare(db) {
       id text REFERENCES maxrehab_archive.maxrehab_bundles(id),
       seq integer NOT NULL, payload bytea NOT NULL, PRIMARY KEY (id, seq)
     )`);
+  // Share the archive lock, but a release backup neither consumes today's
+  // daily slot nor treats an earlier backup as proof of the current data.
+  if (preEpisode) return null;
   const result = await db.query(`
     SELECT 1 FROM maxrehab_archive.maxrehab_bundles
-    WHERE verified_at >= CURRENT_DATE AND verified_at < CURRENT_DATE + 1 LIMIT 1`);
+    WHERE id LIKE 'daily-%'
+      AND verified_at >= CURRENT_DATE AND verified_at < CURRENT_DATE + 1 LIMIT 1`);
   return result.rows.length ? 'already-verified' : null;
 }
 
@@ -188,7 +192,8 @@ async function rotate(db, days, recipient) {
   await db.query('DELETE FROM maxrehab_archive.maxrehab_bundles WHERE id = ANY($1::text[])', [ids]);
 }
 
-async function snapshot(env, { Database = Client, launch = spawn } = {}) {
+async function snapshot(env, { Database = Client, launch = spawn, preEpisode = false } = {}) {
+  if (typeof preEpisode !== 'boolean') throw new Error('Invalid snapshot mode');
   const source = database(env.DATABASE_URL, 'maxrehab_live');
   const remote = database(env.MAXREHAB_BACKUP_DATABASE_URL, 'maxillofacial_rehab');
   if (!/^dpg-[a-z0-9-]+$/.test(source.host) || source.host === remote.host) {
@@ -211,12 +216,12 @@ async function snapshot(env, { Database = Client, launch = spawn } = {}) {
     checkPeer();
     await db.query('BEGIN');
     transaction = true;
-    const skipped = await prepare(db);
+    const skipped = await prepare(db, preEpisode);
     if (skipped) {
       await db.query('ROLLBACK');
       return { status: skipped };
     }
-    const id = 'daily-' + new Date().toISOString();
+    const id = (preEpisode ? 'pre-episode-' : 'daily-') + new Date().toISOString();
     const pair = crypto.generateKeyPairSync('x25519');
     const iv = crypto.randomBytes(12);
     const shared = crypto.diffieHellman({ privateKey: pair.privateKey, publicKey });
@@ -235,7 +240,7 @@ async function snapshot(env, { Database = Client, launch = spawn } = {}) {
       [id, meta]
     );
     if (result.rowCount !== 1) throw new Error('Missing archive manifest');
-    if (days !== undefined) await rotate(db, Number(days), recipient);
+    if (!preEpisode && days !== undefined) await rotate(db, Number(days), recipient);
     await db.query('COMMIT');
     return {
       status: 'verified', id, pk: meta.pk, iv: meta.iv, proof: sha256().update(key).digest('hex'),

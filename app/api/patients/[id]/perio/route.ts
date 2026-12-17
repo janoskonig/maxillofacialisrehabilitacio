@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
 import { roleHandler } from '@/lib/api/route-handler';
+import {requiresEpisode,episodeRequired} from '@/lib/patient-chart/legacy-writes';
 import { perioChartSchema } from '@/lib/perio';
 
 export const dynamic = 'force-dynamic';
@@ -11,7 +12,8 @@ const ALLOWED = ['admin', 'beutalo_orvos', 'fogpótlástanász'] as const;
  * GET /api/patients/[id]/perio
  * A beteg aktuális parodontális chartja (vagy null, ha még nincs felvétel).
  */
-export const GET = roleHandler([...ALLOWED], async (_req, { params }) => {
+export const GET = roleHandler([...ALLOWED], async (_req, { params,auth }) => {
+  if(auth.restrictedView)return NextResponse.json({error:'Nincs hozzáférés.'},{status:403});
   const patientId = params.id;
   const pool = getDbPool();
 
@@ -41,6 +43,8 @@ export const GET = roleHandler([...ALLOWED], async (_req, { params }) => {
 export const PUT = roleHandler([...ALLOWED], async (req, { auth, params }) => {
   const patientId = params.id;
 
+  if(auth.restrictedView)return NextResponse.json({error:'Nincs hozzáférés.'},{status:403});
+  if(await requiresEpisode(getDbPool()))return NextResponse.json(episodeRequired,{status:409});
   const body = await req.json();
   const parsed = perioChartSchema.safeParse(body?.chart ?? body);
   if (!parsed.success) {

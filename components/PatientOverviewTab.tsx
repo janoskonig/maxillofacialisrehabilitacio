@@ -144,7 +144,7 @@ function LegacyHistory({chart,onGoToTab}:{chart:PatientChart;onGoToTab:(tab:stri
       {!chart.referrals.length&&!chart.exams.length&&<p>Nincs rögzített beutaló vagy lelet.</p>}
       {chart.referrals.map((r,i)=><p key={i} className="mb-2 whitespace-pre-wrap">{[r.day,r.doctor,r.institution,r.indication].filter(Boolean).join(' · ')}</p>)}
       {chart.exams.map(exam=><Link className="block min-h-[44px] py-3 underline" key={exam.id}
-        href={episodeAnamnesisHref(chart.patientId,exam.episodeId)+'&clinicalReviewId='+exam.id+'#adatfelulvizsgalat'}>
+        href={episodeAnamnesisHref(chart.patientId,exam.episodeId,exam.id)}>
         {exam.effectiveOn} · {exam.version}. változat · {exam.diagnosis||exam.source}
       </Link>)}
     </CardShell>
@@ -199,7 +199,7 @@ export function PatientOverviewTab({
               {patient.kezelesreErkezesIndoka && <p><strong>Kezelésre érkezés indoka</strong><br/>{patient.kezelesreErkezesIndoka}</p>}
               {(patient.primerMutetLeirasa || patient.veleszuletettMutetekLeirasa) && <p className="whitespace-pre-wrap"><strong>Korábbi műtéti leírás</strong><br/>{[patient.primerMutetLeirasa,patient.veleszuletettMutetekLeirasa].filter(Boolean).join('\n')}</p>}
             </div>}
-            {chart && <ChartHistory key={patientId} chart={chart} patient={patient} onSaved={result=>{
+            {chart && <ChartHistory key={patientId} episodeId={episodeId} chart={chart} patient={patient} onSaved={result=>{
               setSaved(result.chart);
               onPatientRefreshed?.(result.patient);
             }}/>}

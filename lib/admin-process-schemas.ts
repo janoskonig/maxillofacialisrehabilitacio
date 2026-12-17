@@ -1,3 +1,4 @@
+import { REASON_VALUES } from '@/lib/types/episode';
 /**
  * Zod schemas for admin process configuration (care pathways, stage catalog, treatment types).
  * Used by API routes for validation. Enforces invariants to prevent adatdrift.
@@ -64,12 +65,6 @@ export const stepsJsonSchema = z
       step_code: `${slugifyLabel(s.label)}_${idx}`,
     }))
   );
-
-const REASON_VALUES = [
-  'traumás sérülés',
-  'veleszületett rendellenesség',
-  'onkológiai kezelés utáni állapot',
-] as const;
 
 const carePathwayBaseSchema = z.object({
   name: z.string().min(1, 'Név kötelező').max(100),

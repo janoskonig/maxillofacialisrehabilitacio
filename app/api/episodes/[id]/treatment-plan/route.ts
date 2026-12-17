@@ -53,7 +53,7 @@ export const PATCH = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'
     source:clinical?.source??'Kezelés fül – kezelési terv',approved:clinical?.approved??false,
     expectedVersion:update.expectedVersion,
     ...(clinical?{baselineStateId:clinical.baselineStateId,treatments:clinical.treatments}:{}),
-    narratives:update.mode==='jaws'?{treatmentPlanUpper:update.treatmentPlanUpper,treatmentPlanLower:update.treatmentPlanLower}:{treatmentPlan:update.treatmentPlan},
+    narratives:update.mode==='jaws'?{...(update.sharedNarrative!==undefined?{treatmentPlan:update.sharedNarrative}:{}),treatmentPlanUpper:update.treatmentPlanUpper,treatmentPlanLower:update.treatmentPlanLower}:{treatmentPlan:update.treatmentPlan},
   });
   try {
     await executeClinicalCommand(current.patientId!,auth.userId,command);

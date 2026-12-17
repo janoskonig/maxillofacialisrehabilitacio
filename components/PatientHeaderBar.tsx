@@ -209,7 +209,7 @@ export function PatientHeaderBar({
         {groups.filter(group => group.items.length).map(group => <section key={group.title}>
           <h3 className="font-semibold">{group.title} adatok</h3>
           <div className="flex flex-wrap gap-x-4">{group.items.map(item => <Link className="inline-flex items-center min-h-11 text-medical-primary underline" key={item.key}
-            href={completenessEditHref(patient.id!, item.key)}>{item.label}</Link>)}</div>
+            href={completenessEditHref(patient.id!, item.key, episodeId)}>{item.label}</Link>)}</div>
         </section>)}
       </div>}
     </>

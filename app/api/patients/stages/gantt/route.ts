@@ -3,7 +3,8 @@ import { getDbPool } from '@/lib/db';
 import { authedHandler } from '@/lib/api/route-handler';
 import { fetchVirtualAppointments } from '@/lib/virtual-appointments-service';
 
-const REASON_VALUES = ['traumás sérülés', 'veleszületett rendellenesség', 'onkológiai kezelés utáni állapot'];
+import { REASON_VALUES as EPISODE_REASONS } from '@/lib/types/episode';
+const REASON_VALUES: readonly string[] = EPISODE_REASONS;
 
 function toDateOnlyBudapest(s: string | Date | null): string | null {
   if (!s) return null;
@@ -20,7 +21,7 @@ export const GET = authedHandler(async (req, { auth }) => {
   const cohortMode = !patientId;
   if (cohortMode && reason && !REASON_VALUES.includes(reason)) {
     return NextResponse.json(
-      { error: 'reason érvényes értékű kell legyen (traumás sérülés | veleszületett rendellenesség | onkológiai kezelés utáni állapot)' },
+      { error: 'A megadott betegcsoport nem érvényes.' },
       { status: 400 }
     );
   }

@@ -5,7 +5,6 @@ import { useToast } from '@/contexts/ToastContext';
 import Link from 'next/link';
 import { ClipboardCheck, FileText } from 'lucide-react';
 import { EpisodePlanVisual } from '@/components/prosthesis-lifecycle/EpisodePlanVisual';
-import { FormModeSwitch, useClinicalFormMode } from '@/components/prosthesis-lifecycle/FormMode';
 import { EpisodeFinancingPanel } from '@/components/prosthesis-lifecycle/EpisodeFinancingPanel';
 import { budapestToday } from '@/lib/aftercare/model';
 import { clinicalDay } from '@/lib/prosthesis-lifecycle/model';
@@ -34,8 +33,6 @@ function ConflictClinicalSummary({plan}:{plan:EpisodeTreatmentPlanRecord}){
 
 export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, onRecordChange, unified=false, planVisible=true, onClose, repair, children }: Props) {
   const { showToast, confirm } = useToast();
-  const {expert}=useClinicalFormMode();
-  const allSections=expert||unified;
   const [plan, setPlan] = useState<EpisodeTreatmentPlanRecord | null>(null);
   const [draft, setDraft] = useState({ upper: '', lower: '', common: '' });
   const [financeOpen, setFinanceOpen] = useState(false);
@@ -56,7 +53,8 @@ export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, 
   const common = unified && !!plan && !plan.jaw && !plan.devices?.length && !plan.prosthesisId && !plan.treatmentPlanUpper && !plan.treatmentPlanLower;
   const editing = canEdit && planVisible;
   const dirty = plan !== null && (draft.common.trim() !== (plan.treatmentPlan ?? '').trim() || draft.upper.trim() !== (plan.treatmentPlanUpper ?? '').trim() || draft.lower.trim() !== (plan.treatmentPlanLower ?? '').trim() || JSON.stringify(details)!==JSON.stringify(detailsBase) || approved);
-  const legacy = plan ? getUnassignedLegacyPlan(plan) : null;
+  const legacy = plan&&!plan.sharedPlan ? getUnassignedLegacyPlan(plan) : null;
+  const sharedEditable=unified&&!common&&(plan?.sharedPlan||!plan?.treatmentPlan);
   const jaws=([{jaw:'upper',code:'felso',label:'Felső állcsont kezelési terve'},{jaw:'lower',code:'also',label:'Alsó állcsont kezelési terve'}] as const).filter(j=>!plan?.jaw||plan.jaw===j.code);
   const changed=()=>{setRequestKey(crypto.randomUUID());setApproved(false);};
   const repairText=repair?.plan, repairDevice=repair?.prosthesis_id, repairBaseline=repair?.baseline_state_id;
@@ -114,7 +112,7 @@ export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, 
 
   const save = async () => {
     if (blockingConflict || !plan || !canEdit || (!dirty&&!plan.requiresDeviceReview) || saving) return;
-    if(unified&&!approved&&!conflict&&((common&&plan.treatmentPlan?.trim()&&!draft.common.trim())||
+    if(unified&&!approved&&!conflict&&(((common||sharedEditable)&&plan.treatmentPlan?.trim()&&!draft.common.trim())||
       (!common&&((plan.treatmentPlanUpper?.trim()&&!draft.upper.trim())||(plan.treatmentPlanLower?.trim()&&!draft.lower.trim()))))){
       if(!await confirm('Az egyik korábbi tervleírás most üres. Elmented így az új változatot? A korábbi változat megmarad.'))return;
     }
@@ -128,6 +126,7 @@ export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, 
         method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...(common ? {treatmentPlan: draft.common.trim() || null} : {
+            ...(sharedEditable&&draft.common.trim()!==(plan.treatmentPlan??'').trim()?{sharedNarrative:draft.common.trim()||null}:{}),
             treatmentPlanUpper: draft.upper.trim() || null, treatmentPlanLower: draft.lower.trim() || null,
           }),
           expectedVersion: plan.version, clinical: {...details,approved,requestKey},
@@ -179,7 +178,7 @@ export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, 
       reset(data.plan);
       setConflict(false);
       showToast('Kezelési terv mentve.', 'success');
-      if(unified)onClose?.();else if(!expert&&!plan.financing?.current.event)setSection('financing');
+      if(unified)onClose?.();else if(!plan.financing?.current.event)setSection('financing');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Mentési hiba.');
     } finally { setSaving(false); }
@@ -210,17 +209,16 @@ export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, 
       {plan?.requiresDeviceReview&&<p className="mb-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">A fogpótlások köre megváltozott. Ellenőrizd a tervet és a finanszírozást. A korábbi jóváhagyás az előző készülékekre szólt.</p>}
       {approvedVersion && !currentApproval && <details className="mb-2 text-sm"><summary className="cursor-pointer font-medium py-3">Jóváhagyott változat · {approvedVersion.occurredOn}</summary>
         <p className="whitespace-pre-wrap">{approvedVersion.description}</p></details>}
-      {!unified&&<div className="mt-3 flex flex-wrap items-center justify-between gap-2"><FormModeSwitch/><p className="text-xs text-slate-500">{expert?'Minden mező egy oldalon. A tervet és a finanszírozást külön mentheted.':'Lépésenként, a szükséges mezőkkel.'}</p></div>}
       {!unified&&plan&&!loading&&<>
-        <div hidden={allSections} role="group" aria-label="Terv és finanszírozás" className={allSections?'hidden':'my-4 grid grid-cols-2 gap-2'}>
+        <div role="group" aria-label="Terv és finanszírozás" className="my-4 grid grid-cols-2 gap-2">
           <button type="button" aria-pressed={section==='plan'} disabled={financingState.dirty||financingState.saving} onClick={()=>setSection('plan')} className={`rounded-xl border p-3 text-left text-sm disabled:opacity-50 ${section==='plan'?'border-blue-600 bg-blue-50 dark:bg-blue-950':'border-slate-200 dark:border-slate-700'}`}><span className="font-semibold">1. Kezelési terv</span><span className="mt-1 block text-xs text-slate-500">{dirty?'Módosítások mentésre várnak':plan.clinicalPlan?.approved?'Klinikailag jóváhagyott':plan.clinicalPlan?'Mentett tervezet':'Kitöltendő'}</span></button>
           <button type="button" aria-pressed={section==='financing'} disabled={dirty||saving||plan.requiresDeviceReview} onClick={()=>setSection('financing')} className={`rounded-xl border p-3 text-left text-sm disabled:opacity-50 ${section==='financing'?'border-blue-600 bg-blue-50 dark:bg-blue-950':'border-slate-200 dark:border-slate-700'}`}><span className="font-semibold">2. Finanszírozás</span><span className="mt-1 block text-xs text-slate-500">{plan.financing?.current.requiresReview?'A terv változása miatt ellenőrizendő':plan.financing?.current.event?'Rögzítve':'Még nincs megadva'}</span></button>
         </div>
-        {dirty&&!allSections&&<p className="mb-3 text-xs text-slate-500">Előbb mentsd a tervet; utána annak finanszírozását töltheted ki.</p>}
-        {financingState.dirty&&!allSections&&<p className="mb-3 text-xs text-slate-500">A finanszírozásnál a Mentés vagy a Mégse gombbal fejezd be a kitöltést, mielőtt visszatérsz a tervhez.</p>}
+        {dirty&&<p className="mb-3 text-xs text-slate-500">Előbb mentsd a tervet; utána annak finanszírozását töltheted ki.</p>}
+        {financingState.dirty&&<p className="mb-3 text-xs text-slate-500">A finanszírozásnál a Mentés vagy a Mégse gombbal fejezd be a kitöltést, mielőtt visszatérsz a tervhez.</p>}
       </>}
 
-      <div hidden={!allSections&&section!=='plan'}>
+      <div hidden={!unified&&section!=='plan'}>
       {loading ? <p role="status">Kezelési terv betöltése…</p> : plan ? (
         editing ? <>
           {common ? <label className="block text-sm font-semibold">Tervezett ellátás
@@ -228,6 +226,12 @@ export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, 
               className="mt-2 block w-full rounded-lg border border-slate-300 p-3 text-base font-normal leading-relaxed dark:border-slate-700 dark:bg-slate-950"
               value={draft.common} onChange={e=>{changed();setDraft({...draft,common:e.target.value});}}/>
           </label> : <div className="grid gap-3">
+            {sharedEditable&&<label className="block text-sm font-semibold">Közös kezelési terv
+              <textarea rows={3} maxLength={MAX_EPISODE_TREATMENT_PLAN_LENGTH} disabled={saving}
+                className="mt-2 block w-full rounded-lg border p-3 text-base font-normal dark:bg-slate-950"
+                value={draft.common} onChange={e=>{changed();setDraft({...draft,common:e.target.value});}}/>
+              <span className="font-normal text-slate-500">A rövid közös terv önmagában is elég. Az állcsontok részleteit külön is megadhatod.</span>
+            </label>}
             {jaws.map(({ jaw, label }) => (
               <div key={jaw}>
                 <label htmlFor={`treatment-plan-${episodeId}-${jaw}`} className="block mb-2 text-sm font-semibold">{label}</label>
@@ -292,7 +296,9 @@ export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, 
           </div>
         </> : <>
           {common ? <p className="whitespace-pre-wrap">{plan.treatmentPlan||'Még nincs rögzített terv.'}</p> :
-          <div className="space-y-3">{jaws.map(j=><div key={j.jaw}>{jaws.length>1&&<p className="font-medium">{j.label}</p>}
+          <div className="space-y-3">
+            {plan.sharedPlan&&plan.treatmentPlan&&<p className="whitespace-pre-wrap">{plan.treatmentPlan}</p>}
+            {jaws.filter(j=>!plan.sharedPlan||(j.jaw==='upper'?plan.treatmentPlanUpper:plan.treatmentPlanLower)).map(j=><div key={j.jaw}>{jaws.length>1&&<p className="font-medium">{j.label}</p>}
             <p className="whitespace-pre-wrap leading-relaxed">{(j.jaw==='upper'?plan.treatmentPlanUpper:plan.treatmentPlanLower)||
               (!plan.clinicalPlan&&repair?.prosthesis_id===plan.prosthesisId&&repair?.plan)||'Még nincs rögzített terv.'}</p>
           </div>)}</div>}
@@ -330,7 +336,7 @@ export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, 
     {unified ? <details open={financeOpen} onToggle={e=>setFinanceOpen(e.currentTarget.open)} className="rounded-xl border bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
       <summary className="cursor-pointer py-3 font-medium">Árajánlat és finanszírozás{financingState.dirty?' · mentésre vár':plan?.financing?.current.requiresReview?' · korábbi tervhez tartozik':''}</summary>
       {finance}
-    </details> : <div hidden={!allSections&&section!=='financing'}>{finance}</div>}
+    </details> : <div hidden={section!=='financing'}>{finance}</div>}
   </>);
 }
 

@@ -48,7 +48,7 @@ export default function NewPatientPage() {
       if (patientData.id) {
         if (source === 'manual') {
           showToast(
-            'Beteg adatai elmentve. Következik: átirányítás a beteg megtekintő oldalára.',
+            'A törzsadatokat mentettük. A kartonon indíthatsz új epizódot.',
             'info',
             4500
           );
@@ -63,12 +63,12 @@ export default function NewPatientPage() {
 
       // Védőút: ha valaki mentés nélküli adattal hívná (ritka, régi hívások)
       const validatedPatient = patientQuickIntakeSchema.parse(patientData);
-      const savedPatient = await savePatient(validatedPatient);
+      const savedPatient = await savePatient(validatedPatient,{scope:'profile'});
 
       if (source === 'manual') {
         if (savedPatient?.id) {
           showToast(
-            'Beteg adatai elmentve. Következik: átirányítás a beteg megtekintő oldalára.',
+            'A törzsadatokat mentettük. A kartonon indíthatsz új epizódot.',
             'info',
             4500
           );
@@ -116,7 +116,7 @@ export default function NewPatientPage() {
   return (
     <AppShell beforeLeaveRef={beforeLeave} authenticatedUser={authorizedUser ?? undefined} title="Új beteg" maxWidth="lg">
       <p className="text-xs text-gray-500 dark:text-gray-400 font-medium mb-4">
-        Töltse ki a csillaggal jelölt mezőket, majd válassza a „Beteg mentése” gombot. A többi adatot a betegkartonon adhatja meg.
+        Töltse ki a csillaggal jelölt mezőket, majd válassza a „Beteg mentése” gombot. A betegkartonon ezután indíthat új epizódot és vizsgálatot.
       </p>
       <PatientForm
         beforeLeaveRef={beforeLeave}

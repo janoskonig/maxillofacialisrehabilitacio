@@ -117,25 +117,10 @@ export function PortalLayout({ children, patientName: suppliedName, ohipPending:
     const checkOhipStatus = async () => {
       const version = ++ohipVersion;
       try {
-        const [ohipRes, stagesRes] = await Promise.all([
-          fetch('/api/patient-portal/ohip14', { credentials: 'include', signal: ac.signal }),
-          fetch('/api/patient-portal/stages/current', { credentials: 'include', signal: ac.signal }),
-        ]);
-        if (ac.signal.aborted || !ohipRes.ok || !stagesRes.ok) return;
+        const ohipRes = await fetch('/api/patient-portal/ohip14', { credentials: 'include', signal: ac.signal });
+        if (ac.signal.aborted || !ohipRes.ok) return;
         const ohipData = await ohipRes.json();
-        const stagesData = await stagesRes.json();
-        if (ac.signal.aborted) return;
-        const cs = stagesData.currentStage;
-        const stageCode = cs?.stageCode ?? null;
-        const dd = cs?.deliveryDate ? new Date(cs.deliveryDate) : null;
-        const completedTps = (ohipData.responses || []).map((r: { timepoint: string }) => r.timepoint);
-
-        const { getTimepointAvailability } = await import('@/lib/ohip14-timepoint-stage');
-        const { ohip14TimepointOptions } = await import('@/lib/types');
-        const pending = !!cs?.episodeId && ohip14TimepointOptions.some((tp) => {
-          const avail = getTimepointAvailability(tp.value, stageCode, dd);
-          return avail.allowed && !completedTps.includes(tp.value);
-        });
+        const pending = !ohipData.reminderOptOut && !!ohipData.choices?.length;
         if (!ac.signal.aborted && version === ohipVersion) setOhipPending(pending);
       } catch (e) {
         if ((e as Error).name === 'AbortError') return;

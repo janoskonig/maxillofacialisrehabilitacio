@@ -19,6 +19,7 @@ export interface NeakEpisodeTreatment {
   status: string;
   treatmentTypeLabel?: string | null;
   treatmentPlan?: string | null;
+  sharedPlan?: boolean;
   treatmentPlanUpper?: string | null;
   treatmentPlanLower?: string | null;
   jaw?:'felso'|'also'|null;
@@ -58,13 +59,13 @@ export function buildTreatmentExportContent(patient: Partial<Patient>, sources: 
   const add = (title: string, lines: string[]) => { if (lines.length) sections.push({ title, lines }); };
   for (const ep of sources.episodes.filter((episode) => episode.status !== 'closed'||episode.planVersionId)) {
     const title = ep.caseTitle?.trim() || ep.chiefComplaint?.trim() || 'Ellátási epizód';
-    if(ep.jaw!=='also')add(`${title} - felső állcsont kezelési terve`, [ep.treatmentPlanUpper?.trim() || 'Nincs rögzített felső kezelési terv.']);
-    if(ep.jaw!=='felso')add(`${title} - alsó állcsont kezelési terve`, [ep.treatmentPlanLower?.trim() || 'Nincs rögzített alsó kezelési terv.']);
+    if(ep.jaw!=='also'&&(!ep.sharedPlan||ep.treatmentPlanUpper))add(`${title} - felső állcsont kezelési terve`, [ep.treatmentPlanUpper?.trim() || 'Nincs rögzített felső kezelési terv.']);
+    if(ep.jaw!=='felso'&&(!ep.sharedPlan||ep.treatmentPlanLower))add(`${title} - alsó állcsont kezelési terve`, [ep.treatmentPlanLower?.trim() || 'Nincs rögzített alsó kezelési terv.']);
     if(ep.planVersionId)add(`${title} - tervváltozat`,[`${ep.planVersion}. változat; ${ep.planApproved?'jóváhagyott':'tervezet'}${ep.planDate?`; terv dátuma: ${formatDate(ep.planDate)}`:''}; azonosító: ${ep.planVersionId}`]);
     add(`${title} - finanszírozás`,financingLines(ep.financing));
     add(`${title} - tervezett beavatkozások sorrendben`,(ep.plannedTreatments??[]).map((t,i)=>`${i+1}. ${t.toothNumber}. fog: ${PLAN_TREATMENT_LABELS[t.treatmentCode]??t.treatmentCode}`));
     const legacy = getUnassignedLegacyPlan(ep);
-    if (legacy) add(`${title} - korábbi, állcsontmegjelölés nélküli terv`, [legacy]);
+    if (legacy) add(ep.sharedPlan?`${title} - közös kezelési terv`:`${title} - korábbi, állcsontmegjelölés nélküli terv`, [legacy]);
   }
   const jaws = [
     ['Felső állcsont - adatlapon rögzített terv', patient.kezelesiTervFelso],

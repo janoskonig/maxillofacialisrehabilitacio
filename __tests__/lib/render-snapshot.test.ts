@@ -4,6 +4,7 @@ import { createDecipheriv, createHash, createPublicKey, diffieHellman, generateK
 import { EventEmitter } from 'node:events';
 import { PassThrough, Readable } from 'node:stream';
 import { snapshot } from '../../scripts/render-snapshot.cjs';
+import { recover } from '../../scripts/recover-snapshot.cjs';
 
 const key = generateKeyPairSync('x25519');
 const recipient = key.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
@@ -13,9 +14,9 @@ const env = {
   MAXREHAB_BACKUP_PUBLIC_KEY: recipient,
   MAXREHAB_BACKUP_TLS_SHA256: 'AB'.repeat(32),
 };
-const original = Buffer.alloc(570000, 42);
+const original = Buffer.concat([Buffer.from('PGDMP'), Buffer.alloc(570000, 42)]);
 const digest = (input: Buffer) => createHash('sha256').update(input).digest('hex');
-const run = (settings: Record<string, string | undefined>, mocks: ReturnType<typeof fixture>) =>
+const run = (settings: Record<string, string | undefined>, mocks: ReturnType<typeof fixture> & { preEpisode?: boolean }) =>
   snapshot(settings, mocks as unknown as Parameters<typeof snapshot>[1]);
 
 function fixture(options: { busy?: boolean; exists?: boolean; tamper?: boolean; fail?: string } = {}) {
@@ -73,8 +74,10 @@ describe('Render encrypted daily snapshot', () => {
     const f = fixture();
     const result = await run(env, f);
     expect(result.status).toBe('verified');
+    expect(result.id).toMatch(/^daily-/);
     expect(f.connect).toHaveBeenCalledWith('destination');
     expect(f.queries.join(' ')).toContain('Europe/Budapest');
+    expect(f.queries.join(' ')).toContain("id LIKE 'daily-%'");
     expect(f.queries.join(' ')).not.toMatch(/CREATE SCHEMA|DELETE /);
     expect(f.queries.slice(-2)).toEqual([expect.stringContaining('verified_at = clock_timestamp()'), 'COMMIT']);
     const [dump, restore] = f.launch.mock.calls;
@@ -104,6 +107,38 @@ describe('Render encrypted daily snapshot', () => {
     decipher.setAAD(Buffer.from(meta.id));
     decipher.setAuthTag(Buffer.from(meta.tag, 'hex'));
     expect(Buffer.concat([decipher.update(encrypted), decipher.final()]).equals(original)).toBe(true);
+  });
+
+  it('creates a fresh, recoverable pre-episode backup despite today’s daily backup and never prunes', async () => {
+    const f = fixture({ exists: true });
+    const result = await run({ ...env, MAXREHAB_BACKUP_RETENTION_DAYS: '30' }, { ...f, preEpisode: true });
+    expect(result.status).toBe('verified');
+    expect(result.id).toMatch(/^pre-episode-/);
+    expect(result.id).toBe(f.manifest().id);
+    expect(f.expired).not.toHaveBeenCalled();
+    expect(f.deleted).not.toHaveBeenCalled();
+    expect(f.queries.slice(-2)).toEqual([expect.stringContaining('verified_at = clock_timestamp()'), 'COMMIT']);
+    const archive = {
+      async query(sql: string, args: unknown[] = []) {
+        if (sql.startsWith('SELECT')) expect(args[0]).toBe(result.id);
+        if (sql.startsWith('SELECT meta')) return { rows: [{ meta: f.manifest() }] };
+        if (sql.startsWith('SELECT count')) return { rows: [{ n: String(f.parts.length) }] };
+        if (sql.startsWith('SELECT payload')) return { rows: [{ payload: f.parts[Number(args[1])] }] };
+        return { rows: [] };
+      },
+    };
+    await expect(recover(archive, 'maxrehab_archive', result.id, key.privateKey, undefined))
+      .resolves.toEqual({ parts: f.parts.length, bytes: original.length, sha256: digest(original) });
+  });
+
+  it('keeps the archive lock and integrity checks for a pre-episode backup', async () => {
+    const busy = fixture({ busy: true });
+    expect((await run(env, { ...busy, preEpisode: true })).status).toBe('busy');
+    expect(busy.launch).not.toHaveBeenCalled();
+    const corrupt = fixture({ exists: true, tamper: true });
+    await expect(run(env, { ...corrupt, preEpisode: true })).rejects.toThrow();
+    expect(corrupt.queries.at(-1)).toBe('ROLLBACK');
+    expect(corrupt.queries.join(' ')).not.toMatch(/COMMIT|verified_at = clock_timestamp/);
   });
 
   it.each([{ busy: true }, { exists: true }])('skips concurrent or existing verified snapshots %o', async opts => {

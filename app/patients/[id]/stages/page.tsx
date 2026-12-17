@@ -12,7 +12,6 @@ import type { TimelineStep } from '@/components/TreatmentPlanGantt/types';
 import { PatientTreatmentJourney } from '@/components/PatientTreatmentJourney';
 import { PatientAftercare } from '@/components/aftercare/PatientAftercare';
 import { ProsthesisLifecycle } from '@/components/prosthesis-lifecycle/ProsthesisLifecycle';
-import { FormModeSwitch } from '@/components/prosthesis-lifecycle/FormMode';
 import type { PatientEpisode, PatientStageEntry, StageEventEntry } from '@/lib/types';
 import Link from 'next/link';
 import { BarChart3, CalendarClock, ChevronDown, HeartPulse, Plus } from 'lucide-react';
@@ -281,7 +280,7 @@ export default function PatientStagesPage() {
   const canEditEpisodeSettings = userRole === 'admin' || userRole === 'fogpótlástanász';
   const rawReason = activeEpisode?.reason ?? patient?.kezelesreErkezesIndoka ?? null;
   const patientReason =
-    !rawReason ? undefined : (rawReason as 'traumás sérülés' | 'veleszületett rendellenesség' | 'onkológiai kezelés utáni állapot');
+    !rawReason ? undefined : (rawReason as 'traumás sérülés' | 'veleszületett rendellenesség' | 'onkológiai kezelés utáni állapot' | 'MRONJ');
   // A PatientHeaderBar a legacy stádium-bejegyzést ismeri (badge) — új modellnél nincs badge, mint a profilon.
   const headerStage = currentStage && 'stage' in currentStage ? currentStage : null;
 
@@ -341,22 +340,22 @@ export default function PatientStagesPage() {
             window.history.replaceState(null,'','/patients/'+patientId+'/stages?'+query+window.location.hash);
           }}>
             <option value="" disabled>Válassz kezelést…</option>
-            {episodes.map(ep=><option key={ep.id} value={ep.id}>{ep.caseTitle||ep.chiefComplaint} · {ep.status==='open'?'Aktív':ep.status==='closed'?'Lezárt':'Szünetel'}</option>)}
+            {episodes.map(ep=><option key={ep.id} value={ep.id}>{ep.caseTitle||ep.chiefComplaint||'Kezelés'} · {ep.id.slice(0,8)} · {ep.status==='open'?'Aktív':ep.status==='closed'?'Lezárt':'Szünetel'}</option>)}
           </select>
         </label>:<Link href={episodeOverviewHref(patientId)} className="inline-block py-3 underline">Kezelések megnyitása</Link>}
       </section>:<div className="space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3"><div><h1 className="text-2xl font-semibold">Kezelés, fogpótlások és gondozás</h1><p className="mt-1 text-sm text-slate-500">Közös idővonal az elkészítéstől az átadáson át a kontrollokig.</p></div><FormModeSwitch/></div>
+        <div><h1 className="text-2xl font-semibold">Kezelés, fogpótlások és gondozás</h1><p className="mt-1 text-sm text-slate-500">Közös idővonal az elkészítéstől az átadáson át a kontrollokig.</p></div>
         <section className="rounded-xl border border-gray-200 bg-white px-4 py-3 dark:border-gray-800 dark:bg-gray-900">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="min-w-0 basis-full sm:flex-1">
               {activeEpisode ? <>
                 {selectableEpisodes.length > 1 ? <label className="block text-xs text-gray-500 dark:text-gray-400">Kezelés kiválasztása
                   <select value={activeEpisode.id} onChange={async (e) => { const id = e.target.value;if(!await canLeaveWork())return; setSelectedEpisodeId(id); setWorkView(null); setRequestedAppointment(undefined);setStatusAppointmentId(null);setEntryState({dirty:false,saving:false});const query=new URLSearchParams({episodeId:id});window.history.replaceState(null,'',`/patients/${patientId}/stages?${query}`); }} className="mt-1 block w-full rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-sm font-medium text-gray-900 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100">
-                    {selectableEpisodes.map((ep) => <option key={ep.id} value={ep.id}>{ep.caseTitle || ep.chiefComplaint}{ep.status === 'closed' ? ' · Lezárt' : ep.status === 'paused' ? ' · Szünetel' : ''}</option>)}
+                    {selectableEpisodes.map((ep) => <option key={ep.id} value={ep.id}>{ep.caseTitle || ep.chiefComplaint || 'Kezelés'} · {ep.id.slice(0,8)}{ep.status === 'closed' ? ' · Lezárt' : ep.status === 'paused' ? ' · Szünetel' : ''}</option>)}
                   </select>
                 </label> : <>
                   <p className="text-xs text-gray-500 dark:text-gray-400">{activeEpisode.status === 'open' ? 'Aktív kezelés' : 'Korábbi kezelés'}</p>
-                  <h2 className="mt-0.5 font-semibold text-gray-900 dark:text-gray-100">{activeEpisode.caseTitle || activeEpisode.chiefComplaint}</h2>
+                  <h2 className="mt-0.5 font-semibold text-gray-900 dark:text-gray-100">{activeEpisode.caseTitle || activeEpisode.chiefComplaint || 'Kezelés'}</h2>
                 </>}
                 {timelineEpisode?.currentStageCode && <span className={`mt-1 inline-block rounded px-2 py-0.5 text-xs ${currentStageDisplay.badge}`}>{timelineEpisode.currentStageLabel && timelineEpisode.currentStageLabel !== timelineEpisode.currentStageCode ? timelineEpisode.currentStageLabel : currentStageDisplay.label}</span>}
                 {activeEpisode.chiefComplaint&&<p className="mt-2 line-clamp-2 text-sm text-slate-600 dark:text-slate-400">Indok: {activeEpisode.chiefComplaint}</p>}
@@ -371,10 +370,10 @@ export default function PatientStagesPage() {
                 </Link>}
               {activeEpisode&&<Link href={episodeOverviewHref(patientId,activeEpisode.id)} onClick={async e=>{e.preventDefault();if(await canLeaveWork())router.push(episodeOverviewHref(patientId,activeEpisode.id));}} className="text-sm font-medium text-medical-primary underline">Kezelési terv megnyitása</Link>}
               {!activeEpisode&&!isDeceased&&<Link href={`${episodeOverviewHref(patientId)}?new=1`} className="inline-flex items-center gap-1 text-sm font-medium text-medical-primary"><Plus className="h-4 w-4"/>Új kezelés indítása</Link>}
-              {activeEpisode&&<button type="button" onClick={()=>setDetailsOpen(v=>!v)} aria-expanded={detailsOpen} className="inline-flex items-center gap-1 text-sm text-gray-500">Stádium módosítása<ChevronDown className={`h-4 w-4 ${detailsOpen?'rotate-180':''}`}/></button>}
+              {activeEpisode?.status==='open'&&activeEpisode.reason&&<button type="button" onClick={()=>setDetailsOpen(v=>!v)} aria-expanded={detailsOpen} className="inline-flex items-center gap-1 text-sm text-gray-500">Stádium módosítása<ChevronDown className={`h-4 w-4 ${detailsOpen?'rotate-180':''}`}/></button>}
             </div>
           </div>
-          {detailsOpen&&activeEpisode&&<div className="mt-4 border-t border-gray-100 pt-4 dark:border-gray-800">
+          {detailsOpen&&activeEpisode?.status==='open'&&activeEpisode.reason&&<div className="mt-4 border-t border-gray-100 pt-4 dark:border-gray-800">
             {useNewModel?<PatientStageStepper key={`stepper-${activeEpisode.id}`} episodeId={activeEpisode.id} currentStage={currentStage} onStageChanged={handleStageChanged} refreshTrigger={refreshKey} embedded/>:<PatientStageSelector patientId={patientId} currentStage={currentStage} onStageChanged={handleStageChanged} activeEpisodeId={activeEpisode.id} reason={patientReason} useNewModel={useNewModel}/>}
           </div>}
         </section>
@@ -436,10 +435,10 @@ export default function PatientStagesPage() {
         <div className="space-y-2">
           <WorkspaceSection id="gyors-foglalas" title={isDeceased ? 'Időpontok előzményei' : 'Összes időpont · státusz és egyéb foglalás'} open={appointmentsOpen} onToggle={() => setAppointmentsOpen((v) => !v)}>
             {isDeceased && <p className="mb-3 text-sm">Az ellátás lezárult. Új időpont nem foglalható.</p>}
-            <AppointmentBookingSection key={activeEpisode?.id ?? 'none'} patientId={patientId} episodeId={activeEpisode?.id ?? null} pool={activeEpisode ? 'work' : undefined} isViewOnly={isDeceased} standalone openStatusAppointmentId={statusAppointmentId} onStatusOpened={handleStatusOpened} />
+            <AppointmentBookingSection key={activeEpisode?.id ?? 'none'} patientId={patientId} episodeId={activeEpisode?.id ?? null} pool={activeEpisode?.status==='open' ? 'work' : undefined} isViewOnly={isDeceased||!!activeEpisode&&activeEpisode.status!=='open'} standalone openStatusAppointmentId={statusAppointmentId} onStatusOpened={handleStatusOpened} />
             {!isDeceased && userRole === 'admin' && <div className="mt-4"><ConditionalAppointmentOffers patientId={patientId} patientEmail={patient.email || null} /></div>}
           </WorkspaceSection>
-          {activeEpisode && !isDeceased && <WorkspaceSection title="Kontroll és visszarendelés" open={recallOpen} onToggle={() => setRecallOpen((v) => !v)}>
+          {activeEpisode?.status==='open' && !isDeceased && <WorkspaceSection title="Kontroll és visszarendelés" open={recallOpen} onToggle={() => setRecallOpen((v) => !v)}>
             <EpisodeRecallPanel key={`recall-${activeEpisode.id}`} episodeId={activeEpisode.id} patientId={patientId} />
           </WorkspaceSection>}
           <WorkspaceSection title="Beteghez kapcsolódó feladatok" open={tasksOpen} onToggle={() => setTasksOpen((v) => !v)}>

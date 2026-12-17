@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDbPool, queryWithRetry } from '@/lib/db';
+import { clinicalWritePaused } from '@/lib/clinical-write-stop';
 import { authedHandler } from '@/lib/api/route-handler';
 import {
   allPendingStepsWithData,
@@ -820,6 +821,8 @@ export const GET = authedHandler(async (req, { auth }) => {
       }
     }
 
+    // During the stop the worklist stays available using only valid cached forecasts.
+    if (toRecompute.length && await clinicalWritePaused(pool)) toRecompute.length = 0;
     const FORECAST_CONCURRENCY = 2;
     for (let i = 0; i < toRecompute.length; i += FORECAST_CONCURRENCY) {
       const batch = toRecompute.slice(i, i + FORECAST_CONCURRENCY);

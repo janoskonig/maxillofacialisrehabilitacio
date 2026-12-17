@@ -1,6 +1,9 @@
 'use client';
 
 import Link from 'next/link';
+import { episodeOhipHref } from '@/lib/episode-overview';
+import { isOhip14Timepoint } from '@/lib/types/ohip14';
+import { isValidUUID } from '@/lib/validation';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Check, CheckCircle2, ChevronDown, ClipboardCheck, MessageCircle, UserRound } from 'lucide-react';
 import { TaskDelegateButton } from '@/components/TaskDelegateButton';
@@ -22,6 +25,10 @@ function TaskLinks({ task, isAdmin }: Pick<Props, 'task' | 'isAdmin'>) {
   const hasPatient = Boolean(task.patientId);
   const patient = encodeURIComponent(task.patientId ?? '');
   const chart = '/patients/' + patient + '/view';
+  const { episodeId, timepoint, source } = task.metadata ?? {};
+  const ohip = task.taskType === 'missing_data' && source === 'ohip_escalation'
+    && typeof episodeId === 'string' && isValidUUID(episodeId) && isOhip14Timepoint(timepoint)
+    ? episodeOhipHref(patient, episodeId.trim().toLowerCase(), timepoint) : null;
   const presentation = task.metadata?.presentationPath;
   const meeting = task.taskType === 'meeting_action';
   const showAdmin = isAdmin && task.taskType === 'staff_registration_review';
@@ -34,6 +41,7 @@ function TaskLinks({ task, isAdmin }: Pick<Props, 'task' | 'isAdmin'>) {
       {showSession && <Link className={link} prefetch={false} href={presentation}>Vetítés megnyitása</Link>}
       {showAdmin && <Link className={link} href="/admin">Regisztráció elbírálása</Link>}
       {hasPatient && <>
+        {ohip && <Link prefetch={false} className={link} href={ohip}>OHIP-14 · {String(timepoint)}</Link>}
         <Link prefetch={false} className={link} href={chart}><UserRound size={15} />Betegkarton</Link>
         <Link prefetch={false} className={link} href={chart + '#section-adminisztracio'}>Dokumentumok</Link>
         {meeting && task.metadata?.source === 'work_phase' && (

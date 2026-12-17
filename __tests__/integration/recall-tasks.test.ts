@@ -791,7 +791,7 @@ describe('DELETE /api/episodes/:id/recall-tasks/:taskId — felajánlott törlé
     const doctor = await makeDoctor();
     const patient = await createTestPatient();
     const episode = await createTestEpisode(undefined, patient.id);
-    const otherEpisode = await createTestEpisode(undefined, patient.id);
+    const otherEpisode = await createTestEpisode(undefined, patient.id, {status:'paused'});
     const task = await createTestRecallTask(undefined, {
       episodeId: episode.id,
       intervalDays: 30,
@@ -809,6 +809,7 @@ describe('DELETE /api/episodes/:id/recall-tasks/:taskId — felajánlott törlé
 
     // Lezárt epizód sora nem törölhető. (A sort még nyitott epizódra vesszük
     // fel — trigger tiltja a lezártra szúrást —, majd az epizódot lezárjuk.)
+    await getDbPool().query("UPDATE patient_episodes SET status='closed',closed_at=now() WHERE id=$1",[episode.id]);
     const closed = await createTestEpisode(undefined, patient.id);
     const closedTask = await createTestRecallTask(undefined, {
       episodeId: closed.id,

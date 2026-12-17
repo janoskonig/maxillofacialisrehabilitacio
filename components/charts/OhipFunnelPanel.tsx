@@ -55,7 +55,7 @@ export function OhipFunnelPanel() {
   return (
     <div className="space-y-6">
       <p className="text-xs text-gray-500 dark:text-gray-400">
-        {report.totalPatients} nyitott epizódú beteg
+        {report.totalPatients} beteg aktív kezeléssel vagy OHIP-utánkövetéssel
         {report.withoutEmail > 0 && (
           <>
             {' '}

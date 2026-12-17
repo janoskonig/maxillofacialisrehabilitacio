@@ -19,7 +19,7 @@ vi.mock('@/components/prosthesis-lifecycle/ClinicalEntryForm',()=>({ClinicalEntr
 const patientId=crypto.randomUUID(),upper=crypto.randomUUID(),lower=crypto.randomUUID(),device=crypto.randomUUID(),planId=crypto.randomUUID();
 const episodes=[{id:upper,patientId,status:'open',caseTitle:'Felső végleges',chiefComplaint:'Felső foghiány rehabilitációja',reason:'traumás sérülés',openedAt:'2026-09-01T10:00:00Z',assignedProviderName:'Dr. Felelős'},
   {id:lower,patientId,status:'closed',caseTitle:'Alsó javítás',chiefComplaint:'Alsó lemez törése',reason:'traumás sérülés',openedAt:'2026-08-01T10:00:00Z'}];
-const clinical={episodes:episodes.map(e=>({id:e.id})),prostheses:[{id:device,episode_id:upper,jaw:'felso',role:'definitive',origin:'local',label:'Felső lemezes készülék',prosthesis_type:'removable'}],episodeLinks:[{episode_id:upper,prosthesis_id:device}],repairs:[],states:[],
+const clinical={events:[],closurePreviews:{[upper]:{revision:'b'.repeat(64),earliestDay:'2026-09-01',draftVersion:1}},episodes:episodes.map(e=>({id:e.id})),prostheses:[{id:device,episode_id:upper,jaw:'felso',role:'definitive',origin:'local',label:'Felső lemezes készülék',prosthesis_type:'removable'}],episodeLinks:[{episode_id:upper,prosthesis_id:device}],repairs:[],states:[],
   episodePlans:[{episodeId:upper,jaw:'felso',treatmentPlanUpper:'Felső fogpótlás elkészítése',treatmentPlanLower:'Másik állcsont megőrzött régi szövege',clinicalPlan:{id:planId,version:2,approved:true}}],
   financingEvents:[{id:crypto.randomUUID(),episode_id:upper,plan_version_id:planId,active:true,version:1,effective_on:'2026-09-01',occurred_on:'2026-09-01',mode:'equity',status:'approved',patient_amount:'20000.00',currency:'HUF'}]};
 function setup(initialEpisodeId?:string,empty=false,workspace:any=clinical,section:'episode'|'anamnesis'='episode'){
@@ -48,6 +48,16 @@ describe('Episode overview',()=>{
     fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'),{target:{value:upper}});
     await waitFor(()=>expect(window.location.pathname).toBe(`/patients/${patientId}/anamnesis`));
     expect(new URLSearchParams(window.location.search).get('episodeId')).toBe(upper);
+  });
+  it('opens the linked OHIP section on a closed episode even when another episode is open',async()=>{
+    window.history.replaceState(null, '', '/patients/'+patientId+'/anamnesis?episodeId='+lower+'&timepoint=T2#section-ohip14');
+    setup(lower,false,clinical,'anamnesis');
+    const panel=(await screen.findByText('Életminőség-felmérés')).closest('details');
+    expect(panel?.open).toBe(true);
+    expect((screen.getByLabelText('Kezelés kiválasztása') as HTMLSelectElement).value).toBe(lower);
+    fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'),{target:{value:upper}});
+    await waitFor(()=>expect(screen.getByTestId('clinical-review').textContent).toContain(upper));
+    expect(screen.getByText('Életminőség-felmérés').closest('details')?.open).toBe(false);
   });
   it('protects unsaved anamnesis on episode changes and navigation',async()=>{
     setup(upper,false,clinical,'anamnesis');await screen.findByTestId('clinical-review');
@@ -95,18 +105,26 @@ describe('Episode overview',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Fogpótlás megadása'}));
     expect(mocks.registered).toHaveBeenLastCalledWith({action:'register',episodeId:upper,episodeMode:'existing',origin:'local'});
   });
-  it('offers the free jaw in the same episode and preselects it',async()=>{
+  it('allows either jaw for a second device, including a different role on the same jaw',async()=>{
     setup(upper);await screen.findByText('Felső lemezes készülék');
     fireEvent.click(screen.getByRole('button',{name:'Újabb fogpótlás megadása'}));
-    expect(mocks.registered).toHaveBeenLastCalledWith({action:'register',episodeId:upper,episodeMode:'existing',origin:'local',jaw:'also'});
+    expect(mocks.registered).toHaveBeenLastCalledWith({action:'register',episodeId:upper,episodeMode:'existing',origin:'local'});
   });
   it('shows both appliances and their independent acceptance progress and allows further fixed devices',async()=>{
     const lowerDevice=crypto.randomUUID();
-    setup(upper,false,{...clinical,prostheses:[...clinical.prostheses,{...clinical.prostheses[0],id:lowerDevice,jaw:'also',label:'Alsó készülék'}],episodeLinks:[...clinical.episodeLinks,{episode_id:upper,prosthesis_id:lowerDevice}],events:[{active:true,prosthesis_id:device,kind:'accepted'}]});
+    setup(upper,false,{...clinical,prostheses:[...clinical.prostheses,{...clinical.prostheses[0],id:lowerDevice,jaw:'also',label:'Alsó készülék'}],episodeLinks:[...clinical.episodeLinks,{episode_id:upper,prosthesis_id:lowerDevice}],events:[{id:crypto.randomUUID(),active:true,episode_id:upper,prosthesis_id:device,kind:'accepted'}]});
     await screen.findByText('Alsó készülék');
     expect(screen.getByText('Folyamatban: Felső klinikailag kész · Alsó még készül')).toBeTruthy();
-    expect(screen.getByText(/minden fogpótlás klinikai elfogadása/)).toBeTruthy();
     expect(screen.getByRole('button',{name:'Újabb fogpótlás megadása'})).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'Új kezelés'})).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'Epizód lezárása'}));
+    expect(screen.getByText('Részleges')).toBeTruthy();
+    expect(screen.getByText(/félbehagyott vizsgálat/)).toBeTruthy();
+    expect(screen.getByLabelText('Lezárás napja').getAttribute('min')).toBe('2026-09-01');
+    fireEvent.change(screen.getByLabelText('Miért nem teljesült?'),{target:{value:'other'}});
+    expect((screen.getByLabelText('Egyéb indok') as HTMLTextAreaElement).required).toBe(true);
+    fireEvent.change(screen.getByLabelText('Alsó készülék'),{target:{value:'yes'}});
+    expect(screen.getByText('Teljes')).toBeTruthy();
   });
   it('reports a mismatched episode link instead of displaying an unrelated current episode',async()=>{
     setup(crypto.randomUUID());await screen.findByText(/A hivatkozott kezelés nem található/);expect(screen.queryByRole('region',{name:'A kezelés áttekintése'})).toBeNull();

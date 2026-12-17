@@ -1,5 +1,16 @@
 import { NextResponse } from 'next/server';
 import { logger } from './logger';
+import { WRITE_STOP_MESSAGE, WRITE_STOP_PG_CODE } from './clinical-write-stop';
+
+export function clinicalWriteStopResponse(correlationId?: string) {
+  return NextResponse.json({
+    error: WRITE_STOP_MESSAGE,
+    _errorMeta: { name: 'WriteStopError', status: 423, code: 'CLINICAL_READ_ONLY', correlationId },
+  }, {
+    status: 423,
+    headers: { 'Cache-Control': 'private, no-store', ...(correlationId ? { 'x-correlation-id': correlationId } : {}) },
+  });
+}
 
 export interface ApiError {
   message: string;
@@ -32,6 +43,9 @@ export function handleApiError(
   defaultMessage: string = 'Hiba történt',
   correlationId?: string
 ): NextResponse {
+  if (error && typeof error === 'object' && 'code' in error && error.code === WRITE_STOP_PG_CODE) {
+    return clinicalWriteStopResponse(correlationId);
+  }
   logger.error('API Error:', error);
 
   let name = 'ApiError';

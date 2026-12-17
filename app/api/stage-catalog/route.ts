@@ -5,7 +5,7 @@ import type { StageCatalogEntry, ReasonType } from '@/lib/types';
 import { stageCatalogCreateSchema } from '@/lib/admin-process-schemas';
 import { getCached, setCache, invalidateCachePrefix, CATALOG_TTL } from '@/lib/catalog-cache';
 
-const REASON_VALUES: ReasonType[] = ['traumás sérülés', 'veleszületett rendellenesség', 'onkológiai kezelés utáni állapot'];
+import { REASON_VALUES } from '@/lib/types/episode';
 
 export const dynamic = 'force-dynamic';
 

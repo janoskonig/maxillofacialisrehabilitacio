@@ -20,6 +20,7 @@ export const GET = roleHandler([...roles], async (req,{params,auth})=>{
 
 export const PATCH = roleHandler([...roles], async (req,{params,auth})=>{
   if (!isValidUUID(params.id)) return invalid();
+  if (auth.restrictedView) return NextResponse.json({error:'Korlátozott nézetből nem módosítható a betegkarton.'},{status:403,headers});
   const command = chartCommand.safeParse(await req.json().catch(()=>null));
   if (!command.success) return NextResponse.json({error:command.error.issues.map(i=>i.message).join(' ')},{status:400});
   const result = await saveChartEntry(params.id,auth.userId,command.data);

@@ -3,7 +3,8 @@ import type { Pool,PoolClient } from 'pg';
 import { getDbPool } from '@/lib/db';
 import { HttpError } from '@/lib/auth-server';
 import { PATIENT_SELECT_FIELDS } from '@/lib/queries/patient-fields';
-import { canonical } from '@/lib/prosthesis-lifecycle/model';
+import { loadClinicalStates } from '@/lib/prosthesis-lifecycle/states';
+import { canonical,replayStates } from '@/lib/prosthesis-lifecycle/model';
 import { clinicalTemplate,dentalFromPatient,dentalLayers,patientAtReview,type EpisodeClinicalReview,type EpisodeClinicalWorkspace,type EpisodeReviewCommand } from './model';
 import type { Patient } from '@/lib/types';
 import { isValidUUID } from '@/lib/validation';
@@ -16,13 +17,13 @@ export async function patientForEpisodeExport(db:Db,patient:Patient,patientId:st
   if(episodeId&&!review)throw new HttpError(409,'Az epizód dokumentált adatfelülvizsgálata szükséges.','EPISODE_CLINICAL_REVIEW_REQUIRED');
   return {patient:review?patientAtReview(patient,review):patient,review};
 }
-const SELECT=`SELECT r.id,r.patient_id AS "patientId",r.episode_id AS "episodeId",r.version,
+export const SELECT=`SELECT r.id,r.patient_id AS "patientId",r.episode_id AS "episodeId",r.version,
   r.effective_on::text AS "effectiveOn",r.source,r.note,r.content,r.source_review_id AS "sourceReviewId",
   r.recorded_at::text AS "recordedAt",r.recorded_by AS "recordedBy",COALESCE(u.doktor_neve,u.email) AS recorder
   FROM episode_clinical_reviews r JOIN users u ON u.id=r.recorded_by`;
-function reviewRow(row:EpisodeClinicalReview):EpisodeClinicalReview{return {...row,recordedAt:new Date(row.recordedAt).toISOString()};}
+export function reviewRow(row:EpisodeClinicalReview):EpisodeClinicalReview{return {...row,recordedAt:new Date(row.recordedAt).toISOString()};}
 // DATE values are calendar days, not local-midnight timestamps.
-const PATIENT_REVIEW_FIELDS=PATIENT_SELECT_FIELDS.replace('szuletesi_datum as','szuletesi_datum::text as').replace('mutet_ideje as','mutet_ideje::text as').replace('baleset_idopont as','baleset_idopont::text as');
+export const PATIENT_REVIEW_FIELDS=PATIENT_SELECT_FIELDS.replace('szuletesi_datum as','szuletesi_datum::text as').replace('mutet_ideje as','mutet_ideje::text as').replace('baleset_idopont as','baleset_idopont::text as');
 
 export async function selectedEpisodeReview(db:Db,patientId:string,episodeId:string,reviewId?:string|null):Promise<EpisodeClinicalReview|null>{
   const result=await db.query(`${SELECT} WHERE r.patient_id=$1 AND r.episode_id=$2${reviewId?' AND r.id=$3':''} ORDER BY r.effective_on DESC,r.version DESC LIMIT 1`,reviewId?[patientId,episodeId,reviewId]:[patientId,episodeId]);
@@ -30,7 +31,7 @@ export async function selectedEpisodeReview(db:Db,patientId:string,episodeId:str
   return result.rows[0]?reviewRow(result.rows[0]):null;
 }
 export async function loadEpisodeClinical(patientId:string,episodeId:string,db:Db=getDbPool()):Promise<EpisodeClinicalWorkspace>{
-  const episode=(await db.query('SELECT id,reason,chief_complaint AS "chiefComplaint",status FROM patient_episodes WHERE patient_id=$1 AND id=$2',[patientId,episodeId])).rows[0];
+  const episode=(await db.query('SELECT id,reason,case_title AS "caseTitle",chief_complaint AS "chiefComplaint",status FROM patient_episodes WHERE patient_id=$1 AND id=$2',[patientId,episodeId])).rows[0];
   if(!episode)throw new HttpError(404,'A beteg epizódja nem található.');
   const history=(await db.query(`${SELECT} WHERE r.patient_id=$1 AND r.episode_id=$2 ORDER BY r.effective_on DESC,r.version DESC`,[patientId,episodeId])).rows.map(reviewRow) as EpisodeClinicalReview[];
   const current=history[0]??null;
@@ -46,14 +47,22 @@ export async function saveEpisodeReview(patientId:string,episodeId:string,actor:
   const db=await getDbPool().connect();
   try{
     await db.query('BEGIN');
+    const result=await writeReview(db,patientId,episodeId,actor,command);
+    await db.query('COMMIT');
+    return result;
+  }catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}
+}
+
+export async function writeReview(db:PoolClient,patientId:string,episodeId:string,actor:string,command:EpisodeReviewCommand){
     if(!(await db.query('SELECT id FROM patients WHERE id=$1 FOR UPDATE',[patientId])).rowCount)throw new HttpError(404,'Beteg nem található.');
-    const episode=(await db.query('SELECT reason FROM patient_episodes WHERE id=$1 AND patient_id=$2 FOR UPDATE',[episodeId,patientId])).rows[0];
+    const episode=(await db.query('SELECT reason,status FROM patient_episodes WHERE id=$1 AND patient_id=$2 FOR UPDATE',[episodeId,patientId])).rows[0];
     if(!episode)throw new HttpError(404,'A beteg epizódja nem található.');
+    if(episode.status!=='open')throw new HttpError(409,'Az epizód nem aktív. Az adatok nem menthetők.','EPISODE_CLOSED');
     const previous=(await db.query('SELECT id,kind,episode_id,payload FROM prosthesis_clinical_events WHERE patient_id=$1 AND request_key=$2',[patientId,command.requestKey])).rows[0];
     if(previous){
       if(previous.kind!=='episode_clinical_reviewed'||previous.episode_id!==episodeId||canonical(previous.payload.command)!==canonical(command))throw new HttpError(409,'Az ismétlési kulcs más adatokhoz tartozik.');
       const review=reviewRow((await db.query(`${SELECT} WHERE r.event_id=$1`,[previous.id])).rows[0]);
-      await db.query('COMMIT');return {review};
+      return {review};
     }
     const version=Number((await db.query('SELECT COALESCE(max(version),0) AS version FROM episode_clinical_reviews WHERE episode_id=$1',[episodeId])).rows[0].version);
     if(command.expectedVersion!==version||command.expectedReason!==episode.reason){
@@ -69,17 +78,19 @@ export async function saveEpisodeReview(patientId:string,episodeId:string,actor:
     // An anamnesis-only review must not erase a documented dental examination.
     const dentalStateId=layers&&Object.values(layers).some(layer=>Object.keys(layer).length>0)?randomUUID():null;
     const content=dentalStateId?{...command.content,baselineStateId:dentalStateId}:command.content;
-    await db.query(`INSERT INTO prosthesis_clinical_events(id,patient_id,episode_id,kind,occurred_on,time_precision,source,note,payload,recorded_by,request_key)
-      VALUES($1,$2,$3,'episode_clinical_reviewed',$4,'day',$5,$6,$7::jsonb,$8,$9)`,[eventId,patientId,episodeId,command.effectiveOn,command.source,command.note,JSON.stringify({command,entityId:id}),actor,command.requestKey]);
+    await db.query(`INSERT INTO prosthesis_clinical_events(id,patient_id,episode_id,kind,occurred_on,time_precision,source,note,payload,recorded_by,request_key,supersedes_id)
+      VALUES($1,$2,$3,'episode_clinical_reviewed',$4,'day',$5,$6,$7::jsonb,$8,$9,
+        (SELECT event_id FROM episode_clinical_reviews WHERE id=$10 AND patient_id=$2 AND episode_id=$3))`,[eventId,patientId,episodeId,command.effectiveOn,command.source,command.note,JSON.stringify({command,entityId:id}),actor,command.requestKey,content.guided?.supersedesReviewId??null]);
+    const partial=content.guided&&content.guided.kind!=='full';
+    const expected=partial&&dentalStateId?replayStates((await loadClinicalStates(db,patientId)).filter(s=>s.occurred_on<=command.effectiveOn)).layers:null;
     if(dentalStateId)await db.query(
-      `INSERT INTO clinical_dental_states(id,patient_id,event_id,mode,layers) VALUES($1,$2,$3,'assessment',$4::jsonb)`,
-      [dentalStateId,patientId,eventId,JSON.stringify(layers)]);
+      `INSERT INTO clinical_dental_states(id,patient_id,event_id,mode,layers,expected_before) VALUES($1,$2,$3,$5,$4::jsonb,$6::jsonb)`,
+      [dentalStateId,patientId,eventId,JSON.stringify(layers),partial?'change':'assessment',expected?JSON.stringify(expected):null]);
     await db.query(`INSERT INTO episode_clinical_reviews(id,patient_id,episode_id,version,event_id,effective_on,source,note,content,source_review_id,recorded_by)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)`,[id,patientId,episodeId,version+1,eventId,command.effectiveOn,command.source,command.note,JSON.stringify(content),command.sourceReviewId,actor]);
     // The clinical timeline determines the current etiology, not the order of entry.
     const current=await selectedEpisodeReview(db,patientId,episodeId);
-    await db.query('UPDATE patient_episodes SET reason=$3,auto_created=FALSE,snapshot_version=snapshot_version+1 WHERE id=$1 AND patient_id=$2',[episodeId,patientId,current!.content.reason]);
+    await db.query('UPDATE patient_episodes SET reason=$3,chief_complaint=COALESCE($4,chief_complaint),auto_created=FALSE,snapshot_version=snapshot_version+1 WHERE id=$1 AND patient_id=$2',[episodeId,patientId,current!.content.reason,current!.content.guided?.fields.complaint?.trim()||null]);
     const review=await selectedEpisodeReview(db,patientId,episodeId,id);
-    await db.query('COMMIT');return {review:review!};
-  }catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}
+    return {review:review!};
 }

@@ -155,21 +155,35 @@ describe('Episode treatment plan editor', () => {
     expect(first.clinical.approved).toBe(false);expect(retry).toEqual(first);
   });
 
-  it('edits plan and financing together in expert mode and binds funding to the new saved plan without losing the draft',async()=>{
+  it('keeps separate plan and financing steps even with a stale expert preference',async()=>{
+    localStorage.setItem('clinical-form-mode','expert');
+    const fetch=vi.fn().mockResolvedValueOnce(response()).mockResolvedValueOnce(response({...saved,version:4,treatmentPlanUpper:'Új terv'}));
+    vi.stubGlobal('fetch',fetch);
+    await mount();
+    expect(screen.queryByRole('group',{name:'Kitöltési mód'})).toBeNull();
+    expect(screen.queryByRole('button',{name:'Finanszírozás megadása'})).toBeNull();
+    fireEvent.change(screen.getByLabelText('Felső állcsont kezelési terve'),{target:{value:'Új terv'}});
+    expect((screen.getByRole('button',{name:/2\. Finanszírozás/}) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button',{name:'Kezelési terv mentése'}));
+    await screen.findByRole('button',{name:'Finanszírozás megadása'});
+    expect(screen.queryByRole('button',{name:'Kezelési terv mentése'})).toBeNull();
+  });
+
+  it('binds financing to the new saved plan without losing the draft in the episode workspace',async()=>{
     const id=crypto.randomUUID(),oldId=crypto.randomUUID(),newId=crypto.randomUUID();
     const initial={...saved,episodeId:id,jaw:'felso',clinicalPlan:{id:oldId,version:3,approved:false,baselineStateId:null,treatments:[]},history:[],financing:{revision:0,current:{event:null,requiresReview:false},history:[],upcoming:[]}};
     const changed={...initial,version:4,treatmentPlanUpper:'Módosított felső terv',clinicalPlan:{...initial.clinicalPlan,id:newId,version:4}};
     const fetch=vi.fn().mockResolvedValueOnce(response(initial)).mockResolvedValueOnce(response(changed))
       .mockResolvedValueOnce(new Response(JSON.stringify({financing:{...initial.financing,revision:1}}),{status:200}));vi.stubGlobal('fetch',fetch);
-    render(<EpisodeTreatmentPlanEditor episodeId={id} canEdit/>);await screen.findByText('Mentett kezelési terv');
-    fireEvent.click(screen.getByRole('button',{name:'Szakértői'}));
+    render(<EpisodeTreatmentPlanEditor episodeId={id} canEdit unified/>);await screen.findByLabelText('Felső állcsont kezelési terve');
+    fireEvent.click(screen.getByText('Árajánlat és finanszírozás'));
     fireEvent.change(screen.getByLabelText('Felső állcsont kezelési terve'),{target:{value:'Módosított felső terv'}});
     fireEvent.click(screen.getByRole('button',{name:'Finanszírozás megadása'}));
     fireEvent.click(screen.getByRole('radio',{name:'Önköltséges'}));
     fireEvent.click(screen.getByRole('radio',{name:'Jóváhagyva'}));
     fireEvent.change(screen.getByLabelText('Rögzítés vagy változás oka'),{target:{value:'Az új terv finanszírozása'}});
     fireEvent.click(screen.getByRole('button',{name:'Finanszírozás mentése'}));expect(fetch).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button',{name:'Kezelési terv mentése'}));
+    fireEvent.click(screen.getByRole('button',{name:'Piszkozat mentése'}));
     await waitFor(()=>expect((screen.getByRole('radio',{name:'Előkészítés'}) as HTMLInputElement).checked).toBe(true));
     expect((screen.getByLabelText('Rögzítés vagy változás oka') as HTMLInputElement).value).toBe('Az új terv finanszírozása');
     fireEvent.click(screen.getByRole('button',{name:'Finanszírozás mentése'}));await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(3));

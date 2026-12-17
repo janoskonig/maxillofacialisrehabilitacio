@@ -1,10 +1,23 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withRollback } from './helpers/db';
 import { createTestPatient, createTestUser } from './helpers/factories';
 import { readChartInTransaction, saveChartInTransaction } from '@/lib/patient-chart/service';
 import { chartCommand } from '@/lib/patient-chart/model';
 
-describe('patient chart ledger',()=>{
+import * as legacy from '@/lib/patient-chart/legacy-writes';
+
+it('retains the old chart but disallows a clinical write after the guided schema arrives',()=>withRollback(async db=>{
+  const actor=await createTestUser(db), {id}=await createTestPatient(db);
+  const {chart}=await readChartInTransaction(db,id);
+  expect(chart).toMatchObject({editable:false,episodeOnly:true});
+  const command=chartCommand.parse({kind:'history',requestKey:crypto.randomUUID(),expected:chart.expected,summary:'Kísérlet'});
+  await expect(saveChartInTransaction(db,id,actor.id,command)).rejects.toMatchObject({status:409});
+  expect((await readChartInTransaction(db,id)).chart).toEqual(chart);
+}));
+
+describe('patient chart ledger before migration 130',()=>{
+  beforeEach(()=>{vi.spyOn(legacy,'requiresEpisode').mockResolvedValue(false);});
+  afterEach(()=>{vi.restoreAllMocks();});
   it('can roll back just the chart view or lock writes without losing any saved observations',()=>withRollback(async db=>{
     const actor=await createTestUser(db), {id}=await createTestPatient(db);
     try {

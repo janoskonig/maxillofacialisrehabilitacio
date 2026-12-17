@@ -1,4 +1,5 @@
 import { getDbPool } from '../db';
+import { clinicalWritePaused } from '../clinical-write-stop';
 import { ensureAdminNotificationQueueSchema } from './notification-queue-schema';
 
 // Never copy subjects, bodies, patient identifiers, attachments or links into the
@@ -31,6 +32,7 @@ const DEFERRED_LABELS: Record<string, string> = {
 
 export async function deferOwnerNotification(kind: string, dedupeKey?: string): Promise<void> {
   const type = Object.prototype.hasOwnProperty.call(DEFERRED_LABELS, kind) ? kind : 'mail_generic';
+  if (await clinicalWritePaused()) return;
   await ensureAdminNotificationQueueSchema();
   await getDbPool().query(
     `INSERT INTO admin_notification_queue (notification_type, summary_text, pending_for, dedupe_key)

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { MANDIBULA_DEFECT_REGIONS } from '@/lib/mandibula-defect-regions';
 import {
   DEFECT_RASTER_LAYOUTS,
   DEFECT_RASTER_ROWS,
@@ -168,5 +169,61 @@ describe('describeDefectCell', () => {
     expect(describeDefectCell('mandibula', 'r5c7')).toBe('ramus / condylus · B4 · ramus / condylus');
     expect(describeDefectCell('maxilla', 'r0c0')).toBe('metszők szintje · J4 · nem jelölhető');
     expect(describeDefectCell('maxilla', 'nonsense')).toBe('nonsense');
+  });
+});
+
+describe('Mandibula anatómiai régiók – tárolás és összegzés', () => {
+  it('mind a 12 régió menthető JSON-ként, stabil sorrendben, duplikáció nélkül', () => {
+    const keys = MANDIBULA_DEFECT_REGIONS.map((region) => region.key);
+    expect(keys).toHaveLength(12);
+    const stored = JSON.stringify([...keys].reverse().concat(keys));
+    expect(normalizeDefectRaster('mandibula', stored)).toEqual(keys);
+    expect(isDefectRasterEmpty('mandibula', ['mand-sublingual'])).toBe(false);
+    expect(normalizeDefectRaster('maxilla', keys)).toEqual([]);
+  });
+
+  it('megőrzi a korábbi rasztert régió hozzáadásakor és eltávolításakor is', () => {
+    const mixed = toggleDefectCell('mandibula', ['r5c7', 'r0c3'], 'mand-sublingual');
+    expect(mixed).toEqual(['mand-sublingual', 'r0c3', 'r5c7']);
+    expect(normalizeDefectRaster('mandibula', JSON.stringify(mixed))).toEqual(mixed);
+    expect(toggleDefectCell('mandibula', mixed, 'mand-sublingual')).toEqual(['r0c3', 'r5c7']);
+    expect(normalizeDefectRaster('mandibula', ['r0c3'])).toEqual(['r0c3']);
+  });
+
+  it('ismeretlen és oldalakra bontott sublingualis kulcsot nem fogad el', () => {
+    expect(normalizeDefectRaster('mandibula', [
+      'mand-sublingual-left', 'mand-sublingual-right', 'mand-unknown', 'mand-sublingual',
+    ])).toEqual(['mand-sublingual']);
+    expect(setDefectCell('mandibula', ['mand-sublingual'], 'mand-unknown', true)).toEqual(['mand-sublingual']);
+  });
+
+  it('a sublingualis régió egyetlen páratlan régió, nem két oldal összege', () => {
+    const summary = summarizeDefectRaster('mandibula', ['mand-sublingual']);
+    expect(summary.count).toBe(1);
+    expect(summary.total).toBe(12);
+    expect(summary.side).toBeNull();
+    expect(summary.bilateral).toBe(false);
+    expect(summary.reachesMidline).toBe(true);
+    expect(summary.text).toContain('6. Sublingualis regio');
+    expect(summary.text).not.toContain('%');
+  });
+
+  it('a jobb/bal párok külön jelölhetők; kétoldaliságból nem következtet folytonos defektusra', () => {
+    const summary = summarizeDefectRaster('mandibula', ['mand-paralingual-right', 'mand-paralingual-left']);
+    expect(summary.count).toBe(2);
+    expect(summary.side).toBe('kétoldali');
+    expect(summary.reachesMidline).toBe(false);
+    expect(summary.text).toContain('9. Paralingualis regio – jobb');
+    expect(summary.text).toContain('10. Paralingualis regio – bal');
+    expect(summary.text).not.toContain('átlépi');
+  });
+
+  it('a vegyes összegzés külön kezeli a régiókat és a régi mezőket', () => {
+    const summary = summarizeDefectRaster('mandibula', ['mand-sublingual', 'r5c7']);
+    expect(summary.count).toBe(1);
+    expect(summary.text).toContain('1/12 régió');
+    expect(summary.text).toContain('1 korábbi rasztermező megőrizve');
+    expect(describeDefectCell('mandibula', 'mand-sublingual')).toBe('6. Sublingualis regio');
+    expect(summarizeDefectRaster('mandibula', []).text).toBe('Nincs bejelölt régió.');
   });
 });

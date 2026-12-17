@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { normalizePathwayWorkPhaseArray } from '@/lib/pathway-work-phases-for-episode';
 
-const REASONS = ['traumás sérülés', 'veleszületett rendellenesség', 'onkológiai kezelés utáni állapot'] as const;
+import { REASON_VALUES as REASONS } from '@/lib/types/episode';
 // A recall (kontroll) időpont nem a kezelési terv része — a betegkarton
 // terv-hub „Gyors foglalás” blokkjában foglalható, sablon nélkül. Ezért a
 // sablonokban 'control' pool már nem választható (migráció 075 a meglévőket

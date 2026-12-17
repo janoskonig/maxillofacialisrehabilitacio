@@ -1,4 +1,5 @@
-import {afterEach,expect,it} from 'vitest';
+import * as legacy from '@/lib/patient-chart/legacy-writes';
+import {afterEach,expect,it,vi} from 'vitest';
 import {getDbPool} from '@/lib/db';
 import {patientSelectSql} from '@/lib/patient-select';
 import {PUT} from '@/app/api/patients/[id]/route';
@@ -7,7 +8,9 @@ import {createTestPatient,createTestUser,cleanupCreated} from './helpers/factori
 import {FIXED_TYPES,REMOVABLE_TYPES} from '@/lib/prosthesis-types';
 import {COMPONENT_IDS} from '@/lib/prosthesis-components';
 afterEach(cleanupCreated);
-it('round-trips every detailed prosthetic element through the intake API without losing tooth findings or implant details',async()=>{
+afterEach(()=>{vi.restoreAllMocks();});
+it('before migration 130, round-trips every detailed prosthetic element through the intake API without losing tooth findings or implant details',async()=>{
+ vi.spyOn(legacy,'requiresEpisode').mockResolvedValue(false);
  const patient=await createTestPatient(),doctor=await createTestUser(undefined,{role:'admin'});
  const meglevoFogak={14:{base:'root_canal',periapical:true,mobility:2,description:'Korábbi lelet',surfaces:{mesial:'filling'},components:COMPONENT_IDS},16:{base:'missing',components:['position_implant','implant_single_crown_screwed']}};
  const meglevoImplantatumok={16:'REF: eredeti LOT: megőrzött'};
@@ -18,7 +21,8 @@ it('round-trips every detailed prosthetic element through the intake API without
  const saved=(await getDbPool().query('SELECT meglevo_fogak,meglevo_implantatumok FROM patient_dental_status WHERE patient_id=$1',[patient.id])).rows[0];
  expect(saved.meglevo_fogak).toEqual(meglevoFogak);expect(saved.meglevo_implantatumok).toEqual(meglevoImplantatumok);
 });
-it('round-trips multiple types through the patient API and preserves them when an old client omits the array',async()=>{
+it('before migration 130, round-trips multiple types through the patient API and preserves them when an old client omits the array',async()=>{
+ vi.spyOn(legacy,'requiresEpisode').mockResolvedValue(false);
  const patient=await createTestPatient(),doctor=await createTestUser(undefined,{role:'admin'});
  const types=[FIXED_TYPES[0],FIXED_TYPES[1],REMOVABLE_TYPES[0]];
  const save=async(body:unknown)=>{

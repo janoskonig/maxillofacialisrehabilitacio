@@ -33,9 +33,9 @@ vi.mock('@/components/EpisodeObstaclesPanel', () => ({ EpisodeObstaclesPanel: ({
 vi.mock('@/components/ConditionalAppointmentOffers', () => ({ ConditionalAppointmentOffers: () => <div /> }));
 
 async function setup({ deceased = false, stage = 'STAGE_5', prostheses = [], pendingWork = false, appointments = [], episodes = [
-  { id: 'upper', caseTitle: 'Felső fogpótlás', status: 'open' },
+  { id: 'upper', caseTitle: 'Felső fogpótlás', status: 'open', reason:'MRONJ' },
   { id: 'lower', caseTitle: 'Alsó fogpótlás', status: 'open' },
-] }: { deceased?: boolean; stage?: string; prostheses?: Prosthesis[]; pendingWork?: boolean; appointments?: AftercareWorkspace['appointments']; episodes?: Array<{ id: string; caseTitle: string; status: string }> } = {}) {
+] }: { deceased?: boolean; stage?: string; prostheses?: Prosthesis[]; pendingWork?: boolean; appointments?: AftercareWorkspace['appointments']; episodes?: Array<{ id: string; caseTitle: string; status: string; reason?:string }> } = {}) {
   if(window.location.pathname==='/'&&!window.location.search&&episodes.some(e=>e.id==='upper')){
     window.history.replaceState(null,'','/?episodeId=upper'+window.location.hash);
   }
@@ -112,7 +112,7 @@ describe('Treatment plan and appointments page', () => {
     expect(screen.getByTestId('plan')).toHaveTextContent('lower:workspace');
   });
 
-  it('opens stage changes and a new episode only when requested', async () => {
+  it('opens stage changes for an assigned patient group and keeps the selected episode', async () => {
     await setup();
     await screen.findByTestId('plan');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stádium módosítása' })); });

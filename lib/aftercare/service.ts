@@ -99,9 +99,14 @@ async function transaction<T>(actorId: string, fn: (db: PoolClient) => Promise<T
   } finally { db.release(); }
 }
 async function patientForWrite(db: Db, patientId: string) {
-  const r = await db.query('SELECT id, halal_datum FROM patients WHERE id = $1 FOR SHARE', [patientId]);
+  const r = await db.query('SELECT id, halal_datum FROM patients WHERE id = $1 FOR UPDATE', [patientId]);
   if (!r.rows.length) throw new HttpError(404, 'Beteg nem található');
   if (r.rows[0].halal_datum) throw new HttpError(409, 'Elhunyt beteghez új ellátási adat nem rögzíthető');
+}
+async function checkConstructionOpen(db:Db,patientId:string,episodeId:string|null) {
+  if(!episodeId)return;
+  const active=await db.query("SELECT id FROM patient_episodes WHERE patient_id=$1 AND id=$2 AND status='open' FOR UPDATE",[patientId,episodeId]);
+  if(!active.rowCount)throw new HttpError(409,'A fogpótlás eredeti epizódja már nem aktív.');
 }
 async function appointmentForWrite(db: Db, patientId: string, id: string): Promise<CareAppointment> {
   const r = await db.query(`${APPOINTMENT_SELECT} WHERE a.id = $1 AND a.patient_id = $2 FOR UPDATE OF a`, [id, patientId]);
@@ -143,7 +148,8 @@ export async function deliverProsthesis(patientId: string, actor: string, input:
       if (p.deliveryAppointmentId === appointment.id) return { id: p.id }; // safe retry
       throw new HttpError(409, 'Az átadás már rögzítve van');
     }
-    // One attended appointment may document appliances from several episodes.
+    await checkConstructionOpen(db,patientId,p.episodeId);
+    if(appointment.episodeId&&appointment.episodeId!==p.episodeId)throw new HttpError(409,'Az átadás időpontja másik epizódhoz tartozik.');
     if (new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Budapest' }).format(new Date(p.createdAt)) > appointment.occurredOn) {
       // Retrospective registration is supported, but its snapshot must be explicitly labelled.
       // Do not silently manufacture historical baseline data.
@@ -163,6 +169,7 @@ export async function amendBaseline(patientId: string, actor: string, input: z.i
   return transaction(actor, async (db) => {
     await patientForWrite(db, patientId);
     const prosthesis = await prosthesisForWrite(db, patientId, input.prosthesisId);
+    await checkConstructionOpen(db,patientId,prosthesis.episodeId);
     // Corrections stay traceable. After delivery these are explicitly retrospective,
     // never presented as an assessment that was captured before treatment.
     await db.query(`UPDATE prostheses pr SET baseline = ${BASELINE_SQL}
@@ -184,11 +191,17 @@ export async function recordCareEncounter(patientId: string, actor: string, inpu
       if (input.phase === 'aftercare' && (!p.deliveryDate || p.deliveryConfirmed === false || appointment.occurredOn < p.deliveryDate || p.deliveryAppointmentId === appointment.id)) {
         throw new HttpError(409, 'Utógondozás csak az érintett fogpótlás átadása utáni külön időponton rögzíthető');
       }
+      if(input.phase==='construction'){
+        await checkConstructionOpen(db,patientId,p.episodeId);
+        if(appointment.episodeId&&appointment.episodeId!==p.episodeId)throw new HttpError(409,'A vizit másik epizódhoz tartozik.');
+      }
       if (input.phase === 'construction' && p.deliveryDate && appointment.occurredOn > p.deliveryDate) {
         throw new HttpError(409, 'Az átadás utáni ellátást utógondozásként dokumentálja');
       }
       linked.push(p);
     }
+    const duplicate=await db.query("SELECT id FROM prosthesis_active_events WHERE patient_id=$1 AND kind='visit' AND payload->'command'->>'appointmentId'=$2",[patientId,appointment.id]);
+    if(duplicate.rowCount)throw new HttpError(409,'Az időpontnak már van vizitdokumentációja.');
     const existing = await db.query('SELECT id, version FROM prosthesis_care_encounters WHERE appointment_id = $1 FOR UPDATE', [appointment.id]);
     if (Number(existing.rows[0]?.version ?? 0) !== input.expectedVersion) throw new HttpError(409, 'A vizit megváltozott. Töltse újra szerkesztés előtt.');
     const values = [patientId, appointment.id, input.phase, appointment.occurredOn, appointment.clinician,

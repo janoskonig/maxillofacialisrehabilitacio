@@ -11,7 +11,7 @@ export function EpisodeContextEditor({episode,onSaved,onStateChange}:{episode:Pa
   const dirty=JSON.stringify(draft)!==JSON.stringify(expected);
   useEffect(()=>{onStateChange({dirty,saving});},[dirty,saving,onStateChange]);
   useEffect(()=>()=>onStateChange({dirty:false,saving:false}),[onStateChange]);
-  function patch(values:Partial<EpisodeContext>){setDraft(d=>({...d,...values}));setRequestKey(crypto.randomUUID());setError('');}
+  function patch(values:Partial<typeof draft>){setDraft(d=>({...d,...values}));setRequestKey(crypto.randomUUID());setError('');}
   async function save(){
     if(!dirty||saving)return;
     const parsed=episodeContextSchema.safeParse({...draft,expected,requestKey});

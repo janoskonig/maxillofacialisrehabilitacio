@@ -30,6 +30,22 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); localStorage.clear(); });
 
 describe('personal tasks', () => {
+  it.each([
+    { episodeId: '4bf254e8-53b7-4e31-b32c-ae467574dacc', timepoint: 'T2', valid: true },
+    { episodeId: undefined, timepoint: 'T2', valid: false },
+    { episodeId: 'not-an-episode', timepoint: 'T2', valid: false },
+    { episodeId: '4bf254e8-53b7-4e31-b32c-ae467574dacc', timepoint: 'T8', valid: false },
+  ])('links an OHIP escalation only to its own episode and timepoint ($episodeId, $timepoint)', async ({episodeId, timepoint, valid}) => {
+    request.mockResolvedValueOnce(Response.json({ tasks: [{
+      ...sample, viewedAt: sample.createdAt, taskType: 'missing_data', metadata: { source: 'ohip_escalation', episodeId, timepoint },
+    }] }));
+    render(<Tasks />);
+    fireEvent.click(await screen.findByText(sample.title));
+    const link = screen.queryByRole('link', {name: /OHIP-14/});
+    if (valid) expect(link).toHaveAttribute('href', '/patients/patient/anamnesis?episodeId=' + episodeId + '&timepoint=T2#section-ohip14');
+    else expect(link).toBeNull();
+  });
+
   it('uses the clinic day at DST boundaries and the precise deadline earlier today', () => {
     expect(taskGroup(dated('2026-03-28T23:59:00Z'), now)).toBe('late');
     expect(taskGroup(dated('2026-03-29T21:59:00Z'), now)).toBe('today');

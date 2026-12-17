@@ -1,9 +1,12 @@
 import type { Pool } from 'pg';
+import { researchCases } from './clinical-observations';
 import { anonymizedSubjectKey, deidentifyPatientRow } from './research-patient-view';
 
-export const chartUnits = ['patient','treatment','examination'] as const;
+export const chartUnits = ['patient','treatment','examination','wide','long'] as const;
 export type ChartUnit = typeof chartUnits[number];
 export const sourceDateFields:Record<ChartUnit,string>={
+  wide:'patient_episodes.opened_at',
+  long:'event.clinical_date',
   patient:'patients.created_at',
   treatment:'patient_episodes.opened_at',
   examination:'episode_clinical_reviews.effective_on',
@@ -20,6 +23,7 @@ export async function researchObservations(
   eligiblePatients:Record<string,unknown>[],
   unit:ChartUnit,
 ) {
+  if (unit==='wide' || unit==='long') return researchCases(db,eligiblePatients,unit);
   const subjects = new Map(eligiblePatients.map(p=>[String(p.id),p] as const));
   let observations:Observation[];
   if (unit==='patient') {
@@ -29,7 +33,8 @@ export async function researchObservations(
       ? `SELECT patient_id,id AS source_id,(opened_at AT TIME ZONE 'Europe/Budapest')::date::text AS source_day,auto_created
          FROM patient_episodes WHERE patient_id=ANY($1::uuid[])`
       : `SELECT patient_id,id AS source_id,effective_on::text AS source_day,episode_id,version
-         FROM episode_clinical_reviews WHERE patient_id=ANY($1::uuid[])`;
+         FROM episode_clinical_reviews r WHERE patient_id=ANY($1::uuid[])
+           AND NOT EXISTS (SELECT 1 FROM clinical_review_links l WHERE l.supersedes_review_id=r.id)`;
     observations=(await db.query<Observation>(sql,[Array.from(subjects.keys())])).rows;
   }
   const included = new Set<string>();

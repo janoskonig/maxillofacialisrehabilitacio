@@ -1,7 +1,6 @@
 import { afterEach,describe,expect,it,vi } from 'vitest';
 import { cleanup,fireEvent,render,screen,within,waitFor } from '@testing-library/react';
 import { ClinicalEntryForm } from '@/components/prosthesis-lifecycle/ClinicalEntryForm';
-import { FormModeSwitch } from '@/components/prosthesis-lifecycle/FormMode';
 import { emptyLayers } from '@/lib/prosthesis-lifecycle/model';
 import type { ClinicalWorkspace } from '@/lib/prosthesis-lifecycle/service';
 const episodeId=crypto.randomUUID(),upper=crypto.randomUUID(),lower=crypto.randomUUID();
@@ -24,17 +23,19 @@ describe('Guided clinical documentation',()=>{
     expect(screen.getByRole('region',{name:'Fogpótlás kijelölése az odontogramon'})).toBeTruthy();
     evidence();review();expect(screen.getByRole('alert').textContent).toContain('Állcsont');expect(save).not.toHaveBeenCalled();
     fireEvent.click(within(screen.getByRole('group',{name:'Eredet'})).getByRole('button',{name:'Itt készül vagy készült'}));
-    input('Megnevezés','Felső lemezes');input('Ideiglenes vagy végleges?','definitive');input('Miért készül az új fogpótlás?','Felső foghiány rehabilitációja');
+    input('Megnevezés','Felső lemezes');input('Ideiglenes vagy végleges?','provisional');
+    expect(screen.queryByLabelText('Miért készül az új fogpótlás?')).toBeNull();
+    expect((screen.getByLabelText('Kapcsolódó aktív kezelés') as HTMLSelectElement).value).toBe(episodeId);
     fireEvent.click(screen.getByRole('button',{name:'Kivehető / zárólemez'}));fireEvent.click(screen.getByRole('button',{name:'teljes lemezes fogpótlás'}));
     fireEvent.click(screen.getByRole('button',{name:/^11. fog ·/}));fireEvent.click(screen.getByRole('button',{name:'Fogak helyére'}));fireEvent.click(within(screen.getByRole('group',{name:'Fogak helyére választható elemek'})).getByRole('button',{name:'Műfog'}));
     review();expect(screen.getByRole('region',{name:'Mentés előtti összefoglaló'}).textContent).toContain('11: Fogak helyére · Műfog');expect(save).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:'Mentés a kartonba'}));await waitFor(()=>expect(save).toHaveBeenCalledTimes(1));
-    expect(save.mock.calls[0][0]).toMatchObject({action:'register',episodeId,jaw:'felso',role:'definitive',origin:'local',occurredOn:'2026-09-10',positions:[{tooth:11,role:'position_denture_tooth'}],specification:{clinicalType:'teljes lemezes fogpótlás'}});
+    expect(save.mock.calls[0][0]).toMatchObject({action:'register',episodeId,episodeMode:'existing',jaw:'felso',role:'provisional',origin:'local',occurredOn:'2026-09-10',positions:[{tooth:11,role:'position_denture_tooth'}],specification:{clinicalType:'teljes lemezes fogpótlás'}});
   });
   it('keeps the jaw chosen on the odontogram and blocks a second removable appliance without discarding positions',async()=>{
     const save=vi.fn().mockResolvedValue(undefined);
     render(<ClinicalEntryForm data={data} initial={{action:'register'}} onSave={save} onCancel={vi.fn()} busy={false}/>);
-    evidence();fireEvent.click(within(screen.getByRole('group',{name:'Eredet'})).getByRole('button',{name:'Itt készül vagy készült'}));input('Melyik kezeléshez tartozik a fogpótlás?','existing');
+    evidence();fireEvent.click(within(screen.getByRole('group',{name:'Eredet'})).getByRole('button',{name:'Itt készül vagy készült'}));input('Kapcsolódó aktív kezelés',episodeId);input('Ideiglenes vagy végleges?','definitive');
     fireEvent.click(screen.getByRole('button',{name:/^11. fog ·/}));fireEvent.click(screen.getByRole('button',{name:'Fogak helyére'}));fireEvent.click(within(screen.getByRole('group',{name:'Fogak helyére választható elemek'})).getByRole('button',{name:'Műfog'}));fireEvent.click(screen.getByRole('button',{name:'Kivehető / zárólemez'}));
     expect((screen.getByRole('button',{name:'teljes lemezes fogpótlás'}) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByRole('button',{name:/^11. fog ·/}).getAttribute('aria-pressed')).toBe('true');
@@ -61,18 +62,23 @@ describe('Guided clinical documentation',()=>{
     fireEvent.click(screen.getByRole('button',{name:'Mentés a kartonba'}));await waitFor(()=>expect(save).toHaveBeenCalledTimes(1));
     expect(save.mock.calls[0][0].layers).toEqual({teeth:{'11':{base:'missing'}},implants:{'11':{present:true}},prostheses:{}});
   });
-  it('preserves edits when switching between guided and expert mode and saves directly in expert mode',async()=>{
+  it('requires review despite a stale expert preference and retains optional fields when returning to edit',async()=>{
+    localStorage.setItem('clinical-form-mode','expert');
     const save=vi.fn().mockResolvedValue(undefined);
-    render(<><FormModeSwitch/><ClinicalEntryForm data={data} initial={{action:'milestone',prosthesisId:upper}} onSave={save} onCancel={vi.fn()} busy={false}/></>);
+    render(<ClinicalEntryForm data={data} initial={{action:'milestone',prosthesisId:upper}} onSave={save} onCancel={vi.fn()} busy={false}/>);
+    expect(screen.queryByRole('group',{name:'Kitöltési mód'})).toBeNull();
+    expect(screen.queryByRole('button',{name:'Mentés a kartonba'})).toBeNull();
     evidence();input('Mi történt a fogpótlással?','delivered');
-    fireEvent.click(screen.getByRole('button',{name:'Szakértői'}));
+    fireEvent.click(screen.getByText('Megjegyzés és pontos időpont · opcionális'));
+    input('Klinikai megjegyzés','Panaszmentes');
+    review();expect(save).not.toHaveBeenCalled();
+    expect(within(screen.getByRole('region',{name:'Mentés előtti összefoglaló'})).getByText('Panaszmentes')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'Vissza a szerkesztéshez'}));
     expect((screen.getByLabelText('Mi történt a fogpótlással?') as HTMLSelectElement).value).toBe('delivered');
-    expect(screen.queryByRole('button',{name:'Adatok ellenőrzése'})).toBeNull();
-    expect((screen.getByText('Megjegyzés és pontos időpont · opcionális').closest('details') as HTMLDetailsElement).open).toBe(true);
-    fireEvent.click(screen.getByRole('button',{name:'Vezetett'}));review();expect(save).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button',{name:'Szakértői'}));
+    expect((screen.getByLabelText('Klinikai megjegyzés') as HTMLTextAreaElement).value).toBe('Panaszmentes');
+    review();expect(save).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:'Mentés a kartonba'}));await waitFor(()=>expect(save).toHaveBeenCalledTimes(1));
-    expect(save.mock.calls[0][0]).toMatchObject({action:'milestone',milestone:'delivered'});
+    expect(save.mock.calls[0][0]).toMatchObject({action:'milestone',milestone:'delivered',note:'Panaszmentes'});
   });
   it('keeps the same command for a retry and rejects future dates locally',async()=>{
     const save=vi.fn().mockResolvedValue(undefined);

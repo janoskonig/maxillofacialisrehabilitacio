@@ -51,10 +51,11 @@ export function DuplicateDetector() {
 
     const names = secondaries.map(s => `„${s.nev}"`).join(', ');
     if (!window.confirm(
-      `Összevonás: ${names} → „${primary.nev}" (legrégebbi profil).\n\nEz a művelet nem visszavonható! Folytatod?`
+      `Összevonás: ${names} → „${primary.nev}" (legrégebbi profil).\n\nCsak előzmény nélküli regisztrációk archiválhatók. A hiányzó törzsadatokat átvesszük, a portál e-mail-címe változatlan marad. Adatütközés esetén az összevonás leáll. Folytatod?`
     )) return;
 
     setMerging(key);
+    setSuccessMsg(null);
     setError(null);
 
     try {
@@ -70,14 +71,15 @@ export function DuplicateDetector() {
 
       const data = await res.json();
       if (!res.ok) {
-        const meta = data._errorMeta;
-        const detail = meta ? ` [${meta.code || ''} ${meta.constraint || ''} ${meta.table || ''}]`.trim() : '';
-        setError((data.error || 'Hiba az összevonás során') + detail);
+        setError(data.error || 'Hiba történt az összevonás során');
         return;
       }
 
       setSuccessMsg(data.message);
-      setGroups(prev => prev.filter(g => g.patients[0].id !== primary.id));
+      const archivedIds = new Set(secondaries.map(p => p.id));
+      setGroups(prev => prev
+        .map(g => ({ ...g, patients: g.patients.filter(p => !archivedIds.has(p.id)) }))
+        .filter(g => g.patients.length > 1));
     } catch {
       setError('Hálózati hiba');
     } finally {
@@ -148,7 +150,6 @@ export function DuplicateDetector() {
       <div className="space-y-4">
         {groups.map((group, gi) => {
           const primary = group.patients[0];
-          const secondaries = group.patients.slice(1);
           const isMerging = merging === primary.id;
 
           return (
@@ -161,13 +162,13 @@ export function DuplicateDetector() {
                 </div>
                 <button
                   onClick={() => handleQuickMerge(group)}
-                  disabled={isMerging}
+                  disabled={merging !== null}
                   className="bg-red-600 hover:bg-red-700 text-white text-xs font-medium px-3 py-1.5 rounded-md transition-colors disabled:opacity-50 flex items-center gap-1.5"
                 >
                   {isMerging ? (
                     <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Összevonás...</>
                   ) : (
-                    <><ArrowRight className="w-3.5 h-3.5" /> Összevonás ({secondaries.length} → 1)</>
+                    <><ArrowRight className="w-3.5 h-3.5" /> Összevonás ({group.patients.length} → 1)</>
                   )}
                 </button>
               </div>
@@ -176,7 +177,7 @@ export function DuplicateDetector() {
                 {group.patients.map((p, pi) => (
                   <div key={p.id} className={`flex items-center gap-4 px-4 py-2.5 text-sm ${pi === 0 ? 'bg-green-50/50 dark:bg-green-950/40' : ''}`}>
                     <span className={`text-xs font-bold uppercase tracking-wide w-20 shrink-0 ${pi === 0 ? 'text-green-700 dark:text-green-300' : 'text-red-600 dark:text-red-300'}`}>
-                      {pi === 0 ? 'Megmarad' : 'Törlendő'}
+                      {pi === 0 ? 'Megmarad' : 'Archívumba'}
                     </span>
                     <div className="flex-1 min-w-0 flex flex-wrap items-center gap-x-4 gap-y-0.5">
                       <span className="font-semibold text-gray-900 dark:text-gray-100">{p.nev}</span>

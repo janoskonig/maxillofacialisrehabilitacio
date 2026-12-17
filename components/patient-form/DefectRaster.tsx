@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { KeyboardEvent as RKeyboardEvent, PointerEvent as RPointerEvent } from 'react';
 import { Eraser } from 'lucide-react';
+import { MandibulaDefectRegions } from './MandibulaDefectRegions';
 import {
   DEFECT_RASTER_LAYOUTS,
   cellKey,
   describeDefectCell,
   normalizeDefectRaster,
+  parseCellKey,
   setDefectCell,
   summarizeDefectRaster,
   zoneAt,
@@ -200,7 +202,18 @@ interface DefectRasterProps {
   hideSummary?: boolean;
 }
 
-export function DefectRaster({ jaw, value, onChange, readOnly = false, hideSummary = false }: DefectRasterProps) {
+export function DefectRaster(props: DefectRasterProps) {
+  if (props.jaw === 'mandibula') {
+    const legacyCells = normalizeDefectRaster('mandibula', props.value).filter((key) => parseCellKey(key));
+    return <MandibulaDefectRegions {...props} legacyRaster={
+      legacyCells.length > 0 ? <DefectRasterGrid jaw="mandibula" value={legacyCells} readOnly /> : undefined
+    } />;
+  }
+  return <DefectRasterGrid {...props} />;
+}
+
+/** A felső raszter és a korábban mentett alsó raszter megjelenítése. */
+function DefectRasterGrid({ jaw, value, onChange, readOnly = false, hideSummary = false }: DefectRasterProps) {
   const layout = DEFECT_RASTER_LAYOUTS[jaw];
   const cells = useMemo(() => normalizeDefectRaster(jaw, value), [jaw, value]);
   const selected = useMemo(() => new Set(cells), [cells]);
@@ -273,7 +286,7 @@ export function DefectRaster({ jaw, value, onChange, readOnly = false, hideSumma
   };
 
   return (
-    <div data-testid={`defect-raster-${jaw}`}>
+    <div data-testid={`defect-raster-${jaw === 'mandibula' ? 'mandibula-legacy' : jaw}`}>
       <svg
         viewBox={`0 0 ${VW} ${VH}`}
         className="w-full h-auto max-w-[540px] select-none touch-none"
@@ -378,7 +391,7 @@ export function DefectRaster({ jaw, value, onChange, readOnly = false, hideSumma
             <p
               className="text-xs text-gray-600 dark:text-gray-300 min-w-0"
               aria-live="polite"
-              data-testid={`defect-raster-summary-${jaw}`}
+              data-testid={`defect-raster-summary-${jaw === 'mandibula' ? 'mandibula-legacy' : jaw}`}
             >
               {summary.text}
             </p>

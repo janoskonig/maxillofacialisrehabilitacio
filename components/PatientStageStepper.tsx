@@ -73,7 +73,7 @@ export function PatientStageStepper({
       // A route { episode: {...} } burokban válaszol.
       const ep = (epData.episode ?? epData) as EpisodeGetResponse;
 
-      const catRes = await fetch(`/api/stage-catalog?reason=${encodeURIComponent(ep.reason)}`, {
+      const catRes = await fetch(`/api/stage-catalog?reason=${encodeURIComponent(ep.reason??'')}`, {
         credentials: 'include',
       });
       if (!catRes.ok) throw new Error('catalog fetch failed');

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { episodeAnamnesisHref } from '@/lib/episode-overview';
 import { Plus, ClipboardCheck, CalendarClock, AlertCircle } from 'lucide-react';
 import {
   CONSTRUCTION_ACTIVITIES, DELAY_REASONS, FOLLOWUP_STATUSES, INTERVENTIONS, JAWS, NEXT_ACTIONS, PROBLEMS, PROSTHESIS_TYPES, RESULTS,
@@ -109,7 +110,7 @@ export function PatientAftercare({ patientId, initialAppointmentId, selectedEpis
       {!prostheses.length && mode?.kind !== 'register' && <section className={panel}><h2 className="font-semibold">Fogpótlás beállítása</h2>
         <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">Ezt egyszer kell megadni, a későbbi vizitek már ehhez kapcsolódnak.</p>
         {data.episodes.some((e) => e.id === episodeId && e.status === 'open') && <button className="btn-primary mt-3" disabled={data.deceased || !!mode} onClick={() => start({ kind: 'register' })}>Fogpótlás megadása</button>}
-        {!data.episodes.length && <Link href={`/patients/${patientId}/stages`} className="mt-3 inline-block text-teal-700 underline">Ellátási epizód létrehozása</Link>}</section>}
+        {!data.episodes.length && <Link href={`/patients/${patientId}/episodes?new=1`} className="mt-3 inline-block text-teal-700 underline">Ellátási epizód létrehozása</Link>}</section>}
       {!mode && prostheses.some((p) => p.deliveryDate && !p.followup && observationEnd(p.deliveryDate) <= today) && <div className="flex flex-wrap items-center gap-3 text-sm text-gray-600 dark:text-gray-300">
         <span>Háromhavi követés:</span>{prostheses.filter((p) => p.deliveryDate && !p.followup && observationEnd(p.deliveryDate) <= today).map((p) =>
           <button key={p.id} className="text-teal-700 underline dark:text-teal-300" onClick={() => start({ kind: 'followup', prosthesis: p })}>{p.label}</button>)}
@@ -140,7 +141,7 @@ export function PatientAftercare({ patientId, initialAppointmentId, selectedEpis
           <div className="mt-4 border-t border-gray-100 pt-3 text-sm dark:border-gray-800">
             {c.due.length > 0 ? <><p className="font-medium text-amber-800 dark:text-amber-300">Most hiányzik</p><p className="mt-1">{c.due.join(' · ')}</p></> : <p className="text-teal-700 dark:text-teal-300">Az eddig esedékes adatok rögzítve</p>}
             {c.baselineDue.length > 0 && <div className="mt-2 space-y-2">
-              <Link className="inline-block text-teal-700 underline" href={`/patients/${patientId}/view?tab=anamnezis`}>Vizsgálati adatok megnyitása</Link>
+              <Link className="inline-block text-teal-700 underline" href={episodeAnamnesisHref(patientId,p.episodeId)}>Vizsgálati adatok megnyitása</Link>
               <p className="text-xs text-gray-500 dark:text-gray-400">A karton kiegészítése után az adatokat új pillanatképként veheti át. Az eredeti értékeket megőrizzük; átadás után a kiegészítés utólagosként jelölt.</p>
               <button className="btn-secondary" disabled={busy || data.deceased} onClick={() => save({ action: 'amend_baseline', prosthesisId: p.id })}>Kiegészített vizsgálati adatok átvétele</button>
             </div>}

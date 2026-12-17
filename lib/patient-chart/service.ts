@@ -1,11 +1,14 @@
 import type { PoolClient } from 'pg';
 import { HttpError } from '@/lib/auth-server';
 import { getDbPool } from '@/lib/db';
+import { clinicalWritePaused } from '@/lib/clinical-write-stop';
 import type { Patient } from '@/lib/types';
 import { PATIENT_SELECT_FIELDS } from '@/lib/queries/patient-fields';
 import { bumpPatientLockToken, lockPatientForWrite } from '@/lib/patient-lock-token';
 import { canonical } from '@/lib/prosthesis-lifecycle/model';
 import type { EpisodeClinicalReview } from '@/lib/episode-clinical/model';
+import { activeReviews } from '@/lib/episode-clinical/guide';
+import { episodeRequired, requiresEpisode } from './legacy-writes';
 import { composePatientChart } from './compose';
 import type { ChartCommand, ChartEpisode, ChartRevision, ChartResult, PatientChart } from './model';
 
@@ -34,8 +37,17 @@ export async function readChartInTransaction(db: PoolClient, patientId: string):
       FROM patient_chart_revisions c JOIN users u ON u.id=c.recorded_by
       WHERE c.patient_id=$1 ORDER BY c.revision DESC`,[patientId])).rows : [];
   const timestamp = <T extends {recordedAt:string}>(row:T) => ({...row,recordedAt:new Date(row.recordedAt).toISOString()});
-  const chart = composePatientChart(patient,episodes.rows,reviews.rows.map(timestamp),changes.map(timestamp),
-    ready && process.env.PATIENT_CHART_READ_ONLY !== 'true');
+  const episodeOnly = await requiresEpisode(db);
+  const versions = reviews.rows.map(timestamp);
+  const active = activeReviews(versions);
+  const chart = composePatientChart(patient,episodes.rows,active,changes.map(timestamp),
+    ready && !episodeOnly && !(await clinicalWritePaused(db)));
+  if (episodeOnly) {
+    chart.episodeOnly = true;
+    const ids = new Set(active.map(review=>review.id));
+    const prior = versions.filter(review=>!ids.has(review.id));
+    if (prior.length) chart.priorExams = composePatientChart(patient,[],prior,[],false).exams;
+  }
   // The overview can be rolled back separately from the API write lock. Keep all revisions readable.
   chart.legacyView = process.env.PATIENT_CHART_LEGACY_VIEW === 'true';
   return {patient,chart};
@@ -68,6 +80,7 @@ export async function saveChartInTransaction(db:PoolClient,patientId:string,acto
     if (!await lockPatientForWrite(db,patientId)) throw new HttpError(404,'A beteg nem található.');
     const current = await readChartInTransaction(db,patientId);
     const {chart} = current;
+    if (chart.episodeOnly) throw new HttpError(409,episodeRequired.error,episodeRequired.code);
     if (!chart.editable) throw new HttpError(503,'A karton most csak olvasható.');
     const prior = (await db.query(
       'SELECT command,recorded_by FROM patient_chart_revisions WHERE patient_id=$1 AND request_key=$2',

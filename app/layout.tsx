@@ -11,6 +11,7 @@ import { SocketProvider } from '@/contexts/SocketContext'
 import { ThemeProvider } from '@/components/ThemeProvider'
 import PWARegister from '@/components/PWARegister'
 import { CookieConsent } from '@/components/CookieConsent'
+import { ClinicalWriteNotice } from '@/components/ClinicalWriteNotice'
 
 const inter = Inter({ 
   subsets: ['latin'],
@@ -63,6 +64,7 @@ export default function RootLayout({
                 <FeedbackProvider>
                   <GlobalErrorHandler />
                   <CookieConsent />
+                  <ClinicalWriteNotice />
                   {children}
                   <FeedbackModal />
                   <ToastContainer />

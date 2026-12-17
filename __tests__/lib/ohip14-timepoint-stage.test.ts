@@ -85,4 +85,26 @@ describe('getTimepointAvailability', () => {
   it('has T0..T5 in the shared timepoint list, in order', () => {
     expect(OHIP14_TIMEPOINTS).toEqual(['T0', 'T1', 'T2', 'T3', 'T4', 'T5']);
   });
+
+  it('keeps all five follow-ups available on the original closed episode, without reopening T0', () => {
+    const context = { episodeStatus: 'closed', isRepair: false, deceased: false } as const;
+    expect(getTimepointAvailability('T0', null, null, delivery, context).allowed).toBe(false);
+    expect(getTimepointAvailability('T0', null, delivery, delivery, { ...context, episodeStatus: 'open' }).allowed).toBe(false);
+    [0, 30, 180, 365, 1095].forEach((offset, i) => {
+      const current = OHIP14_TIMEPOINTS.filter(tp =>
+        getTimepointAvailability(tp, null, delivery, addDays(delivery, offset), context).allowed);
+      expect(current).toEqual([`T${i + 1}`]);
+    });
+    expect(getTimepointAvailability('T1', null, delivery, delivery, { ...context, deceased: true }).allowed).toBe(false);
+    expect(getTimepointAvailability('T1', null, delivery, delivery, { ...context, isRepair: true }).allowed).toBe(false);
+  });
+
+  it('switches windows at local clinic midnight across the spring daylight saving change', () => {
+    const start = new Date('2026-03-01T00:00:00+01:00');
+    const before = new Date('2026-03-30T23:59:59+02:00');
+    const after = new Date('2026-03-31T00:00:00+02:00');
+    expect(getTimepointAvailability('T1', null, start, before).allowed).toBe(true);
+    expect(getTimepointAvailability('T2', null, start, after).allowed).toBe(true);
+    expect(getTimepointAvailability('T2', null, start, after).opensAt).toEqual(after);
+  });
 });

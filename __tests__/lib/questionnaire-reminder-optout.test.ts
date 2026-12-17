@@ -7,6 +7,7 @@ const sendOhipReminderEmail = vi.fn();
 vi.mock('@/lib/email', () => ({ sendOhipReminderEmail: (...a: unknown[]) => sendOhipReminderEmail(...a) }));
 vi.mock('@/lib/email/admin-notification-queue', () => ({ queueAdminNotification: vi.fn(async () => {}) }));
 vi.mock('@/lib/ohip14-stage', () => ({
+  pendingOhipTimepoint: () => 'T0',
   getOhipPatientContext: vi.fn(async () => ({ episodeId: 'ep1', stageCode: null, deliveryDate: null })),
 }));
 vi.mock('@/lib/ohip14-timepoint-stage', () => ({
@@ -59,6 +60,11 @@ describe('kérdőív-emlékeztető leiratkozás', () => {
     expect(closeOpenOhipEscalationTasks).toHaveBeenCalledWith('p-opt');
     expect(res.optedOut).toBe(1);
     expect(res.sent).toBe(1);
+    expect(sendOhipReminderEmail.mock.calls[0][5]).toContain('/patient-portal/ohip14?episodeId=ep1&timepoint=T0');
+    expect(ensurePatientOhipTask.mock.calls[0].slice(1)).toEqual(['p-ok', 'T0', 'ep1']);
+    expect(closeOpenOhipPatientTasks).toHaveBeenCalledWith('p-ok', 'ep1', 'T0');
+    expect(query.mock.calls.filter(([sql]) => sql.includes('FROM ohip_reminder_log'))
+      .map(([, values]) => values)).toEqual([['p-ok','T0','ep1'], ['p-ok','T0','ep1']]);
   });
 
   it('parseOptOutBody csak boolean-t fogad el', () => {

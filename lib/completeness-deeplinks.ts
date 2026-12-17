@@ -1,3 +1,5 @@
+import {episodeOhipHref,newReviewHref} from '@/lib/episode-overview';
+
 /**
  * Adat-teljességi hiány → a betegűrlap megfelelő füle + szekció-horgonya.
  *
@@ -34,7 +36,13 @@ export const FIELD_TARGET: Record<string, { tab: string; anchor: string }> = {
 };
 
 /** A betegűrlap deep-link URL-je egy adott hiányzó mező-kulcshoz. */
-export function completenessEditHref(patientId: string, fieldKey: string): string {
+export function completenessEditHref(patientId: string, fieldKey: string, episodeId?: string|null): string {
   const target = FIELD_TARGET[fieldKey] ?? { tab: 'anamnezis', anchor: 'section-anamnezis' };
-  return `/patients/${patientId}/view?tab=${target.tab}#${target.anchor}`;
+  if (fieldKey === 'ohipT0') return episodeOhipHref(patientId,episodeId,'T0');
+  if (target.tab === 'anamnezis' || target.anchor === 'karton-mutetek' || target.anchor === 'karton-indok') {
+    return newReviewHref(patientId,episodeId);
+  }
+  const query = new URLSearchParams({tab:target.tab});
+  if (episodeId) query.set('episodeId',episodeId);
+  return `/patients/${patientId}/view?${query}#${target.anchor}`;
 }

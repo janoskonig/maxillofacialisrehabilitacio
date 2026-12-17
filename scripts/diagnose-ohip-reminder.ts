@@ -14,7 +14,7 @@
  */
 import 'dotenv/config';
 import { getDbPool } from '../lib/db';
-import { getOhipPatientContext } from '../lib/ohip14-stage';
+import { listOhipContexts, pendingOhipTimepoint } from '../lib/ohip14-stage';
 import { getTimepointAvailability } from '../lib/ohip14-timepoint-stage';
 import { isEmailDryRun } from '../lib/email/config';
 import { OHIP14_TIMEPOINTS, type OHIP14Timepoint } from '../lib/types';
@@ -30,7 +30,7 @@ async function main() {
   const needle = process.argv[2];
   const wantedTimepoint = (process.argv[3] as OHIP14Timepoint | undefined) ?? null;
   if (!needle) {
-    console.error('Használat: npx tsx scripts/diagnose-ohip-reminder.ts "<név vagy patient id>" [timepoint]');
+    console.error('Használat: npx tsx scripts/diagnose-ohip-reminder.ts "<név vagy patient id>" [timepoint] [episode-id]');
     process.exit(1);
   }
 
@@ -38,9 +38,9 @@ async function main() {
 
   // ── 0) Beteg ────────────────────────────────────────────────────────
   const patientRes = UUID_RE.test(needle)
-    ? await pool.query(`SELECT id, nev, nem, email FROM patients WHERE id = $1`, [needle])
+    ? await pool.query(`SELECT id, nev, nem, email, kerdoiv_emlekezteto_tiltva FROM patients WHERE id = $1`, [needle])
     : await pool.query(
-        `SELECT id, nev, nem, email FROM patients WHERE nev ILIKE $1 ORDER BY nev LIMIT 10`,
+        `SELECT id, nev, nem, email, kerdoiv_emlekezteto_tiltva FROM patients WHERE nev ILIKE $1 ORDER BY nev LIMIT 10`,
         [`%${needle}%`],
       );
 
@@ -67,25 +67,19 @@ async function main() {
     blockers.push('A patients.email üres → a beteg bele sem kerül az emlékeztető lekérdezésébe.');
   }
 
-  // ── 2) Nyitott epizód (a fő lekérdezés kötelező feltétele) ──────────
-  const epRes = await pool.query(
-    `SELECT id, status, opened_at, closed_at FROM patient_episodes
-      WHERE patient_id = $1 ORDER BY opened_at DESC`,
-    [patient.id],
-  );
-  console.log('\nEpizódok:');
-  for (const e of epRes.rows) {
-    console.log(`  ${e.id}  status=${e.status}  nyitva=${fmt(e.opened_at)}  zárva=${fmt(e.closed_at)}`);
+  // Multiple episodes can have separate questionnaires due on the same day.
+  const contexts = await listOhipContexts(pool, patient.id, process.argv[4]);
+  for (const item of contexts) {
+    console.log(`  ${item.episodeId}  ${item.episodeStatus}  esedékes=${pendingOhipTimepoint(item) ?? '—'}`);
   }
-  const hasOpenEpisode = epRes.rows.some((e: any) => e.status === 'open');
-  if (!hasOpenEpisode) {
-    blockers.push(
-      'Nincs "open" státuszú epizód → a sendOhipReminders fő lekérdezése (JOIN patient_episodes ... status = \'open\') kihagyja a beteget, akkor is, ha egyébként esedékes lenne a kérdőív.',
-    );
+  if (contexts.length !== 1) {
+    console.log(contexts.length ? 'Adja meg az epizódazonosítót az időpont után.' : 'Nincs epizód.');
+    await pool.end();
+    return;
   }
-
-  // ── 3) OHIP kontextus: epizód, stádium, átadás dátuma ───────────────
-  const ctx = await getOhipPatientContext(pool, patient.id);
+  const ctx = contexts[0];
+  if (patient.kerdoiv_emlekezteto_tiltva) blockers.push('A beteg leiratkozott a kérdőív-emlékeztetőkről.');
+  if (ctx.deceased) blockers.push('Elhunyt betegnek nem küldünk emlékeztetőt.');
   console.log('\nOHIP kontextus:');
   console.log(`  episodeId    = ${ctx.episodeId ?? '(nincs)'}`);
   console.log(`  stageCode    = ${ctx.stageCode ?? '(nincs stage_event)'}`);
@@ -102,10 +96,8 @@ async function main() {
     const sameEp = s.episode_id === ctx.episodeId ? '' : '   ⚠ másik epizód';
     console.log(`  ${fmt(s.at)}  ${s.stage_code}  ep=${s.episode_id}${sameEp}`);
   }
-  if (!ctx.deliveryDate) {
-    blockers.push(
-      'Nincs átadás-dátum (STAGE_6, ill. fallbackként a legkorábbi STAGE_7 esemény az aktuális epizódon) → a T1–T5 időablakok meg sem nyílnak.',
-    );
+  if (!ctx.deliveryDate && wantedTimepoint && wantedTimepoint !== 'T0') {
+    blockers.push('Az epizódhoz nincs megerősített vagy korábbról megőrzött OHIP-kezdőnap.');
   }
 
   // ── 4) Kitöltött timepointok ────────────────────────────────────────
@@ -128,7 +120,7 @@ async function main() {
   console.log('\nIdőablakok (a küldő az ELSŐ nyitott, még kitöltetlen timepointot választja):');
   let pending: OHIP14Timepoint | null = null;
   for (const tp of OHIP14_TIMEPOINTS) {
-    const avail = getTimepointAvailability(tp, ctx.stageCode, ctx.deliveryDate);
+    const avail = getTimepointAvailability(tp, ctx.stageCode, ctx.deliveryDate, new Date(), ctx);
     const done = completedSet.has(tp);
     const mark = done ? 'kitöltve' : avail.allowed ? 'NYITVA' : 'zárva';
     console.log(
@@ -151,8 +143,8 @@ async function main() {
   // ── 6) Cooldown ─────────────────────────────────────────────────────
   const logRes = await pool.query(
     `SELECT timepoint, sent_at, email_to FROM ohip_reminder_log
-      WHERE patient_id = $1 ORDER BY sent_at DESC LIMIT 20`,
-    [patient.id],
+      WHERE patient_id = $1 AND episode_id = $2 ORDER BY sent_at DESC LIMIT 20`,
+    [patient.id, ctx.episodeId],
   );
   console.log('\nohip_reminder_log (max 20):');
   if (logRes.rows.length === 0) console.log('  (nincs)');
@@ -175,9 +167,9 @@ async function main() {
     const outRes = await pool.query(
       `SELECT created_at, status, recipient, error_message, metadata->>'timepoint' AS timepoint
          FROM outbound_email_log
-        WHERE email_type = 'ohip_reminder' AND metadata->>'patientId' = $1
+        WHERE email_type = 'ohip_reminder' AND metadata->>'patientId' = $1 AND metadata->>'episodeId' = $2
         ORDER BY created_at DESC LIMIT 20`,
-      [patient.id],
+      [patient.id, ctx.episodeId],
     );
     console.log('\noutbound_email_log (ohip_reminder, max 20):');
     if (outRes.rows.length === 0) console.log('  (nincs)');

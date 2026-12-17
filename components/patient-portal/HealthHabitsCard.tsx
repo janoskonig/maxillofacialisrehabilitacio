@@ -1,199 +1,258 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { HeartPulse, Check } from 'lucide-react';
 import { useToast } from '@/contexts/ToastContext';
+import type { HabitAnswers, HabitEpisode } from '@/lib/portal-habits';
+import { HabitSummary } from './HabitSummary';
 
-interface Habits {
-  alkoholfogyasztas: string | null;
-  dohanyzasSzam: string | null;
-  felsoFogpotlasVan: boolean | null;
-  felsoFogpotlasElegedett: boolean | null;
-  felsoFogpotlasProblema: string | null;
-  alsoFogpotlasVan: boolean | null;
-  alsoFogpotlasElegedett: boolean | null;
-  alsoFogpotlasProblema: string | null;
-}
+type Profile = { legacy: HabitAnswers; episodes: HabitEpisode[]; readOnly: boolean };
+const url = '/api/patient-portal/health-habits';
+const episodeLabel = (episode: HabitEpisode) =>
+  `Kezelés kezdete · ${episode.openedOn} · ${episode.episodeId.slice(0, 8)}`;
 
-/**
- * „Egészségi adataim” — a beteg által önkitölthető mezők a portál Profil
- * oldalán: dohányzás, alkoholfogyasztás, meglévő fogpótlás elégedettség.
- * A kitöltéssel a nyitott emlékeztető-feladat automatikusan lezárul.
- */
 export function HealthHabitsCard() {
   const { showToast } = useToast();
-  const [habits, setHabits] = useState<Habits | null>(null);
-  const [dohanyzas, setDohanyzas] = useState('');
-  const [alkohol, setAlkohol] = useState('');
-  const [felsoElegedett, setFelsoElegedett] = useState<boolean | null>(null);
-  const [felsoProblema, setFelsoProblema] = useState('');
-  const [alsoElegedett, setAlsoElegedett] = useState<boolean | null>(null);
-  const [alsoProblema, setAlsoProblema] = useState('');
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [selected, setSelected] = useState('');
+  const [patch, setPatch] = useState<Partial<HabitAnswers>>({});
+  const [error, setError] = useState('');
+  const [conflict, setConflict] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [reload, setReload] = useState(0);
+  const request = useRef<string | null>(null);
+  const open = profile?.episodes.filter((ep) => ep.editable && !profile.readOnly) ?? [];
+  const episode = open.find((ep) => ep.episodeId === selected);
+  const answers = { ...episode?.answers, ...patch };
+  const dirty = Object.keys(patch).length > 0;
 
   useEffect(() => {
     const ac = new AbortController();
-    fetch('/api/patient-portal/health-habits', { credentials: 'include', signal: ac.signal })
-      .then(res => (res.ok ? res.json() : null))
-      .then(data => {
-        if (!data?.habits) return;
-        const h: Habits = data.habits;
-        setHabits(h);
-        setDohanyzas(h.dohanyzasSzam ?? '');
-        setAlkohol(h.alkoholfogyasztas ?? '');
-        setFelsoElegedett(h.felsoFogpotlasElegedett);
-        setFelsoProblema(h.felsoFogpotlasProblema ?? '');
-        setAlsoElegedett(h.alsoFogpotlasElegedett);
-        setAlsoProblema(h.alsoFogpotlasProblema ?? '');
+    fetch(url, { credentials: 'include', cache: 'no-store', signal: ac.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error();
+        const data: Profile = await res.json();
+        if (ac.signal.aborted) return;
+        const linked = new URLSearchParams(window.location.search).get('habitsEpisode');
+        const target = !data.readOnly && data.episodes.find((ep) => ep.editable && ep.episodeId === linked);
+        setSelected(target ? target.episodeId : '');
+        setProfile(data);
+        setError(
+          linked && !target && !data.readOnly ? 'Az emlékeztetőben szereplő kezelés már nem elérhető.' : '',
+        );
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!ac.signal.aborted) setError('Az adatokat nem sikerült betölteni.');
+      });
     return () => ac.abort();
-  }, []);
+  }, [reload]);
+
+  function reset(next: string) {
+    if (dirty && !window.confirm('Elveti a még el nem mentett válaszokat?')) return false;
+    setPatch({});
+    setConflict(false);
+    setError('');
+    request.current = null;
+    setSelected(next);
+    return true;
+  }
+
+  function edit(changes: Partial<HabitAnswers>) {
+    request.current = null;
+    setPatch((old) => ({ ...old, ...changes }));
+  }
 
   const save = async () => {
+    if (!episode || saving || !dirty || conflict) return;
     setSaving(true);
+    setError('');
     try {
-      const res = await fetch('/api/patient-portal/health-habits', {
+      request.current ??= crypto.randomUUID();
+      const response = await fetch(url, {
         method: 'PUT',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          dohanyzasSzam: dohanyzas,
-          alkoholfogyasztas: alkohol,
-          felsoFogpotlasElegedett: felsoElegedett,
-          felsoFogpotlasProblema: felsoProblema,
-          alsoFogpotlasElegedett: alsoElegedett,
-          alsoFogpotlasProblema: alsoProblema,
+          episodeId: episode.episodeId,
+          version: episode.version,
+          requestKey: request.current,
+          answers: patch,
         }),
       });
-      if (!res.ok) throw new Error('Mentés sikertelen');
-      const data = await res.json();
-      showToast(
-        data.complete
-          ? 'Köszönjük! Minden kért adatot megadott.'
-          : 'Adatai elmentve.',
-        'success'
+      const data = await response.json();
+      if (!response.ok) {
+        setConflict([401, 403, 404, 409].includes(response.status));
+        setError(data.error || 'A mentés nem sikerült.');
+        return;
+      }
+      if (data.episode?.episodeId !== episode.episodeId) throw new Error();
+      setProfile(
+        (old) =>
+          old && {
+            ...old,
+            episodes: old.episodes.map((row) => (row.episodeId === episode.episodeId ? data.episode : row)),
+          },
       );
+      request.current = null;
+      setPatch({});
+      showToast('Köszönjük! Válaszait mentettük, és kezelőorvosa ellenőrizheti őket.', 'success');
     } catch {
-      showToast('Hiba a mentés során — kérjük, próbálja újra.', 'error');
+      setError('A mentést nem sikerült megerősíteni. Próbálja újra ugyanitt.');
     } finally {
       setSaving(false);
     }
   };
 
-  const triStateButtons = (
-    value: boolean | null,
-    onChange: (v: boolean) => void,
-    groupLabel: string
-  ) => (
-    <div role="radiogroup" aria-label={groupLabel} className="flex gap-2">
-      {[
-        { v: true, label: 'Igen, elégedett vagyok' },
-        { v: false, label: 'Nem vagyok elégedett' },
-      ].map(opt => (
-        <button
-          key={String(opt.v)}
-          type="button"
-          role="radio"
-          aria-checked={value === opt.v}
-          onClick={() => onChange(opt.v)}
-          className={`flex-1 px-3 py-3 rounded-lg text-sm font-medium border transition-colors ${
-            value === opt.v
-              ? 'border-medical-primary bg-medical-primary/5 ring-1 ring-medical-primary text-gray-900 dark:text-gray-100'
-              : 'border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:border-medical-primary/60'
-          }`}
-        >
-          {opt.label}
-        </button>
-      ))}
-    </div>
-  );
-
   return (
-    <div id="health-habits" tabIndex={-1} className="scroll-mt-28 bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-800 p-4 sm:p-6">
-      <h2 className="text-base sm:text-lg font-semibold text-gray-900 dark:text-gray-100 mb-1 flex items-center gap-2">
-        <HeartPulse className="w-5 h-5 text-medical-primary" aria-hidden="true" />
+    <section
+      id="health-habits"
+      tabIndex={-1}
+      className="scroll-mt-28 space-y-4 rounded-lg border border-gray-200 bg-white p-4 sm:p-6 dark:border-gray-800 dark:bg-gray-900"
+    >
+      <h2 className="flex items-center gap-2 text-base font-semibold sm:text-lg">
+        <HeartPulse className="h-5 w-5 text-medical-primary" aria-hidden="true" />
         Egészségi adataim
       </h2>
-      <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 mb-4">
-        Ezeket az adatokat Ön tudja a legpontosabban megadni — a kezelés eredményességének
-        értékeléséhez szükségesek.
-      </p>
-
-      <div className="space-y-4">
-        <div>
-          <label htmlFor="habit-dohanyzas" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+      {!profile && !error && <p role="status">Adatok betöltése…</p>}
+      {profile &&
+        (!open.length ? (
+          <p className="text-sm">
+            {profile.readOnly
+              ? 'A beteg nevében csak az adatok megtekintése lehetséges.'
+              : 'Új válasz aktív kezeléshez adható meg.'}
+          </p>
+        ) : (
+          <label className="block text-sm font-medium">
+            Melyik kezeléséhez adja meg a válaszokat?
+            <select
+              className="form-input mt-1 w-full"
+              disabled={saving}
+              value={selected}
+              onChange={(e) => reset(e.target.value)}
+            >
+              <option value="">Válasszon aktív kezelést</option>
+              {open.map((ep) => (
+                <option key={ep.episodeId} value={ep.episodeId}>
+                  {episodeLabel(ep)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+      {episode && (
+        <fieldset disabled={saving || conflict} className="min-w-0 space-y-4">
+          <legend className="text-sm">
+            Válaszait a kezelőorvosa ellenőrizheti. Az üresen hagyott mezőkben megmarad a korábbi válasza.
+          </legend>
+          {episode.submittedAt && (
+            <p className="text-xs">
+              Utolsó beküldés ·{' '}
+              {new Date(episode.submittedAt).toLocaleString('hu-HU', { timeZone: 'Europe/Budapest' })}
+            </p>
+          )}
+          <label className="block text-sm font-medium">
             Dohányzik? Ha igen, mennyit?
+            <input
+              id="habit-dohanyzas"
+              value={answers.dohanyzasSzam ?? ''}
+              maxLength={500}
+              onChange={(e) => edit({ dohanyzasSzam: e.target.value })}
+              className="form-input mt-1 w-full"
+              placeholder="Például napi 10 szál vagy nem dohányzom"
+            />
           </label>
-          <input
-            id="habit-dohanyzas"
-            value={dohanyzas}
-            onChange={e => setDohanyzas(e.target.value)}
-            className="form-input w-full"
-            placeholder="Pl.: nem dohányzom / napi 10 szál"
-          />
-        </div>
-        <div>
-          <label htmlFor="habit-alkohol" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+          <label className="block text-sm font-medium">
             Fogyaszt alkoholt? Ha igen, milyen gyakran?
+            <input
+              id="habit-alkohol"
+              value={answers.alkoholfogyasztas ?? ''}
+              maxLength={500}
+              onChange={(e) => edit({ alkoholfogyasztas: e.target.value })}
+              className="form-input mt-1 w-full"
+              placeholder="Például hetente vagy nem fogyasztok"
+            />
           </label>
-          <input
-            id="habit-alkohol"
-            value={alkohol}
-            onChange={e => setAlkohol(e.target.value)}
-            className="form-input w-full"
-            placeholder="Pl.: nem fogyasztok / alkalmanként, hetente"
-          />
+          {(['felso', 'also'] as const).map((jaw) => {
+            if (episode[`${jaw}FogpotlasVan`] !== true) return null;
+            const key = `${jaw}FogpotlasElegedett` as const;
+            const problem = `${jaw}FogpotlasProblema` as const;
+            return (
+              <fieldset key={jaw}>
+                <legend className="mb-2 text-sm font-medium">
+                  Elégedett a{jaw === 'felso' ? ' felső' : 'z alsó'} fogpótlásával?
+                </legend>
+                <div className="flex flex-wrap gap-3 text-sm">
+                  {[true, false].map((choice) => (
+                    <label key={String(choice)} className="cursor-pointer rounded-lg border p-3">
+                      <input
+                        type="radio"
+                        name={key}
+                        className="mr-2"
+                        checked={answers[key] === choice}
+                        onChange={() => edit({ [key]: choice, ...(choice ? { [problem]: null } : {}) })}
+                      />
+                      {choice ? 'Igen, elégedett vagyok' : 'Nem vagyok elégedett'}
+                    </label>
+                  ))}
+                </div>
+                {answers[key] === false && (
+                  <textarea
+                    maxLength={500}
+                    value={answers[problem] ?? ''}
+                    onChange={(e) => edit({ [problem]: e.target.value })}
+                    className="form-input mt-2 w-full"
+                    rows={2}
+                    placeholder="Ha szeretné, röviden írja le a problémát."
+                    aria-label={
+                      jaw === 'felso' ? 'Probléma a felső fogpótlással' : 'Probléma az alsó fogpótlással'
+                    }
+                  />
+                )}
+              </fieldset>
+            );
+          })}
+          <button
+            type="button"
+            onClick={save}
+            disabled={!dirty}
+            className="btn-primary flex w-full items-center justify-center gap-2 px-5 py-2.5 disabled:opacity-60 sm:w-auto"
+          >
+            <Check className="h-4 w-4" aria-hidden="true" />
+            {saving ? 'Mentés…' : 'Válaszaim mentése'}
+          </button>
+        </fieldset>
+      )}
+      {error && (
+        <div role="alert" className="text-sm text-red-700 dark:text-red-300">
+          <p>{error}</p>
+          <button
+            type="button"
+            className="underline"
+            onClick={() => {
+              if (reset('')) {
+                setProfile(null);
+                setReload((v) => v + 1);
+              }
+            }}
+          >
+            Adatok frissítése
+          </button>
         </div>
-
-        {habits?.felsoFogpotlasVan === true && (
-          <div>
-            <p className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-              Elégedett a felső fogpótlásával?
-            </p>
-            {triStateButtons(felsoElegedett, setFelsoElegedett, 'Felső fogpótlás elégedettség')}
-            {felsoElegedett === false && (
-              <textarea
-                value={felsoProblema}
-                onChange={e => setFelsoProblema(e.target.value)}
-                className="form-input w-full mt-2"
-                rows={2}
-                placeholder="Ha szeretné, írja le röviden a problémát..."
-                aria-label="Felső fogpótlás — probléma leírása"
-              />
-            )}
-          </div>
-        )}
-
-        {habits?.alsoFogpotlasVan === true && (
-          <div>
-            <p className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-              Elégedett az alsó fogpótlásával?
-            </p>
-            {triStateButtons(alsoElegedett, setAlsoElegedett, 'Alsó fogpótlás elégedettség')}
-            {alsoElegedett === false && (
-              <textarea
-                value={alsoProblema}
-                onChange={e => setAlsoProblema(e.target.value)}
-                className="form-input w-full mt-2"
-                rows={2}
-                placeholder="Ha szeretné, írja le röviden a problémát..."
-                aria-label="Alsó fogpótlás — probléma leírása"
-              />
-            )}
-          </div>
-        )}
-
-        <button
-          type="button"
-          onClick={save}
-          disabled={saving}
-          className="btn-primary w-full sm:w-auto px-5 py-2.5 flex items-center justify-center gap-2 disabled:opacity-60"
-        >
-          <Check className="w-4 h-4" aria-hidden="true" />
-          {saving ? 'Mentés...' : 'Adataim mentése'}
-        </button>
-      </div>
-    </div>
+      )}
+      {profile?.episodes
+        .filter((ep) => ep.answers && (!ep.editable || profile.readOnly))
+        .map((ep) => (
+          <details key={ep.episodeId} className="border-t pt-3 text-sm">
+            <summary className="cursor-pointer">{episodeLabel(ep)} · utolsó válaszok</summary>
+            <HabitSummary answers={ep.answers!} />
+          </details>
+        ))}
+      {profile && Object.values(profile.legacy).some((v) => v != null && v !== '') && (
+        <details className="border-t pt-3 text-sm">
+          <summary className="cursor-pointer">Korábbi kartonadatok · csak olvasható</summary>
+          <HabitSummary answers={profile.legacy} />
+        </details>
+      )}
+    </section>
   );
 }

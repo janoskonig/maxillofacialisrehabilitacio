@@ -3,7 +3,7 @@ import { getDbPool } from '@/lib/db';
 import { roleHandler } from '@/lib/api/route-handler';
 import { logActivity } from '@/lib/activity';
 import {
-  createOpenEpisodeWithInitialStageZero,
+  createOpenEpisodeWithInitialStageZero, EpisodeAlreadyOpen,
   EPISODE_REASON_VALUES,
 } from '@/lib/patient-episode-create';
 import { isDeceasedPatientEpisodeError } from '@/lib/patient-death-care';
@@ -12,7 +12,7 @@ import { isDeceasedPatientEpisodeError } from '@/lib/patient-death-care';
  * Új ellátási epizód (ugyanaz, mint POST /api/patients/[id]/episodes).
  * POST /api/patients/[id]/stages/new-episode
  * Body: { reason?, chiefComplaint?, caseTitle?, notes?, parentEpisodeId?, triggerType?, treatmentTypeId? }
- * Ha reason/chiefComplaint hiányzik: anamnesis + notes alapú feltöltés (API-kompatibilitás).
+ * Hiányzó klinikai adatot csak a vizsgálatkor kell felvenni.
  */
 export const dynamic = 'force-dynamic';
 
@@ -35,28 +35,9 @@ export const POST = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász']
   const body = await req.json();
 
   const allowedReasons = new Set<string>(EPISODE_REASON_VALUES);
-  let reason = body.reason as string | undefined;
-  let chiefComplaint = (body.chiefComplaint as string)?.trim?.() || '';
-
-  const anamnesis = await pool.query(
-    `SELECT kezelesre_erkezes_indoka as reason FROM patient_anamnesis WHERE patient_id = $1`,
-    [patientId],
-  );
-  const anReason = anamnesis.rows[0]?.reason as string | undefined;
-
-  if (!reason || !allowedReasons.has(reason)) {
-    const r = anReason?.trim?.();
-    if (r && allowedReasons.has(r)) {
-      reason = r;
-    } else {
-      return NextResponse.json({ error: 'A kezelés megkezdéséhez válaszd ki annak indokát.' }, { status: 400 });
-    }
-  }
-
-  if (!chiefComplaint) {
-    const fromNotes = (body.notes as string)?.trim?.();
-    chiefComplaint = fromNotes || 'Új ellátási epizód (API)';
-  }
+  const reason = typeof body.reason==='string' ? body.reason.trim() || null : null;
+  const chiefComplaint = typeof body.chiefComplaint==='string' ? body.chiefComplaint.trim() || null : null;
+  if (reason && !allowedReasons.has(reason)) return NextResponse.json({error:'Érvénytelen kezelési indok.'},{status:400});
 
   const caseTitle = (body.caseTitle as string)?.trim?.() || null;
   const parentEpisodeId = (body.parentEpisodeId as string) || null;
@@ -91,7 +72,7 @@ export const POST = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász']
       { status: 201 },
     );
   } catch (error) {
-    if (isDeceasedPatientEpisodeError(error)) {
+    if (error instanceof EpisodeAlreadyOpen || isDeceasedPatientEpisodeError(error)) {
       return NextResponse.json(
         { error: error.message, code: error.code },
         { status: 409 },

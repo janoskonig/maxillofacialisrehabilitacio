@@ -54,6 +54,8 @@ export interface SurgeryEntry {
 export interface PatientChart {
   patientId: string;
   legacyView?: boolean;
+  episodeOnly?: boolean;
+  priorExams?: ChartExam[];
   editable: boolean;
   expected: string;
   reason: string | null;

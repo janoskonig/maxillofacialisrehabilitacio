@@ -227,6 +227,11 @@ function queueDigestEntry(
   digests.set(key, bucket);
 }
 
+// Other workflows use missing_data too, including episode-specific OHIP follow-up.
+// Older data-completeness tasks may have no source.
+const staffDataTasks = `task_type = 'missing_data' AND assignee_kind = 'staff'
+  AND (metadata->>'source' IS NULL OR metadata->>'source' IN ('missing_data_reminder', 'missing_data_no_owner'))`;
+
 export async function sendMissingDataReminders(): Promise<MissingDataReminderResult> {
   const pool = getDbPool();
   const result: MissingDataReminderResult = {
@@ -262,7 +267,7 @@ export async function sendMissingDataReminders(): Promise<MissingDataReminderRes
     const closed = await pool.query(
       `UPDATE user_tasks
           SET status = 'done', completed_at = NOW()
-        WHERE task_type = 'missing_data'
+        WHERE ${staffDataTasks}
           AND status = 'open'
           AND patient_id = ANY($1::uuid[])`,
       [completeIds]
@@ -572,7 +577,7 @@ async function closeRoleTasks(
   const res = await pool.query(
     `UPDATE user_tasks
         SET status = 'done', completed_at = NOW()
-      WHERE task_type = 'missing_data'
+      WHERE ${staffDataTasks}
         AND status = 'open'
         AND patient_id = $1
         AND metadata->>'role' = $2`,
@@ -663,7 +668,7 @@ export async function reconcileMissingDataTasks(patientId: string): Promise<numb
   const closed = await pool.query(
     `UPDATE user_tasks
         SET status = 'done', completed_at = NOW()
-      WHERE task_type = 'missing_data'
+      WHERE ${staffDataTasks}
         AND status = 'open'
         AND patient_id = $1`,
     [patientId],
@@ -732,7 +737,7 @@ async function flagNoOwner(
   for (const admin of admins) {
     const existing = await pool.query(
       `SELECT 1 FROM user_tasks
-        WHERE task_type = 'missing_data'
+        WHERE ${staffDataTasks}
           AND status = 'open'
           AND patient_id = $1
           AND assignee_user_id = $2
@@ -830,7 +835,7 @@ async function ensureMissingDataTask(
 ): Promise<boolean> {
   const existing = await pool.query(
     `SELECT 1 FROM user_tasks
-      WHERE task_type = 'missing_data'
+      WHERE ${staffDataTasks}
         AND status = 'open'
         AND patient_id = $1
         AND assignee_user_id = $2

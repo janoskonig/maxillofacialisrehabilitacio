@@ -13,11 +13,13 @@ import { getCurrentUser, type AuthUser } from '@/lib/auth';
 import type { Patient, PatientStageEntry } from '@/lib/types';
 import { canNavigateAway } from '@/hooks/useUnsavedNavigation';
 import { AppShell, type BeforeLeave } from '@/components/layout/AppShell';
+import { PatientExports } from '@/components/patient-chart/PatientExports';
 import { PatientHeaderBar } from '@/components/PatientHeaderBar';
 import { PatientOverviewTab } from '@/components/PatientOverviewTab';
 import { treatmentPlannerHref, treatmentWorkspaceHref } from '@/lib/treatment-workspace';
 import { PatientTabsNav, type PatientProfileTabId } from '@/components/PatientTabsNav';
-import { episodeAnamnesisHref, episodeOverviewHref } from '@/lib/episode-overview';
+import { isOhip14Timepoint } from '@/lib/types/ohip14';
+import { episodeAnamnesisHref, episodeOhipHref, episodeOverviewHref, newReviewHref } from '@/lib/episode-overview';
 
 const PatientForm = dynamic(() => import('@/components/PatientForm').then(m => m.PatientForm), {
   loading: () => <p role="status" className="py-4">Űrlap betöltése…</p>,
@@ -41,6 +43,11 @@ const LEGACY_TAB_MAP: Record<string, TabType> = {
   alapadatok: 'torzsadatok',
   torzsadatok: 'torzsadatok',
   anamnezis: 'anamnezis',
+  anamnesis: 'anamnezis',
+  beutalo: 'anamnezis',
+  betegvizsgalat: 'anamnezis',
+  fogazat: 'anamnezis',
+  ohip14: 'anamnezis',
   adminisztracio: 'adminisztracio',
   documents: 'adminisztracio',
   konzilium: 'kommunikacio',
@@ -60,6 +67,7 @@ const STAGES_REDIRECT_SECTIONS = new Set(['section-idopont', 'section-stadium'])
 const SECTION_TAB_MAP: Record<string, TabType> = {
   'section-alapadatok': 'torzsadatok',
   'section-szemelyes': 'torzsadatok',
+  'adatfelulvizsgalat': 'anamnezis',
   'section-beutalo': 'anamnezis',
   'section-anamnezis': 'anamnezis',
   'section-betegvizsgalat': 'anamnezis',
@@ -202,7 +210,14 @@ function PatientView() {
     if (!resolved) resolved = 'attekintes';
     if (!VALID_TABS.includes(resolved)) return;
     if(resolved==='anamnezis'&&userRole!=='technikus'){
-      router.replace(episodeAnamnesisHref(patientId,episodeContextId));
+      const reviewId=searchParams.get('clinicalReviewId');
+      if (hash === 'section-ohip14' || tabParam === 'ohip14') {
+        const tp = searchParams.get('timepoint');
+        router.replace(episodeOhipHref(patientId, episodeContextId, isOhip14Timepoint(tp) ? tp : undefined));
+      } else {
+        router.replace(reviewId ? episodeAnamnesisHref(patientId,episodeContextId,reviewId)
+          : newReviewHref(patientId,episodeContextId,appointmentId));
+      }
       return;
     }
     setActiveTab(resolved);
@@ -259,7 +274,7 @@ function PatientView() {
     if (await canLeave()) router.push(href);
   }, [router, canLeave]);
   const handleTabChange = useCallback(async (tab: TabType) => {
-    if (tab === 'anamnezis') { navigate(episodeAnamnesisHref(patientId,episodeContextId)); return; }
+    if (tab === 'anamnezis') { navigate(newReviewHref(patientId,episodeContextId,appointmentId)); return; }
     if (tab === activeTab || !await canLeave()) return;
     const params = new URLSearchParams(searchParams.toString());
     params.set('tab',tab);
@@ -267,7 +282,7 @@ function PatientView() {
     params.delete('neak');
     router.push(`/patients/${patientId}/view?${params}`, { scroll: false });
     window.scrollTo({ top: 0 });
-  }, [activeTab, canLeave, navigate, searchParams, router, patientId, episodeContextId]);
+  }, [activeTab, canLeave, navigate, searchParams, router, patientId, episodeContextId, appointmentId]);
 
   const isSchedulingRole =
     userRole === 'admin' || userRole === 'beutalo_orvos' || userRole === 'fogpótlástanász';
@@ -333,6 +348,7 @@ function PatientView() {
         onGoToScheduling={openScheduling}
       />
 
+      {isSchedulingRole && !authenticatedUser?.restrictedView && <PatientExports patientId={patientId} />}
       {selectedAppointment && time && (
         <Link href={calendarVisitHref(selectedAppointment)} prefetch={false}
           className="group inline-flex min-h-11 items-center gap-2 text-sm text-medical-primary font-semibold">

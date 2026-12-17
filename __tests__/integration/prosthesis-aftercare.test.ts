@@ -24,6 +24,7 @@ afterEach(async () => {
     await db.query('DELETE FROM episode_prosthesis_goals WHERE patient_id=ANY($1::uuid[])',[patients]);
     await db.query('DELETE FROM prosthesis_repair_cases WHERE patient_id=ANY($1::uuid[])',[patients]);
     await db.query('DELETE FROM clinical_dental_states WHERE patient_id=ANY($1::uuid[])',[patients]);
+    await db.query('DELETE FROM prosthesis_plan_versions WHERE patient_id=ANY($1::uuid[])',[patients]);
     await db.query('DELETE FROM prosthesis_clinical_events WHERE patient_id=ANY($1::uuid[])',[patients]);
     await db.query('DELETE FROM prosthesis_episode_links WHERE episode_id IN (SELECT id FROM patient_episodes WHERE patient_id=ANY($1::uuid[]))',[patients]);
     await db.query('DELETE FROM episode_work_phases WHERE episode_id IN (SELECT id FROM patient_episodes WHERE patient_id=ANY($1::uuid[]) AND parent_episode_id IS NOT NULL)',[patients]);

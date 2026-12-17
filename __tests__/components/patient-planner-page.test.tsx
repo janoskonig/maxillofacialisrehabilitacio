@@ -82,7 +82,7 @@ describe('Patient planner page', () => {
     expect(screen.getByRole('button', { name: '26 · Gyökércsúcsi elváltozás' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '45 · Implantátum' })).toBeInTheDocument();
     expect(screen.getByText(/Helye ellenőrzendő/)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Betegvizsgálat' })).toHaveAttribute('href', '/patients/patient/anamnesis?episodeId=upper#adatfelulvizsgalat');
+    expect(screen.getByRole('link', { name: 'Betegvizsgálat' })).toHaveAttribute('href', '/patients/patient/episodes?episodeId=upper&newReview=1#adatfelulvizsgalat');
     fireEvent.click(screen.getByRole('button', { name: 'Vissza' }));
     fireEvent.click(screen.getByRole('button', { name: /Vázpróba.*60 perc/, pressed: false }));
     await screen.findByRole('button', { name: 'Időpont foglalása' });

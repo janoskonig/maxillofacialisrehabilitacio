@@ -71,9 +71,9 @@ export const POST = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász']
     const updateResult = await client.query(
       `UPDATE patient_episodes
        SET stage_version = stage_version + 1
-       WHERE id = $1 AND stage_version = $2
+       WHERE id = $1 AND stage_version = $2 AND status='open' AND reason=$3
        RETURNING stage_version`,
-      [episodeId, ep.stage_version]
+      [episodeId, ep.stage_version,ep.reason]
     );
 
     if (updateResult.rows.length === 0) {

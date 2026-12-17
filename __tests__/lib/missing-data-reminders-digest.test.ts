@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { sendMissingDataReminders } from '@/lib/missing-data-reminders';
+import { reconcileMissingDataTasks, sendMissingDataReminders } from '@/lib/missing-data-reminders';
 import type { MissingItem } from '@/lib/patient-data-completeness';
 
 /**
@@ -130,6 +130,24 @@ beforeEach(() => {
 });
 
 describe('sendMissingDataReminders — összesített (digest) küldés', () => {
+  it('az OHIP-eszkaláció nem zárható le vagy számítható be adatpótlási feladatként', async () => {
+    getPatientDataCompleteness.mockResolvedValue({
+      patients: [patientRow('p1', 'Teljes', []), patientRow('p2', 'Hiányos', [clinical('taj')])],
+    });
+    installDb({ kezeloFor: ['p2'] });
+    await sendMissingDataReminders();
+    await reconcileMissingDataTasks('p1');
+    const taskQueries = query.mock.calls.map(([sql]) => sql as string)
+      .filter(sql => /UPDATE user_tasks|SELECT 1 FROM user_tasks/.test(sql));
+    expect(taskQueries.some(sql => sql.includes('ANY($1::uuid[])'))).toBe(true);
+    expect(taskQueries.some(sql => sql.includes('SELECT 1 FROM user_tasks'))).toBe(true);
+    expect(taskQueries.at(-1)).toContain('patient_id = $1');
+    for (const sql of taskQueries) {
+      expect(sql).toContain("assignee_kind = 'staff'");
+      expect(sql).toContain("metadata->>'source' IN ('missing_data_reminder', 'missing_data_no_owner')");
+    }
+  });
+
   it('a személyes összefoglalóba került emlékeztetőről nem küld második adminértesítést', async () => {
     getPatientDataCompleteness.mockResolvedValue({
       patients: [patientRow('p1', 'Beteg', [clinical('taj')])],

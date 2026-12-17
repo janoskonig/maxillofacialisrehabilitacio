@@ -51,6 +51,23 @@ it('staff OHIP responses remain editable through a failed write and lock only af
   expect(writes).toBe(2);
 });
 
+it('never silently substitutes the next window for an expired staff OHIP task', async () => {
+  window.history.replaceState({}, '', '/patients/p/anamnesis?episodeId=closed&timepoint=T1#section-ohip14');
+  try {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      context: { activeEpisodeId: 'closed', episodeStatus: 'closed', deliveryDate: new Date(Date.now() - 45 * 86400000) },
+      responses: [],
+    })));
+    render(<OHIP14Section patientId="p" episodeId="closed" />);
+    expect(await screen.findByText(/hivatkozott OHIP-14 kérdőív már nem aktuális/)).toBeVisible();
+    expect(screen.queryByText('Soha')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /T2/ }));
+    expect(screen.getAllByText('Soha')).toHaveLength(14);
+  } finally {
+    window.history.replaceState({}, '', '/');
+  }
+});
+
 it('explains why a pre-delivery questionnaire is unavailable', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({
     context: { activeEpisodeId: 'episode', stageCode: 'STAGE_5', deliveryDate: null }, responses: [],
@@ -103,4 +120,36 @@ it('opening the chooser does not submit the chart and retry includes only failed
   expect(requests[2].get('description')).toBe('Leírás');
   expect(requests[2].get('tags')).toBe('["Egyéb"]');
   expect(onSubmit).not.toHaveBeenCalled();
+});
+
+it('separates clinical closure and OHIP follow-up, requiring justification before a manual date change', async () => {
+  let confirmed = false;
+  const fetch = vi.fn(async (_url, init) => {
+    if (init?.method === 'POST') {
+      expect(JSON.parse(init.body)).toEqual({ episodeId: 'closed', deliveryDate: '2025-04-04', revision: 'v1', overrideReason: 'Átadási lap.' });
+      confirmed = true;
+      return Response.json({ anchor: { episodeId: 'closed' } });
+    }
+    return Response.json({
+      context: {
+        activeEpisodeId: 'closed', episodeStatus: 'closed', canConfirm: true, isRepair: false, deceased: false,
+        anchor: { status: confirmed ? 'confirmed' : 'ready', revision: 'v1', suggestedDate: '2025-04-03',
+          deliveryDate: confirmed ? '2025-04-04' : null, devices: [] },
+        deliveryDate: confirmed ? '2025-04-04' : null,
+      }, responses: [],
+    });
+  });
+  vi.stubGlobal('fetch', fetch);
+  render(<OHIP14Section patientId="p" episodeId="closed" />);
+  const button = await screen.findByRole('button', { name: 'Kezdőnap megerősítése' });
+  expect(screen.getByText('Lezárt')).toBeInTheDocument();
+  expect(screen.getByText('Megerősítésre vár')).toBeInTheDocument();
+  expect(screen.queryByText('Soha')).toBeNull();
+  fireEvent.change(screen.getByLabelText('Az utánkövetés kezdőnapja'), { target: { value: '2025-04-04' } });
+  expect(button).toBeDisabled();
+  fireEvent.change(screen.getByLabelText(/Orvosi indoklás/), { target: { value: 'Átadási lap.' } });
+  fireEvent.click(button);
+  expect(await screen.findByText('T1–T5 közös kezdőnapja')).toBeInTheDocument();
+  expect(screen.queryByText('Kezdőnap megerősítése')).toBeNull();
+  expect(screen.getAllByText('Soha')).toHaveLength(14);
 });

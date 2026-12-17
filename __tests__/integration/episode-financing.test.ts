@@ -17,6 +17,7 @@ const patients:string[]=[];
 afterEach(async()=>{
   const db=getDbPool();
   for(const id of patients){
+    await db.query('DELETE FROM clinical_episode_closures WHERE episode_id IN (SELECT id FROM patient_episodes WHERE patient_id=$1)',[id]);
     for(const table of ['clinical_document_packages','episode_financing_events','prosthesis_plan_versions','episode_prosthesis_goals','clinical_followup_tasks','prosthesis_repair_cases','clinical_dental_states','prosthesis_clinical_events','patient_documents'])await db.query(`DELETE FROM ${table} WHERE patient_id=$1`,[id]);
     await db.query('DELETE FROM prosthesis_episode_links WHERE prosthesis_id IN(SELECT id FROM prostheses WHERE patient_id=$1)',[id]);
     await db.query('DELETE FROM prostheses WHERE patient_id=$1',[id]);
@@ -27,6 +28,7 @@ afterEach(async()=>{
 async function setup(){
   const doctor=await createTestUser(undefined,{role:'admin'}),patient=await createTestPatient();patients.push(patient.id);
   const parent=await createTestEpisode(undefined,patient.id);
+  await getDbPool().query("UPDATE patient_episodes SET opened_at='2026-01-01 09:00+01' WHERE id=$1",[parent.id]);
   const run=(input:Record<string,unknown>)=>executeClinicalCommand(patient.id,doctor.id,clinicalCommandSchema.parse({requestKey:crypto.randomUUID(),occurredOn:'2026-01-01',source:'Korabeli karton',...input}));
   const device=await run({action:'register',episodeId:parent.id,jaw:'felso',role:'definitive',origin:'local',prosthesisType:'removable',label:'Felső végleges'});
   const episode={id:(await getDbPool().query('SELECT episode_id FROM prostheses WHERE id=$1',[device.id])).rows[0].episode_id as string};
@@ -131,6 +133,9 @@ describe('Episode financing with clinical plan changes',()=>{
   it('records repair financing in its own episode for the same durable appliance, preserving construction funding',async()=>{
     const s=await setup();await s.finance();
     await s.run({action:'milestone',prosthesisId:s.device.id,milestone:'delivered',occurredOn:'2026-02-01'});
+    const {revision}=(await loadClinicalWorkspace(s.patient.id)).closurePreviews[s.episode.id];
+    await s.run({action:'close_episode',revision,episodeId:s.episode.id,occurredOn:'2026-09-02',confirmed:true,outcome:'full',
+      goals:[{kind:'construction',id:s.device.id,fulfilled:true}]});
     const repair=await s.run({action:'repair',prosthesisId:s.device.id,baselineStateId:s.base.id,reason:'Törés',plan:'Javítás',occurredOn:'2026-10-01'});
     const ep=(await getDbPool().query('SELECT episode_id FROM prosthesis_repair_cases WHERE id=$1',[repair.id])).rows[0].episode_id;
     expect((await loadEpisodeFinancing(getDbPool(),ep,null)).current.event).toBeNull();

@@ -50,7 +50,7 @@ export interface OhipFunnelDoctorRow {
 
 export interface OhipFunnelReport {
   computedAt: string;
-  /** Nyitott epizódú betegek száma (a tölcsér alappopulációja). */
+  /** Klinikai vagy OHIP-követés alatt álló betegek száma (a tölcsér alappopulációja). */
   totalPatients: number;
   /** E-mail cím nélküli betegek — őket az e-mail emlékeztető nem éri el. */
   withoutEmail: number;
@@ -93,15 +93,20 @@ export async function getOhipFunnelReport(): Promise<OhipFunnelReport> {
     SELECT
       p.id AS patient_id,
       p.email,
-      pe.id AS open_episode_id,
+      pe.id AS episode_id,
       COALESCE(u.doktor_neve, NULLIF(TRIM(p.kezeleoorvos), ''), 'Nincs kezelőorvos') AS doctor
     FROM patients p
-    JOIN patient_episodes pe ON pe.patient_id = p.id AND pe.status = 'open'
+    JOIN patient_episodes pe ON pe.patient_id = p.id
+    LEFT JOIN ohip14_episode_anchors a ON a.episode_id=pe.id
     LEFT JOIN users u ON u.id = p.kezeleoorvos_user_id
+    WHERE p.halal_datum IS NULL AND (pe.status='open' OR a.episode_id IS NOT NULL)
+      AND (a.episode_id IS NOT NULL
+        OR NOT EXISTS (SELECT 1 FROM prosthesis_episode_links WHERE episode_id=pe.id AND purpose='repair')
+        OR EXISTS (SELECT 1 FROM prosthesis_episode_links WHERE episode_id=pe.id AND purpose='construction'))
     ORDER BY p.id
   `);
 
-  const patientIds = patientsRes.rows.map((r: any) => r.patient_id);
+  const patientIds = Array.from(new Set(patientsRes.rows.map(r => r.patient_id)));
 
   const emptyTimepointRow = (tp: OHIP14Timepoint): OhipFunnelTimepointRow => ({
     timepoint: tp,
@@ -117,41 +122,30 @@ export async function getOhipFunnelReport(): Promise<OhipFunnelReport> {
 
   const report: OhipFunnelReport = {
     computedAt: now.toISOString(),
-    totalPatients: patientsRes.rows.length,
-    withoutEmail: patientsRes.rows.filter((r: any) => !r.email || r.email.trim() === '').length,
+    totalPatients: patientIds.length,
+    withoutEmail: new Set(patientsRes.rows.filter(r => !r.email?.trim()).map(r => r.patient_id)).size,
     timepoints: ALL_TIMEPOINTS.map(emptyTimepointRow),
     byDoctor: [],
   };
   if (patientIds.length === 0) return report;
 
-  // Kitöltött válaszok betegenként/epizódonként/időpontonként.
-  const completedRes = await pool.query(
-    `SELECT patient_id, episode_id, timepoint FROM ohip14_responses
-     WHERE patient_id = ANY($1)`,
-    [patientIds]
-  );
-  const completedKey = new Set(
-    completedRes.rows.map((r: any) => `${r.patient_id}|${r.episode_id}|${r.timepoint}`)
-  );
-
   // Emlékeztető-darabszám betegenként/időpontonként.
   const remindersRes = await pool.query(
-    `SELECT patient_id, timepoint, count(*)::int AS c FROM ohip_reminder_log
+    `SELECT patient_id, episode_id, timepoint, count(*)::int AS c FROM ohip_reminder_log
      WHERE patient_id = ANY($1)
-     GROUP BY patient_id, timepoint`,
+     GROUP BY patient_id, episode_id, timepoint`,
     [patientIds]
   );
   const reminderCount = new Map<string, number>(
-    remindersRes.rows.map((r: any) => [`${r.patient_id}|${r.timepoint}`, r.c])
+    remindersRes.rows.map((r: any) => [`${r.patient_id}|${r.episode_id}|${r.timepoint}`, r.c])
   );
 
   const tpRowByCode = new Map(report.timepoints.map(row => [row.timepoint, row]));
   const doctorAgg = new Map<string, OhipFunnelDoctorRow>();
 
   for (const row of patientsRes.rows) {
-    const { patient_id, open_episode_id, doctor } = row;
-    const ohipCtx = await getOhipPatientContext(pool, patient_id);
-    const episodeId = ohipCtx.episodeId ?? open_episode_id;
+    const { patient_id, episode_id: episodeId, doctor } = row;
+    const ohipCtx = await getOhipPatientContext(pool, patient_id, episodeId);
 
     let doctorRow = doctorAgg.get(doctor);
     if (!doctorRow) {
@@ -160,8 +154,8 @@ export async function getOhipFunnelReport(): Promise<OhipFunnelReport> {
     }
 
     for (const tp of ALL_TIMEPOINTS) {
-      const isCompleted = completedKey.has(`${patient_id}|${episodeId}|${tp}`);
-      const avail = getTimepointAvailability(tp, ohipCtx.stageCode, ohipCtx.deliveryDate, now);
+      const isCompleted = ohipCtx.completed.includes(tp);
+      const avail = getTimepointAvailability(tp, ohipCtx.stageCode, ohipCtx.deliveryDate, now, ohipCtx);
       const status = classifyTimepointStatus(tp, isCompleted, avail, now);
 
       const tpRow = tpRowByCode.get(tp)!;
@@ -171,7 +165,7 @@ export async function getOhipFunnelReport(): Promise<OhipFunnelReport> {
       } else if (status === 'pending_open') {
         tpRow.pendingOpen++;
         doctorRow.pendingOpen++;
-        const reminders = reminderCount.get(`${patient_id}|${tp}`) ?? 0;
+        const reminders = reminderCount.get(`${patient_id}|${episodeId}|${tp}`) ?? 0;
         if (reminders > 0) tpRow.reminded++;
         if (reminders >= OHIP_ESCALATION_AFTER) tpRow.escalated++;
       } else if (status === 'missed') {

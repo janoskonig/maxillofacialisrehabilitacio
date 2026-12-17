@@ -1,4 +1,5 @@
 import { Patient } from './types';
+import { patientFormFields } from './patient-chart/form-scope';
 
 // Sentry import (conditional, only if enabled)
 let Sentry: typeof import('@sentry/nextjs') | null = null;
@@ -302,7 +303,7 @@ export async function savePatient(
         method,
         headers,
         credentials: "include",
-        body: JSON.stringify(patient),
+        body: JSON.stringify(patientFormFields(patient, options?.scope)),
       },
       60000,
       options?.signal

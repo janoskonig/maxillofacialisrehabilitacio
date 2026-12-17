@@ -257,6 +257,11 @@ export const PATCH = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const active=await client.query("SELECT id FROM patient_episodes WHERE id=$1 AND status='open' FOR UPDATE",[episodeId]);
+    if(!active.rows.length){
+      await client.query('ROLLBACK');
+      return NextResponse.json({error:'Csak az aktív epizód módosítható.'},{status:409});
+    }
     const newProviderId = providerChanged && assignedProviderId ? String(assignedProviderId) : null;
     if (newProviderId) {
       // Az orvos létezését az UPDATE ELŐTT ellenőrizzük — különben az FK-sértés
@@ -408,6 +413,11 @@ async function handleAddPathway(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const active=await client.query("SELECT id FROM patient_episodes WHERE id=$1 AND status='open' FOR UPDATE",[episodeId]);
+    if(!active.rows.length){
+      await client.query('ROLLBACK');
+      return NextResponse.json({error:'Csak az aktív epizód módosítható.'},{status:409});
+    }
 
     const ordRow = await client.query(
       `SELECT COALESCE(MAX(ordinal), -1) + 1 as next_ord FROM episode_pathways WHERE episode_id = $1`,
@@ -589,6 +599,11 @@ async function handleRemovePathway(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const active=await client.query("SELECT id FROM patient_episodes WHERE id=$1 AND status='open' FOR UPDATE",[episodeId]);
+    if(!active.rows.length){
+      await client.query('ROLLBACK');
+      return NextResponse.json({error:'Csak az aktív epizód módosítható.'},{status:409});
+    }
 
     const phasesToDelete = await client.query(
       `SELECT id, work_phase_code, status, visit_id FROM episode_work_phases WHERE source_episode_pathway_id = $1 FOR UPDATE`,

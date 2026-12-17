@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { closureDecisionsSchema } from './closure';
 import { applyTreatmentOutcome } from '@/lib/tooth-treatment-outcome';
 import { lifecycleCategoryForType } from '@/lib/prosthesis-types';
 import { POSITION_ROLE_VALUES,MAX_PROSTHESIS_POSITIONS } from '@/lib/prosthesis-components';
@@ -54,14 +55,17 @@ export const clinicalCommandSchema = z.discriminatedUnion('action', [
     expectedVersion:z.number().int().min(0).optional(),
     narratives:z.object({treatmentPlan:z.string().max(20000).nullable().optional(),treatmentPlanUpper:z.string().max(20000).nullable().optional(),treatmentPlanLower:z.string().max(20000).nullable().optional()}).optional(),
   }),
-  z.object({ action: z.literal('visit'), ...meta, appointmentId: uuid.nullable().default(null),
+  z.object({ action: z.literal('close_episode'), ...meta, episodeId:uuid,
+    revision:z.string().regex(/^[a-f0-9]{64}$/, 'Frissítsd a lezárási javaslatot.'),
+    outcome:z.enum(['full','partial','failed']), goals:closureDecisionsSchema, confirmed:z.literal(true) }),
+  z.object({ action: z.literal('visit'), ...meta, episodeId:uuid.nullish(), appointmentId: uuid.nullable().default(null),
     clinician: text.max(200), clinicalMinutes: z.number().int().min(1).max(1440).nullable(),
     links: z.array(activity).min(1).max(20) }),
-  z.object({ action: z.literal('repair'), ...meta, prosthesisId: uuid, baselineStateId: uuid,
+  z.object({ action: z.literal('repair'), ...meta, episodeId:uuid.nullish(), prosthesisId: uuid, baselineStateId: uuid.nullish(),
     reason: text, plan: z.string().trim().max(10000).default(''), documentIds: z.array(uuid).max(50).default([]), laboratoryTasks: z.array(text.max(1000)).max(50).default([]) }),
-  z.object({ action: z.literal('repair_result'), ...meta, repairCaseId: uuid, result: text,
+  z.object({ action: z.literal('repair_result'), ...meta, episodeId:uuid.nullish(), repairCaseId: uuid, result: text,
     outcome: z.enum(['completed','remake']), }),
-  z.object({ action: z.literal('remake'), ...meta, prosthesisId: uuid, repairCaseId: uuid.optional(), label: text.max(160), reason: text }),
+  z.object({ action: z.literal('remake'), ...meta, episodeId:uuid.nullish(), prosthesisId: uuid, repairCaseId: uuid.optional(), label: text.max(160), reason: text }),
   z.object({ action: z.literal('work'), ...meta, episodeId: uuid.nullable(), workPhaseId: uuid.optional(),
     label: text.max(200), scope: z.enum(['episode','prosthesis']), prosthesisIds: z.array(uuid).max(64).refine(ids=>new Set(ids).size===ids.length,'Ismétlődő fogpótlás'),
     repairCaseId: uuid.optional(), requiresPhaseIds: z.array(uuid).max(50).default([]), pathwayId: uuid.optional() }),

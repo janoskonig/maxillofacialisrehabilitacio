@@ -32,6 +32,7 @@ export interface EpisodeTreatmentPlanRecord extends JawTreatmentPlans {
   devices?:Array<{id:string;jaw:'felso'|'also';label:string;positions:Position[];role?:string}>;
   requiresDeviceReview?:boolean;
   unified?:boolean;
+  sharedPlan?:boolean;
   financing?:EpisodeFinancing;
   documents?:Array<{id:string;filename:string}>;
   clinicalPlan?:{id:string;version:number;approved:boolean;baselineStateId:string|null;treatments:Array<{toothNumber:number;treatmentCode:string}>;occurredOn:string;source:string}|null;
@@ -48,7 +49,7 @@ export function getUnassignedLegacyPlan(plan: JawTreatmentPlans): string | null 
 }
 
 export type PlanUpdate = (
-  { mode: 'jaws'; treatmentPlanUpper: string | null; treatmentPlanLower: string | null; expectedVersion: number } |
+  { mode: 'jaws'; sharedNarrative?:string|null; treatmentPlanUpper: string | null; treatmentPlanLower: string | null; expectedVersion: number } |
   { mode: 'legacy'; treatmentPlan: string | null; expectedVersion: number }) & {clinical?:EpisodePlanDetails};
 
 export function parseEpisodeTreatmentPlanUpdate(body: unknown): PlanUpdate | { error: string } {
@@ -65,10 +66,10 @@ export function parseEpisodeTreatmentPlanUpdate(body: unknown): PlanUpdate | { e
   if (details&&!details.success) return {error:'A terv részletes adatai, dátuma vagy forrása érvénytelen.'};
   const clinical=details?.success?{clinical:details.data}:{};
   if (has('treatmentPlanUpper') || has('treatmentPlanLower')) {
-    if (has('treatmentPlan') || !valid(fields.treatmentPlanUpper) || !valid(fields.treatmentPlanLower)) {
+    if (has('treatmentPlan') || (has('sharedNarrative')&&!valid(fields.sharedNarrative)) || !valid(fields.treatmentPlanUpper) || !valid(fields.treatmentPlanLower)) {
       return { error: `Külön felső és alsó terv szükséges (szöveg vagy null), legfeljebb ${MAX_EPISODE_TREATMENT_PLAN_LENGTH} karakter állcsontonként.` };
     }
-    return { mode: 'jaws', treatmentPlanUpper: text(fields.treatmentPlanUpper), treatmentPlanLower: text(fields.treatmentPlanLower), expectedVersion,...clinical };
+    return { mode: 'jaws', ...(has('sharedNarrative')?{sharedNarrative:text(fields.sharedNarrative)}:{}), treatmentPlanUpper: text(fields.treatmentPlanUpper), treatmentPlanLower: text(fields.treatmentPlanLower), expectedVersion,...clinical };
   }
   // Older clients may update the preserved common text, never the new jaw-specific fields.
   if (!valid(fields.treatmentPlan)) return { error: `A kezelési terv szöveg vagy null legyen, legfeljebb ${MAX_EPISODE_TREATMENT_PLAN_LENGTH} karakter.` };

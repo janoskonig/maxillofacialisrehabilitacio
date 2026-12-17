@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const REASON_VALUES = ['traumás sérülés', 'veleszületett rendellenesség', 'onkológiai kezelés utáni állapot'] as const;
+export const REASON_VALUES = ['traumás sérülés', 'veleszületett rendellenesség', 'onkológiai kezelés utáni állapot', 'MRONJ'] as const;
 export type ReasonType = typeof REASON_VALUES[number];
 
 export const EPISODE_STATUS_VALUES = ['open', 'closed', 'paused'] as const;
@@ -12,9 +12,9 @@ export type TriggerType = typeof TRIGGER_TYPE_VALUES[number];
 export interface PatientEpisode {
   id: string;
   patientId: string;
-  reason: ReasonType;
+  reason: ReasonType | null;
   pathwayCode?: string | null;
-  chiefComplaint: string;
+  chiefComplaint: string | null;
   /** Az epizód önálló, szöveges klinikai terve (nem a munkafázislista). */
   treatmentPlan?: string | null;
   treatmentPlanUpper?: string | null;

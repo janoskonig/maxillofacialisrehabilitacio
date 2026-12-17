@@ -81,7 +81,7 @@ export const patientSchema = z.object({
 
   alkoholfogyasztas: z.string().optional().nullable(),
   dohanyzasSzam: z.string().optional().nullable(),
-  kezelesreErkezesIndoka: z.enum(['traumás sérülés', 'veleszületett rendellenesség', 'onkológiai kezelés utáni állapot']).optional().nullable().or(z.literal('')),
+  kezelesreErkezesIndoka: z.enum(['traumás sérülés', 'veleszületett rendellenesség', 'onkológiai kezelés utáni állapot', 'MRONJ']).optional().nullable().or(z.literal('')),
   maxilladefektusVan: patientTriStateBoolean,
   brownFuggolegesOsztaly: z.enum(['1', '2', '3', '4']).optional().nullable().or(z.literal('')),
   brownVizszintesKomponens: z.enum(['a', 'b', 'c']).optional().nullable().or(z.literal('')),

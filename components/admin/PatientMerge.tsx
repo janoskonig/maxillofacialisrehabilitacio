@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
-import { Search, ArrowRight, AlertTriangle, CheckCircle, X, Users, Plus, Trash2, Repeat, Sparkles } from 'lucide-react';
+import { Search, ArrowRight, AlertTriangle, CheckCircle, X, Users, Plus, Trash2, Sparkles } from 'lucide-react';
 
 interface PatientSummary {
   id: string;
@@ -10,8 +10,14 @@ interface PatientSummary {
   email: string;
   telefonszam: string;
   szuletesiDatum: string;
+  nem: string;
+  cim: string;
+  varos: string;
+  iranyitoszam: string;
   createdAt: string;
 }
+
+const sexLabels: Record<string, string> = { ferfi: 'férfi', no: 'nő', nem_ismert: 'nem ismert' };
 
 type MergeStep = 'search' | 'confirm' | 'done';
 
@@ -49,6 +55,10 @@ export function PatientMerge() {
       email: p.email || '',
       telefonszam: p.telefonszam || '',
       szuletesiDatum: p.szuletesiDatum || p.szuletesi_datum || '',
+      nem: p.nem || '',
+      cim: p.cim || '',
+      varos: p.varos || '',
+      iranyitoszam: p.iranyitoszam || '',
       createdAt: p.createdAt || p.created_at || '',
     }));
   }, []);
@@ -89,38 +99,23 @@ export function PatientMerge() {
     try { return new Date(d).toLocaleDateString('hu-HU'); } catch { return d; }
   };
 
-  const oldestIsNotPrimary = useMemo(() => {
-    if (!primaryPatient || secondaryPatients.length === 0) return false;
-    const allPatients = [primaryPatient, ...secondaryPatients];
-    const oldest = allPatients.reduce((a, b) =>
-      new Date(a.createdAt).getTime() <= new Date(b.createdAt).getTime() ? a : b
-    );
-    return oldest.id !== primaryPatient.id;
-  }, [primaryPatient, secondaryPatients]);
-
-  const swapToOldest = () => {
-    if (!primaryPatient) return;
-    const allPatients = [primaryPatient, ...secondaryPatients];
-    const oldest = allPatients.reduce((a, b) =>
-      new Date(a.createdAt).getTime() <= new Date(b.createdAt).getTime() ? a : b
-    );
-    setPrimaryPatient(oldest);
-    setSecondaryPatients(allPatients.filter(p => p.id !== oldest.id));
-  };
-
   const mergedPreview = useMemo(() => {
     if (!primaryPatient) return null;
     const fields: Array<{ label: string; key: keyof PatientSummary; format?: (v: string) => string }> = [
       { label: 'TAJ', key: 'taj' },
       { label: 'Születési dátum', key: 'szuletesiDatum', format: formatDate },
       { label: 'Telefon', key: 'telefonszam' },
-      { label: 'Email', key: 'email' },
+      { label: 'E-mail', key: 'email' },
+      { label: 'Nem', key: 'nem', format: v => sexLabels[v] ?? v },
+      { label: 'Irányítószám', key: 'iranyitoszam' },
+      { label: 'Település', key: 'varos' },
+      { label: 'Cím', key: 'cim' },
     ];
     const result: Array<{ label: string; value: string; source: 'primary' | 'secondary'; sourceName?: string }> = [];
     for (const f of fields) {
       const pVal = primaryPatient[f.key] as string;
-      if (pVal) {
-        result.push({ label: f.label, value: f.format ? f.format(pVal) : pVal, source: 'primary' });
+      if (pVal || f.key === 'email') {
+        result.push({ label: f.label, value: f.format ? f.format(pVal) : pVal || '—', source: 'primary' });
       } else {
         const donor = secondaryPatients.find(s => !!(s[f.key] as string));
         if (donor) {
@@ -153,9 +148,7 @@ export function PatientMerge() {
 
       const data = await res.json();
       if (!res.ok) {
-        const meta = data._errorMeta;
-        const detail = meta ? ` [${meta.code || ''} ${meta.constraint || ''} ${meta.table || ''}]`.trim() : '';
-        setError((data.error || 'Hiba történt az összevonás során') + detail);
+        setError(data.error || 'Hiba történt az összevonás során');
         return;
       }
 
@@ -196,7 +189,7 @@ export function PatientMerge() {
         <span className={`text-xs font-bold uppercase tracking-wide ${color === 'green' ? 'text-green-700 dark:text-green-300' : 'text-red-700 dark:text-red-300'}`}>
           {label}
         </span>
-        <button onClick={onRemove} className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 transition-colors" title="Eltávolítás">
+        <button disabled={merging} onClick={onRemove} className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 transition-colors" title="Eltávolítás">
           <X className="w-4 h-4" />
         </button>
       </div>
@@ -241,7 +234,7 @@ export function PatientMerge() {
         <CheckCircle className="w-16 h-16 text-green-500 dark:text-green-400 mx-auto mb-4" />
         <h3 className="text-xl font-semibold text-gray-900 dark:text-gray-100 mb-2">Összevonás sikeres!</h3>
         <p className="text-gray-600 dark:text-gray-400 mb-2">{successMsg}</p>
-        <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">{mergedCount} profil lett egyesítve egyetlen páciensbe.</p>
+        <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">{mergedCount} másodlagos regisztráció került az archívumba.</p>
         <button onClick={reset} className="btn-primary">
           Újabb összevonás
         </button>
@@ -258,45 +251,24 @@ export function PatientMerge() {
             <div>
               <h3 className="font-semibold text-amber-900 dark:text-amber-200 mb-1">Figyelem! Ez a művelet nem visszavonható!</h3>
               <p className="text-sm text-amber-800 dark:text-amber-300">
-                {secondaryPatients.length === 1 ? (
-                  <>A <strong>„{secondaryPatients[0].nev}"</strong> páciens összes adata átkerül a <strong>„{primaryPatient?.nev}"</strong> pácienshez, majd a másodlagos profil törlésre kerül.</>
-                ) : (
-                  <><strong>{secondaryPatients.length} páciens profil</strong> összes adata ({secondaryPatients.map(p => `„${p.nev}"`).join(', ')}) átkerül a <strong>„{primaryPatient?.nev}"</strong> pácienshez, majd a duplikált profilok törlésre kerülnek.</>
-                )}
+                A rendszer csak a hiányzó törzsadatokat veszi át a <strong>„{primaryPatient?.nev}”</strong> profilba.
+                A másodlagos regisztrációk eredeti adatai az archívumba kerülnek. Ha bármelyikhez előzmény
+                tartozik, vagy az adatok ütköznek, az egész összevonás leáll.
               </p>
             </div>
           </div>
         </div>
 
-        {oldestIsNotPrimary && (
-          <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-300 dark:border-blue-700 rounded-lg p-4 mb-6">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <Repeat className="w-5 h-5 text-blue-600 dark:text-blue-300 shrink-0 mt-0.5" />
-                <p className="text-sm text-blue-800 dark:text-blue-300">
-                  A kiválasztott elsődleges profil <strong>nem a legrégebbi</strong>. Javasoljuk, hogy a legkorábban létrehozott profilt tartsd meg.
-                </p>
-              </div>
-              <button
-                onClick={swapToOldest}
-                className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium px-4 py-2 rounded-md transition-colors whitespace-nowrap"
-              >
-                Legrégebbi legyen az elsődleges
-              </button>
-            </div>
-          </div>
-        )}
-
         <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-4 items-start mb-6">
           <div className="space-y-3">
             <h4 className="text-sm font-semibold text-red-700 dark:text-red-300 uppercase tracking-wide">
-              Törlendő ({secondaryPatients.length} profil)
+              Archiválandó ({secondaryPatients.length} profil)
             </h4>
             {secondaryPatients.map((p, i) => (
               <PatientCard
                 key={p.id}
                 patient={p}
-                label={`#${i + 1} törlendő`}
+                label={`#${i + 1} archiválandó`}
                 color="red"
                 onRemove={() => {
                   removeSecondary(p.id);
@@ -311,7 +283,7 @@ export function PatientMerge() {
           </div>
           <div>
             <h4 className="text-sm font-semibold text-green-700 dark:text-green-300 uppercase tracking-wide mb-3">
-              Eredmény összevonás után
+              Tervezett törzsadatok
             </h4>
             {primaryPatient && (
               <div className="border-2 border-green-400 dark:border-green-700 bg-green-50 dark:bg-green-950/40 rounded-lg p-4">
@@ -320,7 +292,7 @@ export function PatientMerge() {
                     <Sparkles className="w-3.5 h-3.5" />
                     Egyesített profil
                   </span>
-                  <button onClick={() => { setPrimaryPatient(null); setStep('search'); }} className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 transition-colors" title="Eltávolítás">
+                  <button disabled={merging} onClick={() => { setPrimaryPatient(null); setStep('search'); }} className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 transition-colors" title="Eltávolítás">
                     <X className="w-4 h-4" />
                   </button>
                 </div>
@@ -340,7 +312,7 @@ export function PatientMerge() {
                   ))}
                 </div>
                 <p className="mt-3 text-xs text-green-700 dark:text-green-300 bg-green-100 dark:bg-green-950/50 rounded px-2 py-1.5">
-                  + Összes dokumentum, időpont, epizód, üzenet és egyéb adat átkerül a törlendő profilokból.
+                  A portálhoz tartozó e-mail-cím változatlan marad. Klinikai adatot és előzményt nem helyezünk át.
                 </p>
               </div>
             )}
@@ -362,7 +334,7 @@ export function PatientMerge() {
             disabled={merging}
             className="bg-red-600 hover:bg-red-700 text-white font-medium py-2 px-6 rounded-lg transition-colors disabled:opacity-50"
           >
-            {merging ? 'Összevonás folyamatban...' : `Végleges összevonás (${secondaryPatients.length} → 1)`}
+            {merging ? 'Összevonás folyamatban...' : `Végleges összevonás (${secondaryPatients.length + 1} → 1)`}
           </button>
         </div>
       </div>
@@ -372,8 +344,9 @@ export function PatientMerge() {
   return (
     <div>
       <p className="text-sm text-gray-600 dark:text-gray-400 mb-6">
-        Válaszd ki az <strong>elsődleges</strong> (megmaradó) pácienst, majd add hozzá az összes <strong>duplikált</strong> profilt.
-        Az összevonáskor minden adat átkerül az elsődlegeshez, a duplikátumok törlésre kerülnek.
+        Az előzményeket tartalmazó kartont válaszd <strong>elsődlegesnek</strong>. Csak azonos nevű,
+        egyező TAJ-számú vagy születési dátumú, előzmény nélküli regisztrációt adhatsz hozzá.
+        Több kitöltött karton esetén kézi egyeztetés szükséges.
       </p>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -408,7 +381,7 @@ export function PatientMerge() {
         {/* Secondary patients */}
         <div>
           <label className="block text-sm font-semibold text-red-700 dark:text-red-300 mb-2">
-            Törlendő duplikátumok
+            Archiválandó duplikátumok
             {secondaryPatients.length > 0 && (
               <span className="ml-2 inline-flex items-center justify-center w-5 h-5 text-xs bg-red-600 text-white rounded-full">
                 {secondaryPatients.length}
@@ -464,7 +437,7 @@ export function PatientMerge() {
             className="btn-primary flex items-center gap-2"
           >
             <Users className="w-4 h-4" />
-            Összevonás előnézet ({secondaryPatients.length} → 1)
+            Összevonás előnézet ({secondaryPatients.length + 1} → 1)
           </button>
         </div>
       )}

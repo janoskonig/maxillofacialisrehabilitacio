@@ -37,7 +37,7 @@ export function episodePlanFromRow(row:any):EpisodeTreatmentPlanRecord {
     jaw:sameJaw||null,prosthesisId:single?.id??null,prosthesisLabel:devices.map(p=>p.label).filter(Boolean).join(' · ')||null,
     device:single?{id:single.id,positions:single.positions}:null,devices,
     requiresDeviceReview:!!row.planId&&signature(devices)!==signature(row.content.devices??[]),
-    unified:row.episodePlanVersion!=null,clinicalPlan:null,legacyClinicalDescription:null};
+    unified:row.episodePlanVersion!=null,sharedPlan:row.content?.sharedPlan===true,clinicalPlan:null,legacyClinicalDescription:null};
   if(row.planId){
     plan.clinicalPlan={id:row.planId,version:row.clinicalVersion,approved:row.approved,baselineStateId:row.baselineStateId,
       treatments:row.content.treatments??[],occurredOn:row.occurredOn,source:row.source};
@@ -79,8 +79,9 @@ export class TreatmentPlanConflict extends HttpError {
 /** Caller holds the patient lock. Every writer appends a version and updates
  * mirrors atomically. A plan never changes actual states, work or bookings. */
 export async function persistEpisodeTreatmentPlan(db:Db,patientId:string,actor:string,c:Extract<ClinicalCommand,{action:'plan'}>) {
-  const ep=(await db.query('SELECT id FROM patient_episodes WHERE id=$1 AND patient_id=$2 FOR UPDATE',[c.episodeId,patientId])).rows[0];
+  const ep=(await db.query('SELECT id,status FROM patient_episodes WHERE id=$1 AND patient_id=$2 FOR UPDATE',[c.episodeId,patientId])).rows[0];
   if(!ep)throw new HttpError(404,'A beteg ellátási epizódja nem található');
+  if(ep.status!=='open')throw new HttpError(409,'Csak az aktív epizód terve módosítható.');
   const previous=(await loadEpisodeTreatmentPlan(db,c.episodeId))!;
   if(c.expectedVersion!==undefined&&c.expectedVersion!==previous.version)throw new TreatmentPlanConflict(previous);
   const narratives:Required<JawTreatmentPlans>={treatmentPlan:previous.treatmentPlan,treatmentPlanUpper:previous.treatmentPlanUpper,treatmentPlanLower:previous.treatmentPlanLower,...c.narratives};
@@ -97,19 +98,28 @@ export async function persistEpisodeTreatmentPlan(db:Db,patientId:string,actor:s
   const baseline=baselineStateId?await baselineAt(db,patientId,baselineStateId,c.occurredOn):null;
   const treatments=c.treatments??previous.clinicalPlan?.treatments??[];
   if(previous.jaw&&treatments.some(t=>(t.toothNumber<30)!==(previous.jaw==='felso')))throw new HttpError(400,'A beavatkozás nem az epizód állcsontjához tartozik');
-  const description=ownKey?narratives[ownKey]??'':[
-    narratives.treatmentPlanUpper&&`Felső állcsont: ${narratives.treatmentPlanUpper}`,
-    narratives.treatmentPlanLower&&`Alsó állcsont: ${narratives.treatmentPlanLower}`,
-    // Never implicitly mix an old common narrative into newly assigned jaws.
-    !narratives.treatmentPlanUpper && !narratives.treatmentPlanLower && getUnassignedLegacyPlan(narratives),
+  // Unassigned text imported from an older chart stays available for review.
+  // Only an explicitly authored common plan covers both jaws.
+  const sharedPlan = c.narratives?.treatmentPlan !== undefined
+    ? !!c.narratives.treatmentPlan?.trim()
+    : previous.sharedPlan === true || (!ownKey && !!c.description?.trim());
+  const description=[
+    sharedPlan ? getUnassignedLegacyPlan(narratives) : null,
+    ownKey ? narratives[ownKey] : [
+      narratives.treatmentPlanUpper&&'Felső állcsont: '+narratives.treatmentPlanUpper,
+      narratives.treatmentPlanLower&&'Alsó állcsont: '+narratives.treatmentPlanLower,
+    ].filter(Boolean).join('\n\n'),
   ].filter(Boolean).join('\n\n');
+  if(c.approved&&!sharedPlan&&devices.some(p=>!narratives[p.jaw==='felso'?'treatmentPlanUpper':'treatmentPlanLower']?.trim()))
+    throw new HttpError(409,'Minden érintett állcsont terve vagy közös terv szükséges a jóváhagyáshoz.');
+  // A brief shared plan suffices for the examination. Formal approval remains
+  // a separate operation with a recorded baseline for document packages.
   if(c.approved&&(!baseline||!devices.length||devices.length>64||!description.trim()))throw new HttpError(409,'Jóváhagyáshoz saját fogpótlás, dokumentált kiindulási státusz és tervleírás szükséges');
-  if(c.approved&&devices.some(p=>!(p.jaw==='felso'?narratives.treatmentPlanUpper:narratives.treatmentPlanLower)?.trim()))throw new HttpError(409,'Minden érintett állcsonthoz külön tervleírás szükséges a jóváhagyáshoz');
   const phases=await db.query(`SELECT w.*,COALESCE((SELECT jsonb_agg(prosthesis_id) FROM work_phase_prostheses WHERE work_phase_id=w.id),'[]') AS prosthesis_ids
     FROM episode_work_phases w WHERE w.episode_id=$1 ORDER BY COALESCE(w.seq,w.pathway_order_index),w.id`,[c.episodeId]);
   const id=randomUUID(),eventId=randomUUID(),version=previous.version+1;
   const financing=financingAt(await loadFinancingHistory(db,c.episodeId),c.occurredOn,id);
-  const content={description,narratives,treatments,devices,workPhases:phases.rows,baseline,target:baseline?projectClinicalPlan(baseline,treatments,devices):null,financing,
+  const content={description,sharedPlan,narratives,treatments,devices,workPhases:phases.rows,baseline,target:baseline?projectClinicalPlan(baseline,treatments,devices):null,financing,
     ...(!previous.unified?{previousNarratives:{treatmentPlan:previous.treatmentPlan,treatmentPlanUpper:previous.treatmentPlanUpper,treatmentPlanLower:previous.treatmentPlanLower}}:{})};
   await db.query(`INSERT INTO prosthesis_clinical_events(id,patient_id,episode_id,kind,occurred_on,occurred_at,time_precision,source,note,payload,recorded_by,request_key)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12)`,[eventId,patientId,c.episodeId,c.approved?'plan_approved':'plan_draft',c.occurredOn,c.occurredAt,c.precision,c.source,c.note,JSON.stringify({command:c,entityId:id}),actor,c.requestKey]);

@@ -43,11 +43,15 @@ afterEach(async()=>{
 async function setup(){
   const doctor=await createTestUser(),patient=await createTestPatient();patientIds.push(patient.id);
   const episode=await createTestEpisode(undefined,patient.id);
+  await getDbPool().query("UPDATE patient_episodes SET opened_at='2026-01-01 09:00+01' WHERE id=$1",[episode.id]);
   const run=(input:Record<string,unknown>)=>executeClinicalCommand(patient.id,doctor.id,clinicalCommandSchema.parse({requestKey:crypto.randomUUID(),occurredOn:'2026-01-01',source:'Korabeli karton',...input}));
   const register=async(jaw='felso',role='definitive')=>{const r=await run({action:'register',episodeId:episode.id,jaw,role,origin:'local',prosthesisType:'removable',label:`${jaw} ${role}`,positions:[{tooth:jaw==='felso'?11:31,role:'denture_tooth'}]});const p=await getDbPool().query('SELECT episode_id FROM prostheses WHERE id=$1',[r.id]);return {...r,episodeId:p.rows[0].episode_id as string};};
   const baseline=()=>run({action:'status',episodeId:episode.id,mode:'assessment',layers:{...emptyLayers(),teeth:{'11':{base:'missing'},'31':{base:'missing'}}}});
   const milestone=(id:string,milestone:string,occurredOn='2026-02-01')=>run({action:'milestone',prosthesisId:id,milestone,occurredOn});
-  return {doctor,patient,episode,run,register,baseline,milestone,load:()=>loadClinicalWorkspace(patient.id)};
+  const revision=async(id=episode.id)=>(await loadClinicalWorkspace(patient.id)).closurePreviews[id].revision;
+  const close=async(ids:string[],occurredOn='2026-02-01')=>run({action:'close_episode',episodeId:episode.id,revision:await revision(),
+    confirmed:true,occurredOn,outcome:'full',goals:ids.map(id=>({kind:'construction',id,fulfilled:true}))});
+  return {doctor,patient,episode,close,revision,run,register,baseline,milestone,load:()=>loadClinicalWorkspace(patient.id)};
 }
 async function editorSave(s:Awaited<ReturnType<typeof setup>>,episodeId:string,body:unknown){
   return savePlanRoute(await authedRequest(`http://test.local/api/episodes/${episodeId}/treatment-plan`,{
@@ -91,7 +95,10 @@ describe('prosthesis lifecycle with clinical dates',()=>{
     expect(saved.status).toBe(200);expect((await saved.json()).plan.devices).toHaveLength(4);
     for(const p of devices.slice(0,3))await s.milestone(p.id,'accepted');
     expect((await s.load()).episodes.find(e=>e.id===removable.episodeId)?.status).toBe('open');
-    await s.milestone(lower.id,'accepted');expect((await s.load()).episodes.find(e=>e.id===removable.episodeId)?.status).toBe('closed');
+    await s.milestone(lower.id,'accepted');
+    expect((await s.load()).episodes.find(e=>e.id===removable.episodeId)?.status).toBe('open');
+    await s.close(devices.map(d=>d.id));
+    expect((await s.load()).episodes.find(e=>e.id===removable.episodeId)?.status).toBe('closed');
   });
 
   it('attaches an upper and a lower appliance to the selected episode and rejects a third or duplicate jaw',async()=>{
@@ -113,12 +120,13 @@ describe('prosthesis lifecycle with clinical dates',()=>{
     const base=await s.baseline();await s.milestone(p.id,'delivered','2026-02-01');
     const reason='A lemez törése és illeszkedési panasza. '.repeat(30);
     const repair=await s.run({action:'repair',prosthesisId:p.id,baselineStateId:base.id,reason,plan:'Javítás',occurredOn:'2026-02-05'});
-    const row=(await getDbPool().query('SELECT e.chief_complaint FROM patient_episodes e JOIN prosthesis_repair_cases r ON r.episode_id=e.id WHERE r.id=$1',[repair.id])).rows[0];
-    expect(row.chief_complaint).toBe(reason.trim());
+    const row=(await getDbPool().query('SELECT e.id,e.chief_complaint,r.reason FROM patient_episodes e JOIN prosthesis_repair_cases r ON r.episode_id=e.id WHERE r.id=$1',[repair.id])).rows[0];
+    expect(row).toMatchObject({id:s.episode.id,chief_complaint:construction.chief_complaint,reason:reason.trim()});
+    expect((await s.load()).plans[0].content.narratives.treatmentPlan).toContain(reason.trim());
   });
-  it('does not close existing episodes when another starts and rejects a duplicate jaw at the database boundary',async()=>{
+  it('rejects another active episode and rejects a duplicate jaw at the database boundary',async()=>{
     const s=await setup(),p=await s.register();
-    await createOpenEpisodeWithInitialStageZero(getDbPool(),{patientId:s.patient.id,reason:'traumás sérülés',chiefComplaint:'Új, külön ellátás',caseTitle:null,parentEpisodeId:null,triggerType:'egyeb',treatmentTypeId:null,createdBy:s.doctor.id});
+    await expect(createOpenEpisodeWithInitialStageZero(getDbPool(),{patientId:s.patient.id,reason:'traumás sérülés',chiefComplaint:'Új, külön ellátás',caseTitle:null,parentEpisodeId:null,triggerType:'egyeb',treatmentTypeId:null,createdBy:s.doctor.id})).rejects.toMatchObject({code:'EPISODE_ALREADY_OPEN'});
     expect((await s.load()).episodes.find(e=>e.id===p.episodeId)?.status).toBe('open');
     await expect(getDbPool().query(`INSERT INTO prostheses(patient_id,episode_id,jaw,prosthesis_type,label,baseline,original_plan,created_by,origin,role)
       VALUES($1,$2,'felso','removable','Második felső pótlás','{}','{}',$3,'local','definitive')`,[s.patient.id,p.episodeId,s.doctor.id])).rejects.toMatchObject({code:'23514'});
@@ -132,19 +140,20 @@ describe('prosthesis lifecycle with clinical dates',()=>{
     await s.milestone(p.id,'accepted','2026-03-11');
     await expect(s.milestone(p.id,'delivered','2026-03-09')).rejects.toMatchObject({status:409});
   });
-  it('retains explicitly separate episodes, including provisional appliances, and their own clinical acceptance',async()=>{
+  it('keeps provisional and definitive appliances in the same episode until explicit closure',async()=>{
     const s=await setup(),upper=await s.register(),lower=await s.register('also'),temporary=await s.register('felso','provisional');
     const base=await s.baseline();
-    expect(new Set([upper.episodeId,lower.episodeId,temporary.episodeId]).size).toBe(3);
+    expect(new Set([upper.episodeId,lower.episodeId,temporary.episodeId]).size).toBe(1);
     for(const p of [upper,lower,temporary])await s.run({action:'set_goal',episodeId:p.episodeId,prosthesisId:p.id,baselineStateId:base.id});
     await s.milestone(temporary.id,'accepted');await s.milestone(upper.id,'lab_completed');
-    expect((await s.load()).episodes.find(e=>e.id===temporary.episodeId)?.status).toBe('closed');
+    expect((await s.load()).episodes.find(e=>e.id===temporary.episodeId)?.status).toBe('open');
     expect((await s.load()).episodes.find(e=>e.id===upper.episodeId)?.status).toBe('open');
     await s.milestone(upper.id,'accepted');
-    expect((await s.load()).episodes.find(e=>e.id===upper.episodeId)?.status).toBe('closed');
+    expect((await s.load()).episodes.find(e=>e.id===upper.episodeId)?.status).toBe('open');
     expect((await s.load()).episodes.find(e=>e.id===lower.episodeId)?.status).toBe('open');
-    await s.milestone(lower.id,'accepted','2026-02-12');expect((await s.load()).episodes.find(e=>e.id===lower.episodeId)?.status).toBe('closed');
+    await s.milestone(lower.id,'accepted','2026-02-12');expect((await s.load()).episodes.find(e=>e.id===lower.episodeId)?.status).toBe('open');
     await s.milestone(upper.id,'delivered','2026-02-15');
+    await s.close([upper.id,lower.id,temporary.id],'2026-02-15');
     const data=await s.load();expect(data.tasks[0].due_on).toBe('2026-05-15');expect(data.tasks[0].completed).toBe(false);
     expect(data.events.find(e=>e.kind==='delivered')?.occurred_on).toBe('2026-02-15');
     expect(data.events.find(e=>e.kind==='delivered')?.recorded_at).toBeTruthy();
@@ -171,15 +180,15 @@ describe('prosthesis lifecycle with clinical dates',()=>{
   it('keeps repairs after closure and connects a remake to its old prosthesis, episode and repair',async()=>{
     const s=await setup(),p=await s.register(),base=await s.baseline();
     await s.run({action:'set_goal',episodeId:p.episodeId,prosthesisId:p.id,baselineStateId:base.id});
-    await s.milestone(p.id,'accepted');await s.milestone(p.id,'delivered');
+    await s.milestone(p.id,'accepted');await s.milestone(p.id,'delivered');await s.close([p.id]);
     const repair=await s.run({action:'repair',prosthesisId:p.id,baselineStateId:base.id,reason:'Törés',plan:'Laborjavítás és próba',occurredOn:'2026-03-01'});
-    const w=await s.run({action:'work',episodeId:s.episode.id,scope:'prosthesis',prosthesisIds:[p.id],repairCaseId:repair.id,label:'Javítási lenyomat',occurredOn:'2026-03-01'});
+    const w=await s.run({action:'work',episodeId:null,scope:'prosthesis',prosthesisIds:[p.id],repairCaseId:repair.id,label:'Javítási lenyomat',occurredOn:'2026-03-01'});
     expect(w.id).toBeTruthy();expect((await s.load()).episodes.find(e=>e.id===p.episodeId)?.status).toBe('closed');
     const repairEpisode=(await s.load()).repairs.find(r=>r.id===repair.id)?.episode_id;
     expect(repairEpisode).toBeTruthy();expect(repairEpisode).not.toBe(p.episodeId);
     const remake=await s.run({action:'remake',prosthesisId:p.id,repairCaseId:repair.id,label:'Új végleges felső',reason:'Javítás helyett újrakészítés',occurredOn:'2026-03-15'});
     const data=await s.load(),replacement=data.prostheses.find(p=>p.id===remake.id);
-    expect(replacement?.replaces_id).toBe(p.id);expect(replacement?.episode_id).not.toBe(p.episodeId);
+    expect(replacement?.replaces_id).toBe(p.id);expect(replacement?.episode_id).toBe(repairEpisode);
     expect(data.episodes.find(e=>e.id===replacement?.episode_id)?.parent_episode_id).toBe(p.episodeId);
     expect(data.repairs).toHaveLength(1);expect(data.events.some(e=>e.kind==='remake_decided'&&e.payload.command.repairCaseId===repair.id)).toBe(true);
   });
@@ -194,7 +203,7 @@ describe('prosthesis lifecycle with clinical dates',()=>{
     await expect(visit(second.id,'2026-03-05')).rejects.toMatchObject({status:409});
     await visit(first.id,'2026-03-05');await visit(second.id,'2026-03-10');
     await s.run({action:'repair_result',repairCaseId:repair.id,outcome:'completed',result:'Átadva, panaszmentes',occurredOn:'2026-03-12'});
-    const data=await s.load();expect(data.episodes).toHaveLength(2);expect(data.prostheses.find(d=>d.id===p.id)?.episode_id).toBeNull();
+    const data=await s.load();expect(data.episodes).toHaveLength(1);expect(data.repairs[0].episode_id).toBe(s.episode.id);expect(data.prostheses.find(d=>d.id===p.id)?.episode_id).toBeNull();
     expect(data.episodeLinks.filter(l=>l.purpose==='repair')).toHaveLength(1);
     expect(data.work.filter(w=>w.repair_case_id===repair.id).map(w=>w.status)).toEqual(['completed','completed']);
   });
@@ -212,12 +221,14 @@ describe('prosthesis lifecycle with clinical dates',()=>{
     data=await s.load();expect(data.tasks.every(t=>!t.completed&&!t.slot_secured)).toBe(true);
     await expect(s.run({action:'visit',appointmentId:appointment.id,occurredOn:'2026-05-01',clinician:s.doctor.email,clinicalMinutes:10,links:[{prosthesisId:lower.id,phase:'aftercare',activity:'Kontroll',outcome:'completed',result:'Jó'}]})).rejects.toMatchObject({status:409});
   });
-  it('preserves correction history and flags an acceptance correction against its old closure',async()=>{
+  it('preserves correction history and locks milestone changes on closure',async()=>{
     const s=await setup(),p=await s.register(),base=await s.baseline();
     await s.run({action:'set_goal',episodeId:p.episodeId,prosthesisId:p.id,baselineStateId:base.id});
     const accepted=await s.milestone(p.id,'accepted','2026-02-01');
     await s.run({action:'milestone',prosthesisId:p.id,milestone:'accepted',supersedesId:accepted.eventId,occurredOn:'2026-02-02',note:'A korabeli karton pontosítása'});
-    const data=await s.load();expect(data.events.find(e=>e.id===accepted.eventId)?.active).toBe(false);expect(data.closureReview).toContain(p.episodeId);
+    await s.close([p.id],'2026-02-03');
+    const data=await s.load();expect(data.events.find(e=>e.id===accepted.eventId)?.active).toBe(false);expect(data.closureReview).toEqual([]);
+    await expect(s.milestone(p.id,'delivered','2026-02-04')).rejects.toMatchObject({status:409});
     expect(data.episodes.find(e=>e.id===p.episodeId)?.status).toBe('closed');
   });
   it('freezes exact package bytes while later plans and backdated records change',async()=>{
@@ -288,7 +299,7 @@ describe('one shared episode treatment plan',()=>{
     await s.run({action:'plan',episodeId:p.episodeId,baselineStateId:base.id,description:'Alsó terv a korábbi kliensből',approved:true,prosthesisIds:[p.id],treatments:[]});
     const saved=await editorSave(s,p.episodeId,{treatmentPlanUpper:null,treatmentPlanLower:'Friss közös alsó terv',expectedVersion:1});
     expect(saved.status).toBe(200);expect((await saved.json()).plan.clinicalPlan.version).toBe(2);
-    await s.milestone(p.id,'accepted');
+    await s.milestone(p.id,'accepted');await s.close([p.id],(await s.load()).plans[0].occurred_on);
     const sources=await loadNeakTreatmentSources(getDbPool(),s.patient.id);
     const ep=sources.episodes.find(e=>e.id===p.episodeId);expect(ep).toMatchObject({status:'closed',treatmentPlanLower:'Friss közös alsó terv',planVersion:2});
     expect(buildTreatmentExportContent({},sources).sections.flatMap(section=>section.lines)).toContain('Friss közös alsó terv');
@@ -299,16 +310,18 @@ describe('one shared episode treatment plan',()=>{
 describe('one upper and one lower appliance in an episode',()=>{
   const attach=(s:Awaited<ReturnType<typeof setup>>,jaw:string,role='definitive')=>s.run({action:'register',episodeId:s.episode.id,episodeMode:'existing',jaw,role,origin:'local',prosthesisType:'removable',label:`${jaw} ${role}`,positions:[{tooth:jaw==='felso'?11:31,role:'denture_tooth'}]});
 
-  it('waits for both clinical acceptances, including a provisional appliance, with the actual last acceptance date',async()=>{
+  it('keeps both clinical acceptances, including a provisional appliance, distinct from the explicit closing date',async()=>{
     const s=await setup(),upper=await attach(s,'felso','provisional'),lower=await attach(s,'also');
     await s.milestone(upper.id,'lab_completed','2026-01-10');
     await s.milestone(upper.id,'accepted','2026-02-03');
     expect((await s.load()).episodes.find(e=>e.id===s.episode.id)?.status).toBe('open');
     await expect(getDbPool().query("UPDATE patient_episodes SET status='closed' WHERE id=$1",[s.episode.id])).rejects.toMatchObject({code:'23514'});
     await s.milestone(lower.id,'accepted','2026-02-08');
+    expect((await s.load()).episodes[0].status).toBe('open');
+    await s.close([upper.id,lower.id],'2026-02-09');
     const data=await s.load();expect(data.episodes.find(e=>e.id===s.episode.id)?.status).toBe('closed');
     const closure=(await getDbPool().query('SELECT c.acceptance_events,e.occurred_on::text FROM clinical_episode_closures c JOIN prosthesis_clinical_events e ON e.id=c.event_id WHERE c.episode_id=$1',[s.episode.id])).rows[0];
-    expect(closure.occurred_on).toBe('2026-02-08');expect(closure.acceptance_events).toHaveLength(2);
+    expect(closure.occurred_on).toBe('2026-02-09');expect(closure.acceptance_events).toHaveLength(2);
     expect(new Set(closure.acceptance_events.map((e:any)=>e.prosthesis_id))).toEqual(new Set([upper.id,lower.id]));
     await expect(attach(s,'felso')).rejects.toMatchObject({status:409});
   });
@@ -363,5 +376,83 @@ describe('one upper and one lower appliance in an episode',()=>{
     const other=await createTestPatient();patientIds.push(other.id);const ep=await createTestEpisode(undefined,other.id);
     await expect(getDbPool().query("INSERT INTO prosthesis_episode_links(episode_id,prosthesis_id,purpose) VALUES($1,$2,'repair')",[ep.id,upper.id])).rejects.toMatchObject({code:'23514'});
     expect((await s.load()).prostheses.find(p=>p.id===lower.id)?.jaw).toBe('also');
+  });
+});
+
+describe('explicit clinical outcome and additional treatment goals',()=>{
+  it('rejects missing reasons, stale goal lists and mismatched outcome before an idempotent partial closure',async()=>{
+    const s=await setup(),upper=await s.register(),lower=await s.register('also');
+    await s.milestone(upper.id,'delivered');
+    const fulfilled={kind:'construction',id:upper.id,fulfilled:true};
+    const failed={kind:'construction',id:lower.id,fulfilled:false};
+    const base={action:'close_episode',episodeId:s.episode.id,revision:await s.revision(),occurredOn:'2026-03-01',source:'Lezárás',confirmed:true,outcome:'partial',requestKey:crypto.randomUUID()};
+    for(const goals of [[fulfilled,failed],[fulfilled,{...failed,reason:'other'}],[fulfilled,fulfilled]]){
+      expect(clinicalCommandSchema.safeParse({...base,goals}).success).toBe(false);
+    }
+    const goals=[fulfilled,{...failed,reason:'other',detail:'A kezelést megszakították.'}];
+    await expect(s.run({...base,outcome:'full',goals})).rejects.toMatchObject({status:409});
+    await expect(s.run({...base,outcome:'full',goals:[fulfilled]})).rejects.toMatchObject({status:409});
+    expect((await s.load()).episodes[0].status).toBe('open');
+    const saved=await s.run({...base,goals});
+    expect(await s.run({...base,goals})).toEqual(saved);
+    const data=await s.load();
+    expect(data.closures).toHaveLength(1);
+    expect(data.closures[0].outcome).toBe('partial');
+    expect(data.closures[0].goal_outcomes).toEqual(expect.arrayContaining(goals.map(g=>expect.objectContaining(g))));
+    expect(data.events.find(e=>e.id===saved.eventId)).toMatchObject({recorded_by:s.doctor.id,occurred_on:base.occurredOn});
+  });
+  it('accepts a single short plan for both jaws without manufacturing extra treatments',async()=>{
+    const s=await setup();
+    await s.register('felso');await s.register('also');
+    const saved=await editorSave(s,s.episode.id,{treatmentPlanUpper:null,treatmentPlanLower:null,
+      sharedNarrative:'Mindkét állcsont ellátása',expectedVersion:0});
+    expect(saved.status).toBe(200);
+    expect((await saved.json()).plan).toMatchObject({sharedPlan:true,treatmentPlan:'Mindkét állcsont ellátása',clinicalPlan:{treatments:[]}});
+    const text=buildTreatmentExportContent({},await loadNeakTreatmentSources(getDbPool(),s.patient.id)).sections.flatMap(section=>section.lines);
+    expect(text.filter(line=>line==='Mindkét állcsont ellátása')).toHaveLength(1);
+  });
+  it('can confirm no fulfilled treatment goals when each failed target has its own reason',async()=>{
+    const s=await setup(),upper=await s.register(),lower=await s.register('also');
+    await s.run({action:'close_episode',episodeId:s.episode.id,revision:await s.revision(),occurredOn:'2026-01-30',confirmed:true,outcome:'failed',
+      goals:[{kind:'construction',id:upper.id,fulfilled:false,reason:'financial'},{kind:'construction',id:lower.id,fulfilled:false,reason:'technical'}]});
+    const data=await s.load();expect(data.episodes[0].status).toBe('closed');expect(data.closures[0].outcome).toBe('failed');
+  });
+  it('appends a repair of an older appliance to the ongoing treatment and retains both versions and the original episode',async()=>{
+    const s=await setup(),upper=await s.register();
+    await s.milestone(upper.id,'delivered');await s.close([upper.id]);
+    const second=await createTestEpisode(undefined,s.patient.id);
+    await getDbPool().query("UPDATE patient_episodes SET opened_at='2026-03-01 12:00+01' WHERE id=$1",[second.id]);
+    const lower=await s.run({action:'register',episodeId:second.id,origin:'local',role:'definitive',jaw:'also',prosthesisType:'removable',label:'Alsó'});
+    const original=await s.run({action:'plan',episodeId:second.id,approved:false,occurredOn:'2026-03-01',narratives:{treatmentPlan:'Alsó készítése'}});
+    const input={action:'repair',prosthesisId:upper.id,reason:'Lemeztörés',plan:'Törésjavítás',occurredOn:'2026-03-02',requestKey:crypto.randomUUID()};
+    await expect(s.run({...input,episodeId:s.episode.id})).rejects.toMatchObject({status:409});
+    const repair=await s.run(input);expect(await s.run(input)).toEqual(repair);
+    const before=await s.load();
+    expect(before.episodes).toHaveLength(2);expect(before.repairs).toHaveLength(1);
+    expect(before.repairs[0]).toMatchObject({episode_id:second.id,prosthesis_id:upper.id,baseline_state_id:null});
+    expect(before.prostheses.find(p=>p.id===upper.id)?.episode_id).toBe(s.episode.id);
+    expect(before.plans.find(p=>p.id===original.id)?.content.description).toBe('Alsó készítése');
+    expect(before.plans.find(p=>p.version===2)?.content.description).toContain('Törésjavítás');
+    const result={action:'repair_result',repairCaseId:repair.id,result:'Kész',outcome:'completed',occurredOn:'2026-03-03'};
+    await expect(s.run({...result,episodeId:s.episode.id})).rejects.toMatchObject({status:409});
+    const close={action:'close_episode',episodeId:second.id,occurredOn:'2026-03-04',confirmed:true,outcome:'partial',
+      goals:[{kind:'repair',id:repair.id,fulfilled:true},{kind:'construction',id:lower.id,fulfilled:false,reason:'health_change'}]};
+    const revision=await s.revision(second.id);
+    await s.run({...result,episodeId:second.id});
+    await expect(s.run({...close,revision})).rejects.toMatchObject({status:409});
+    expect((await s.load()).closures).toHaveLength(1);
+    await s.run({...close,revision:await s.revision(second.id)});
+    expect((await s.load()).closures.find(c=>c.episode_id===second.id)?.goal_outcomes).toHaveLength(2);
+  });
+  it('refuses closure before opening and preserves the order of historical same-day timestamps',async()=>{
+    const s=await setup();
+    const close={action:'close_episode',episodeId:s.episode.id,revision:await s.revision(),confirmed:true,outcome:'full',
+      goals:[{kind:'episode',id:s.episode.id,fulfilled:true}]};
+    await expect(s.run({...close,occurredOn:'2025-12-31'})).rejects.toMatchObject({status:409});
+    expect((await s.load()).closures).toHaveLength(0);
+    await s.run({...close,occurredOn:'2026-01-01'});
+    const {rows}=await getDbPool().query(`SELECT closed_at>=opened_at AS ordered,
+      (closed_at AT TIME ZONE 'Europe/Budapest')::date::text AS day FROM patient_episodes WHERE id=$1`,[s.episode.id]);
+    expect(rows[0]).toEqual({ordered:true,day:'2026-01-01'});
   });
 });

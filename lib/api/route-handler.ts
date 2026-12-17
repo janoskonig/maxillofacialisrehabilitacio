@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { handleApiError } from '../api-error-handler';
+import { handleApiError, clinicalWriteStopResponse } from '../api-error-handler';
+import { clinicalWritePaused, requiresWriteAccess } from '../clinical-write-stop';
 import { requireAuth, requireRole, verifyAuth, type AuthPayload } from '../auth-server';
 import { maybeLogPatientAccess } from '../legal/patient-data-access-log';
 
@@ -57,6 +58,9 @@ function wrapRoute<Ctx extends RouteContext>(
       // Fire-and-forget, nem befolyásolja a választ.
       const auth = (ctx as Partial<AuthedRouteContext>).auth;
       if (auth) maybeLogPatientAccess(req, auth, correlationId);
+      if (requiresWriteAccess(req.method, req.nextUrl.pathname) && await clinicalWritePaused()) {
+        return clinicalWriteStopResponse(correlationId);
+      }
       const res = await handler(req, ctx);
       res.headers.set('x-correlation-id', correlationId);
       return res;

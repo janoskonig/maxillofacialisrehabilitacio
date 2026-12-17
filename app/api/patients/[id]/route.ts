@@ -1,3 +1,4 @@
+import { episodeRequired, hasLegacyClinicalInput, requiresEpisode } from '@/lib/patient-chart/legacy-writes';
 import { savePatientProsthesisTypes } from '@/lib/patient-prosthesis-types';
 import { NextRequest, NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
@@ -11,7 +12,6 @@ import { reconcileMissingDataTasksSilent } from '@/lib/missing-data-reminders';
 import { normalizeDefectRaster } from '@/lib/defect-raster';
 import { recomputeReferrerUserIdSilent } from '@/lib/recompute-referrer';
 import { recomputeDerivedNumericsSilent } from '@/lib/derived-numerics';
-import { syncAutoCreatedIntakeEpisodeSilent } from '@/lib/patient-intake-episode';
 import { applyKezeleoorvosFromForm } from '@/lib/kezeleoorvos-assignment';
 import { getPatientCompletenessRow } from '@/lib/patient-data-completeness';
 import { getPlausibilityWarnings } from '@/lib/data-plausibility';
@@ -792,13 +792,17 @@ export const PUT = authedHandler(async (req, { auth, params, correlationId }) =>
       return NextResponse.json({ error: 'A betegkarton csak olvasható.' }, { status: 403 });
     }
     const parsed = patientSchema.parse(body);
-    const scope = req.headers.get('x-patient-section');
-    if (scope !== null && scope !== 'profile' && scope !== 'documents') {
+    const requested = req.headers.get('x-patient-section');
+    if (requested !== null && requested !== 'profile' && requested !== 'documents') {
       return NextResponse.json({error:'Érvénytelen kartonrész.'},{status:400});
     }
 
     const pool = getDbPool();
 
+    const episodeOnly = requested !== 'profile' && await requiresEpisode(pool);
+    if (episodeOnly && !requested && hasLegacyClinicalInput(parsed)) return NextResponse.json(episodeRequired,{status:409});
+    // Unscoped legacy requests must never erase the old child rows, even with an empty body.
+    const scope = episodeOnly && !requested ? 'profile' : requested;
     // 1. Validate & normalize treatment plan codes
     const treatmentResult = scope ? {ok:true as const,patient:parsed} : await validateAndNormalizeTreatmentPlan(pool, parsed, correlationId);
     if (!treatmentResult.ok) return treatmentResult.response;
@@ -870,6 +874,11 @@ export const PUT = authedHandler(async (req, { auth, params, correlationId }) =>
     } else {
       validatedPatient.halalDatum = recordedDate;
     }
+
+    if (episodeOnly && scope === 'documents' && (
+      ('kortortenetiOsszefoglalo' in body && (validatedPatient.kortortenetiOsszefoglalo||null)!==(oldPatient.kortorteneti_osszefoglalo||null)) ||
+      ('szakorvosiVelemény' in body && (validatedPatient.szakorvosiVelemény||null)!==(oldPatient.szakorvosi_velemeny||null))
+    )) return NextResponse.json(episodeRequired,{status:409});
 
     // 5. TAJ uniqueness
     const tajResponse = await checkTajUniqueness(pool, validatedPatient.taj, oldPatient.taj, patientId, correlationId);
@@ -991,12 +1000,6 @@ export const PUT = authedHandler(async (req, { auth, params, correlationId }) =>
 
     // 9c. Szabad szöveges numerikus mezők → származtatott numerikus oszlopok.
     recomputeDerivedNumericsSilent(patientId);
-
-    // 9d. A felvételkor automatikusan nyitott epizód „félkész": a gyors felvétel
-    //     űrlapon még nincs beutaló orvos / indokolás / etiológia. Amíg az
-    //     epizód automatikus, nyitott és STAGE_0, a pótolt beutaló-adatok
-    //     visszaíródnak rá. Fire-and-forget, nem blokkol.
-    if (!scope) syncAutoCreatedIntakeEpisodeSilent(pool, patientId, validatedPatient);
 
     // 10. Tanácsadó adat-teljességi visszajelzés (nem blokkol) — a kliens
     //     jelezheti a hiányokat mentés után. Hiba esetén csendben kihagyjuk.

@@ -22,7 +22,7 @@ const OHIP_TASK_SOURCE = 'ohip14_reminder';
 export const OHIP_ESCALATION_AFTER = 3;
 
 /** Nyitott OHIP beteg-feladat(ok) lezárása — kitöltéskor / pótláskor hívandó. */
-export async function closeOpenOhipPatientTasks(patientId: string): Promise<number> {
+export async function closeOpenOhipPatientTasks(patientId: string, episodeId?: string, keep?: OHIP14Timepoint): Promise<number> {
   const pool = getDbPool();
   const res = await pool.query(
     `UPDATE user_tasks
@@ -30,24 +30,16 @@ export async function closeOpenOhipPatientTasks(patientId: string): Promise<numb
       WHERE task_type = 'ohip14'
         AND assignee_kind = 'patient'
         AND assignee_patient_id = $1
-        AND status = 'open'`,
-    [patientId],
+        AND status = 'open'
+        AND ($2::text IS NULL OR metadata->>'episodeId'=$2)
+        AND ($3::text IS NULL OR metadata->>'timepoint' IS DISTINCT FROM $3)`,
+    [patientId, episodeId ?? null, keep ?? null],
   );
   return res.rowCount ?? 0;
 }
 
-/** Fire-and-forget burkoló a beküldő route-hoz — sosem dob, csak logol. */
-export function closeOpenOhipPatientTasksSilent(patientId: string): void {
-  closeOpenOhipPatientTasks(patientId).catch((err) =>
-    logger.error(`[ohip-tasks] feladat-zárás hiba (${patientId}):`, err),
-  );
-}
-
-/**
- * Nyitott kezelőorvosi OHIP-eszkalációs feladatok lezárása — új epizód
- * indításakor hívandó: az előző epizód kérdőív-utánkövetése okafogyott.
- */
-export async function closeOpenOhipEscalationTasks(patientId: string): Promise<number> {
+// Only a global opt-out may close tasks on every episode.
+export async function closeOpenOhipEscalationTasks(patientId: string, episodeId?: string, keep?: OHIP14Timepoint): Promise<number> {
   const pool = getDbPool();
   const res = await pool.query(
     `UPDATE user_tasks
@@ -55,17 +47,12 @@ export async function closeOpenOhipEscalationTasks(patientId: string): Promise<n
       WHERE task_type = 'missing_data'
         AND patient_id = $1
         AND status = 'open'
-        AND metadata->>'source' = 'ohip_escalation'`,
-    [patientId],
+        AND metadata->>'source' = 'ohip_escalation'
+        AND ($2::text IS NULL OR metadata->>'episodeId'=$2)
+        AND ($3::text IS NULL OR metadata->>'timepoint' IS DISTINCT FROM $3)`,
+    [patientId, episodeId ?? null, keep ?? null],
   );
   return res.rowCount ?? 0;
-}
-
-/** Fire-and-forget burkoló — sosem dob, csak logol. */
-export function closeOpenOhipEscalationTasksSilent(patientId: string): void {
-  closeOpenOhipEscalationTasks(patientId).catch((err) =>
-    logger.error(`[ohip-tasks] eszkaláció-zárás hiba (${patientId}):`, err),
-  );
 }
 
 /** A beteg portál-fiókjának user-id-ja (e-mail egyezés alapján), ha van. */
@@ -98,13 +85,14 @@ export async function resolveTaskCreator(pool: Pool, patientId: string): Promise
 }
 
 /**
- * Nyitott OHIP beteg-feladat biztosítása (idempotens: betegenként egy nyitott).
+ * Nyitott OHIP beteg-feladat biztosítása (idempotens: epizódonként és időablakonként egy nyitott).
  * Visszatérés: true, ha most jött létre.
  */
 export async function ensurePatientOhipTask(
   pool: Pool,
   patientId: string,
   timepoint: OHIP14Timepoint,
+  episodeId: string,
 ): Promise<boolean> {
   const existing = await pool.query(
     `SELECT 1 FROM user_tasks
@@ -112,8 +100,9 @@ export async function ensurePatientOhipTask(
         AND assignee_kind = 'patient'
         AND assignee_patient_id = $1
         AND status = 'open'
+        AND metadata->>'episodeId'=$2 AND metadata->>'timepoint'=$3
       LIMIT 1`,
-    [patientId],
+    [patientId, episodeId, timepoint],
   );
   if (existing.rows.length > 0) return false;
 
@@ -128,7 +117,7 @@ export async function ensurePatientOhipTask(
     taskType: 'ohip14',
     title: `OHIP-14 kérdőív kitöltése (${timepoint})`,
     description: 'Kérjük, töltse ki az életminőség-kérdőívet a betegportálon.',
-    metadata: { source: OHIP_TASK_SOURCE, timepoint },
+    metadata: { source: OHIP_TASK_SOURCE, episodeId, timepoint },
     createdByUserId: creator,
   });
   return true;
@@ -139,6 +128,7 @@ export async function pushPatientOhipReminder(
   pool: Pool,
   patientId: string,
   timepoint: OHIP14Timepoint,
+  episodeId: string,
 ): Promise<void> {
   try {
     const uid = await resolvePatientPortalUserId(pool, patientId);
@@ -147,8 +137,8 @@ export async function pushPatientOhipReminder(
       title: 'OHIP-14 kérdőív',
       body: `Kérjük, töltse ki a(z) ${timepoint} életminőség-kérdőívet.`,
       icon: '/icon-192x192.png',
-      tag: `ohip14-${timepoint}`,
-      data: { url: '/patient-portal/ohip14', type: 'reminder' },
+      tag: `ohip14-${episodeId}-${timepoint}`,
+      data: { url: `/patient-portal/ohip14?episodeId=${episodeId}&timepoint=${timepoint}`, type: 'reminder' },
     }, { patientId });
   } catch (err) {
     logger.error(`[ohip-tasks] push hiba (${patientId}):`, err);
@@ -159,13 +149,14 @@ export async function pushPatientOhipReminder(
  * Eszkaláció a kezelőorvoshoz, ha a beteg `OHIP_ESCALATION_AFTER`+ emlékeztető
  * után sem töltött ki. A felelős kezelőorvos kap egy `missing_data` feladatot,
  * hogy személyesen ösztönözze a beteget. Idempotens (egy nyitott eszkalációs
- * feladat per beteg+orvos). Visszatérés: true, ha most jött létre.
+ * feladat epizódonként és időablakonként). Visszatérés: true, ha most jött létre.
  */
 export async function escalateOhipToKezeloorvos(
   pool: Pool,
   patientId: string,
   patientName: string | null,
   timepoint: OHIP14Timepoint,
+  episodeId: string,
   priorReminderCount: number,
 ): Promise<boolean> {
   if (priorReminderCount < OHIP_ESCALATION_AFTER) return false;
@@ -188,8 +179,9 @@ export async function escalateOhipToKezeloorvos(
         AND patient_id = $1
         AND assignee_user_id = $2
         AND metadata->>'source' = 'ohip_escalation'
+        AND metadata->>'episodeId'=$3 AND metadata->>'timepoint'=$4
       LIMIT 1`,
-    [patientId, doc.id],
+    [patientId, doc.id, episodeId, timepoint],
   );
   if (existing.rows.length > 0) return false;
 
@@ -202,7 +194,7 @@ export async function escalateOhipToKezeloorvos(
     taskType: 'missing_data',
     title: `Beteg személyes megkérése – OHIP-14 (${timepoint}) – ${label}`,
     description: `A beteg ${priorReminderCount} emlékeztető után sem töltötte ki a(z) ${timepoint} OHIP-14 kérdőívet. Kérjük, személyesen ösztönözze a kitöltésre.`,
-    metadata: { source: 'ohip_escalation', timepoint },
+    metadata: { source: 'ohip_escalation', episodeId, timepoint },
     createdByUserId: doc.id,
   });
   return true;

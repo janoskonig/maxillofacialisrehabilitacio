@@ -1,3 +1,4 @@
+import { guidedSchema,labels,statuses,kinds } from './guide';
 import { z } from 'zod';
 import { addToothComponentFindings } from '@/lib/prosthesis-findings';
 import { positionLabel } from '@/lib/prosthesis-components';
@@ -77,11 +78,11 @@ export function hasDentalData(dental:EpisodeDentalStatus|undefined):boolean {
 }
 
 export const clinicalContentSchema=z.object({
-  reason:z.enum(REASON_VALUES),basics:z.object({...basicsShape,nem:z.enum(['ferfi','no']).nullable(),szuletesiDatum:reviewDate.nullable(),taj:z.string().trim().max(20).nullable().refine(v=>!v||/^\d{9}$/.test(v.replace(/-/g,'')),'A TAJ 9 számjegyből állhat.')}),
+  guided:guidedSchema.optional(),reason:z.enum(REASON_VALUES),basics:z.object({...basicsShape,nem:z.enum(['ferfi','no']).nullable(),szuletesiDatum:reviewDate.nullable(),taj:z.string().trim().max(20).nullable().refine(v=>!v||/^\d{9}$/.test(v.replace(/-/g,'')),'A TAJ 9 számjegyből állhat.')}),
   anamnesis:z.object({...textShape,...booleanShape,
     veleszuletettRendellenessegek:z.array(z.string().trim().max(200)).max(50).transform(values=>values.filter(Boolean)),
     maxillaDefektusRaszter:z.array(z.string().regex(/^r[0-5]c[0-7]$/)).max(48).refine(values=>normalizeDefectRaster('maxilla',values).length===values.length,'Érvénytelen vagy ismételt maxillaraszter-mező.'),
-    mandibulaDefektusRaszter:z.array(z.string().regex(/^r[0-5]c[0-7]$/)).max(48).refine(values=>normalizeDefectRaster('mandibula',values).length===values.length,'Érvénytelen vagy ismételt mandibularaszter-mező.'),
+    mandibulaDefektusRaszter:z.array(z.string().max(80)).max(60).refine(values=>normalizeDefectRaster('mandibula',values).length===values.length,'Érvénytelen vagy ismételt mandibularaszter-mező.'),
   }),
   surgicalHistory:z.enum(['unknown','none','documented']),surgeries:z.array(surgerySchema).max(100),
   baselineStateId:z.string().uuid().nullable(),
@@ -93,7 +94,7 @@ export const clinicalContentSchema=z.object({
   for(const key of ['szuletesiDatum'] as const){const value=c.basics[key];if(value&&!reviewDate.safeParse(value).success)ctx.addIssue({code:'custom',message:'Érvénytelen születési dátum.'});}
 });
 export const reviewCommandSchema=z.object({
-  requestKey:z.string().uuid(),expectedVersion:z.number().int().min(0),expectedReason:z.enum(REASON_VALUES),
+  requestKey:z.string().uuid(),expectedVersion:z.number().int().min(0),expectedReason:z.enum(REASON_VALUES).nullable(),
   effectiveOn:reviewDate,source:z.string().trim().min(1,'Az adatfelvétel forrása szükséges.').max(1000),
   note:z.string().trim().max(10000),sourceReviewId:z.string().uuid().nullable(),
   reviewed:z.literal(true),content:clinicalContentSchema,
@@ -109,7 +110,7 @@ export interface EpisodeClinicalReview {
   sourceReviewId:string|null;recordedAt:string;recordedBy:string;recorder:string;content:EpisodeClinicalContent;
 }
 export interface EpisodeClinicalWorkspace {
-  episode:{id:string;reason:EpisodeClinicalContent['reason'];chiefComplaint:string;status:string};
+  episode:{id:string;caseTitle?:string|null;reason:EpisodeClinicalContent['reason']|null;chiefComplaint:string|null;status:string};
   current:EpisodeClinicalReview|null;history:EpisodeClinicalReview[];latestVersion:number;
   template:EpisodeClinicalContent;templateProvenance:'legacy_unreviewed'|'review';
   legacyDental?:EpisodeDentalStatus;
@@ -140,6 +141,14 @@ export function clinicalReviewText(review:EpisodeClinicalReview):string{
   return [`Epizód: ${review.episodeId}; adatfelvétel: ${review.effectiveOn}; változat: ${review.version}`,
     `Rögzítette: ${review.recorder}; rögzítve: ${review.recordedAt}; forrás: ${review.source}`,
     `Ellátási ok: ${c.reason}`,...Object.entries(BASIC_LABELS).map(([key,label])=>`${label}: ${c.basics[key as keyof typeof c.basics]||'Nincs adat'}`),
+    ...(c.guided?[
+      kinds[c.guided.kind],
+      ...Object.entries(c.guided.fields).filter(([k,v])=>v&&k in labels&&!['diagnosis','bno'].includes(k)).map(([k,v])=>labels[k as keyof typeof labels]+' · '+v),
+      ...Object.entries(c.guided.teeth).map(([k,v])=>[k+'. foghely',statuses[v.status],v.reason].filter(Boolean).join(' · ')),
+      ...c.guided.steps.map(x=>['Tervezett lépés',x.tooth,x.label,x.wait&&x.wait+' nap'].filter(Boolean).join(' · ')),
+      c.guided.plan&&'Kezelési terv · '+c.guided.plan,
+      ...c.guided.interventions.map(x=>['Beavatkozás',x.procedure,x.result,x.note].filter(Boolean).join(' · ')),
+    ]:[]),
     ...CLINICAL_TEXT_FIELDS.filter(([key])=>c.anamnesis[key]).map(([key,label])=>`${label}: ${c.anamnesis[key]}`),
     ...CLINICAL_BOOLEAN_FIELDS.map(([key,label])=>`${label}: ${c.anamnesis[key]===null?'Nem ismert':c.anamnesis[key]?'Igen':'Nem'}`),
     ...c.surgeries.map(s=>`Műtét: ${s.occurredOn||s.approximateDate||'Időpontja nem ismert'}; ${s.procedure}; indok: ${s.indication||'Nincs adat'}; ${s.institution}; forrás: ${s.source}`),

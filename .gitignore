@@ -62,7 +62,10 @@ ADATBAZIS_OSSZEKOTES.md
 DATABASE_SETUP.md
 
 # Dokumentumok (kutatási/etikai tervezetek — nem verziózott)
-docs/
+docs/*
+!docs/EPIZOD_ATALLAS_ELLENORZES.md
+!docs/EPIZOD_FORRASJEGYZEK.md
+!docs/KLINIKAI_IRASSTOP.md
 # Showcase (untracked deck/pipeline work)
 showcase/
 

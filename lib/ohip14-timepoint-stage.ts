@@ -1,3 +1,4 @@
+import { budapestHour } from './datetime';
 import { OHIP14_TIMEPOINTS, type OHIP14Timepoint } from './types';
 
 // ── Window constants (days relative to delivery date) ─────────────────
@@ -9,9 +10,7 @@ import { OHIP14_TIMEPOINTS, type OHIP14Timepoint } from './types';
 // later window opens, it is fillable regardless of whether the earlier ones
 // were completed.
 //
-// The delivery date is the first stage event at/after "Átadás megtörtént"
-// (STAGE_6) — a patient moved straight to STAGE_7 also starts the clock
-// (lib/ohip14-stage.ts getDeliveryDate).
+// T1..T5 share the clinician-confirmed date of definitive delivery.
 const OPEN_DAYS: Record<Exclude<OHIP14Timepoint, 'T0'>, number> = {
   T1: 0,     // immediately at delivery
   T2: 30,    // 1 month after delivery
@@ -47,6 +46,12 @@ const LEGACY_PRE_PROSTHETIC_STAGES = [
 
 // ── Public types ──────────────────────────────────────────────────────
 
+export interface OhipEligibility {
+  episodeStatus: 'open' | 'closed' | 'paused' | null;
+  isRepair: boolean;
+  deceased: boolean;
+}
+
 export interface TimepointAvailability {
   allowed: boolean;
   reason?: string;
@@ -62,7 +67,7 @@ export interface TimepointAvailability {
  * T0  – stage-gated: allowed if current stage is before prosthetic phase
  *        (STAGE_0..STAGE_4) or no stage is set yet.
  * T1..T5 – delivery-date-relative: allowed once `now` reaches the timepoint's
- *        open day after delivery (first STAGE_6-or-beyond stage event; T1 opens
+ *        open day after confirmed definitive delivery (T1 opens
  *        immediately) and until the next timepoint opens. Missing an earlier
  *        timepoint never blocks a later one.
  */
@@ -71,8 +76,14 @@ export function getTimepointAvailability(
   currentStageCode: string | null,
   deliveryDate: Date | null,
   now: Date = new Date(),
+  episode?: OhipEligibility,
 ): TimepointAvailability {
+  if (episode?.deceased) return { allowed: false, reason: 'Elhunyt beteghez nem rögzíthető kérdőív.' };
+  if (episode?.isRepair) return { allowed: false, reason: 'A javítás nem indít új OHIP-követést.' };
   if (timepoint === 'T0') {
+    if (deliveryDate || (episode && episode.episodeStatus !== 'open')) {
+      return { allowed: false, reason: 'T0 csak nyitott epizódban, a protetikai fázis előtt tölthető ki.' };
+    }
     if (!currentStageCode) {
       return { allowed: true, reason: 'Protetikai fázis előtt kitölthető' };
     }
@@ -89,7 +100,7 @@ export function getTimepointAvailability(
   if (!deliveryDate) {
     return {
       allowed: false,
-      reason: 'Az átadás (STAGE_6 vagy azt követő stádium) még nem történt meg, ezért ez a timepoint nem elérhető.',
+      reason: 'Az utánkövetés a végleges fogpótlások átadási dátumának orvosi megerősítése után indul.',
     };
   }
 
@@ -103,7 +114,7 @@ export function getTimepointAvailability(
   if (closesAt && now >= closesAt) {
     return {
       allowed: false,
-      reason: `Ez a kérdőív már nem aktuális — egy későbbi timepoint van soron.`,
+      reason: `Az időablak lezárult. Már egy későbbi kérdőív esedékes.`,
       opensAt,
       closesAt,
     };
@@ -156,9 +167,11 @@ export const OHIP_TIMEPOINT_STAGE_CODES: Record<'T0', string> = {
 // ── Helpers ───────────────────────────────────────────────────────────
 
 function addDays(date: Date, days: number): Date {
-  const d = new Date(date);
-  d.setDate(d.getDate() + days);
-  return d;
+  // Keep clinic-local midnight across DST changes even on a UTC server.
+  const instant = new Date(date.getTime() + days * 86_400_000);
+  if (!days || budapestHour(date) !== 0) return instant;
+  const difference = budapestHour(instant);
+  return new Date(instant.getTime() - (difference > 12 ? difference - 24 : difference) * 3_600_000);
 }
 
 /**

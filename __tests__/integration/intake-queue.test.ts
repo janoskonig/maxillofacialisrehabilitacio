@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { GET, POST } from '@/app/api/recommendations/intake/route';
 import { getDbPool } from '@/lib/db';
+import { resolveTestDatabaseUrl } from './helpers/env';
 import { authedRequest, type TestAuthUser } from './helpers/auth';
 import {
   cleanupCreated, createTestAppointment, createTestEpisode, createTestPatient,
@@ -48,6 +49,29 @@ async function open(patientId: string, code = 'STAGE_0') {
   return episode.id;
 }
 
+// Recreate a pre-129 fixture only. All application requests run with the
+// guard enabled. The transactional lock keeps the fixture setup invisible
+// to other connections, even when setup fails and PostgreSQL rolls it back.
+async function legacyParallel(patientId:string,code='STAGE_0'){
+  const pool=getDbPool();
+  const episode=await createTestEpisode(undefined,patientId,{status:'paused'});
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    const database=(await client.query('SELECT current_database() AS name')).rows[0].name;
+    if(!database.endsWith('_test')||new URL(resolveTestDatabaseUrl()).pathname!=='/'+database) throw new Error('Elkülönített tesztadatbázis szükséges.');
+    await client.query("SET LOCAL lock_timeout='3s'");
+    await client.query('LOCK TABLE patient_episodes IN ACCESS EXCLUSIVE MODE');
+    await client.query('ALTER TABLE patient_episodes DISABLE TRIGGER prevent_parallel_episode_opening');
+    await client.query("UPDATE patient_episodes SET status='open' WHERE patient_id=$1 AND id=$2 AND status='paused'",[patientId,episode.id]);
+    await client.query('ALTER TABLE patient_episodes ENABLE TRIGGER prevent_parallel_episode_opening');
+    await client.query('COMMIT');
+  }catch(error){await client.query('ROLLBACK');throw error;}
+  finally{client.release();}
+  await stage(patientId,episode.id,code);
+  return episode.id;
+}
+
 describe('GET /api/recommendations/intake', () => {
   it('ranks registrations once per patient, including quick intake, and excludes inactive and finished cases', async () => {
     const admin = await staff('admin');
@@ -56,7 +80,7 @@ describe('GET /api/recommendations/intake', () => {
     const newer = await register('Újabb gyorsfelvétel', 2);
     const older = await register('Korábbi felvétel', 40);
     await open(older, 'STAGE_2');
-    await open(older, 'STAGE_4');
+    await legacyParallel(older, 'STAGE_4');
     const inCare = await register('Már kezelésben');
     await getDbPool().query("UPDATE patients SET intake_status = 'IN_CARE' WHERE id = $1", [inCare]);
     const deceased = await register('Elhunyt');
@@ -107,7 +131,7 @@ describe('GET /api/recommendations/intake', () => {
     const before = await read(doctor);
     const active = await register('Folyamatban');
     await open(active, 'STAGE_5');
-    await open(active, 'STAGE_1');
+    await legacyParallel(active, 'STAGE_1');
     const visit = async (
       day: number, type: 'munkafazis' | 'elso_konzultacio',
       status: 'completed' | 'cancelled_by_patient' | null, approval = 'approved',
@@ -221,7 +245,7 @@ describe('POST /api/recommendations/intake', () => {
     const quick = await register('Gyorsfelvétel', 60);
     const multiple = await register('Két előkészítés', 40);
     await open(multiple, 'STAGE_2');
-    await open(multiple, 'STAGE_4');
+    await legacyParallel(multiple, 'STAGE_4');
     const next = await register('Utánuk vár', 5);
     const clinicalState = async () => (await getDbPool().query(
       `SELECT p.id, p.intake_status, e.id AS episode_id, e.status, e.closed_at, s.stage_code
@@ -280,7 +304,7 @@ describe('POST /api/recommendations/intake', () => {
     const first = await open(patientId);
     const original = entries((await read(doctor)).rows, patientId);
     expect(await change(doctor, 'complete', original)).toBe(200);
-    const second = await open(patientId);
+    const second = await legacyParallel(patientId);
     const returned = entries((await read(doctor)).rows, patientId);
     expect(await change(doctor, 'complete', returned)).toBe(200);
     expect(await change(doctor, 'restore', entries((await read(doctor)).completedRows, patientId))).toBe(200);
@@ -300,7 +324,7 @@ describe('POST /api/recommendations/intake', () => {
     const doctor = await staff();
     const patientId = await register('Részben akadályozott');
     const blocked = await open(patientId);
-    const eligible = await open(patientId);
+    const eligible = await legacyParallel(patientId);
     await getDbPool().query(
       `INSERT INTO episode_blocks (episode_id, key, active, expected_unblock_date)
        VALUES ($1, 'WAIT_QUOTE', true, now() + interval '1 day')`, [blocked],

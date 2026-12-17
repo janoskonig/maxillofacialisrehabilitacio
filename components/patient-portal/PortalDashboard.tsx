@@ -93,7 +93,10 @@ export function PortalDashboard({ onOverviewChange }: PortalDashboardProps) {
           const { items, ohipStatusKnown } = await tasksRes.json();
           if (Array.isArray(items) && ohipStatusKnown === true) {
             setOpenTaskCount(items.length);
-            setOhipTask(items.find(item => item.taskType === 'ohip14') ?? null);
+            const pending = items.filter(item => item.taskType === 'ohip14');
+            setOhipTask(pending.length > 1
+              ? { description: `${pending.length} kezeléshez esedékes`, href: '/patient-portal/ohip14' }
+              : pending[0] ?? null);
           }
         }
       } catch {

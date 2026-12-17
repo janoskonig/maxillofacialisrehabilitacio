@@ -2,7 +2,7 @@
 
 import { useRemoteData } from '@/hooks/useRemoteData';
 import type { EpisodeTreatmentPlanRecord } from '@/lib/episode-treatment-plan';
-import { episodeAnamnesisHref } from '@/lib/episode-overview';
+import { episodeAnamnesisHref, newReviewHref } from '@/lib/episode-overview';
 import type { Patient, PatientEpisode } from '@/lib/types';
 import { EpisodePathwayEditor } from '../EpisodePathwayEditor';
 import { EpisodeStepsManager } from '../EpisodeStepsManager';
@@ -56,7 +56,7 @@ export function PatientEpisodePlan({
       recordedOn: latest?.occurred_on,
       loading: status === 'loading',
       retry: status !== 'loading' && (!plan || (latest && !latest.layers)) ? retry : undefined,
-      chartHref: episodeAnamnesisHref(patientId, episode.id) + '#adatfelulvizsgalat',
+      chartHref: episode.status==='open' ? newReviewHref(patientId,episode.id) : episodeAnamnesisHref(patientId,episode.id),
     }}
     episodeId={episode.id}
     caseTitle={episode.caseTitle || episode.chiefComplaint}

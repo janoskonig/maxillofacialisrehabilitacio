@@ -3,8 +3,9 @@ import { getDbPool } from '@/lib/db';
 import { verifyPatientPortalSession } from '@/lib/patient-portal-server';
 import { apiHandler } from '@/lib/api/route-handler';
 import { listOpenTasksForPatient, type UserTaskRow } from '@/lib/user-tasks';
-import { getCurrentEpisodeAndStage } from '@/lib/ohip14-stage';
-import { getTimepointAvailability } from '@/lib/ohip14-timepoint-stage';
+import { listOhipContexts, pendingOhipTimepoint } from '@/lib/ohip14-stage';
+import { habitContexts, missingHabits, habitTaskFields } from '@/lib/portal-habits';
+import { clinicDateKey } from '@/lib/datetime';
 import { ohip14TimepointOptions } from '@/lib/types';
 import {
   buildPortalTreatmentPlanSummary,
@@ -19,7 +20,7 @@ function taskHref(task: UserTaskRow): string {
     return `/patient-portal/tasks#document-${task.id}`;
   }
   if (task.taskType === 'missing_data' && task.metadata?.source === 'patient_selffill') {
-    return '/patient-portal/profile#health-habits';
+    return `/patient-portal/profile?habitsEpisode=${task.metadata.episodeId}#health-habits`;
   }
   if (task.taskType === 'manual' && task.metadata?.source === 'consent_nudge') {
     return '/patient-portal/profile#consent';
@@ -60,9 +61,21 @@ export const GET = apiHandler(async (req) => {
     codeToLabel
   );
 
-  // The persisted reminder lacks an episode ID and may outlive the window
-  // or the response. Derive a single task from current availability.
-  const items: Array<Record<string, unknown>> = dbTasks
+  // A generic or stale prompt must never lead to a different episode.
+  const selfFill = (task: UserTaskRow) => task.taskType === 'missing_data' && task.metadata?.source === 'patient_selffill';
+  const habits = dbTasks.some(selfFill) ? await habitContexts(pool, patientId) : [];
+  const visibleTasks = dbTasks.flatMap(task => {
+    if (!selfFill(task)) return [task];
+    const episode = habits.find(e => e.episodeId === task.metadata.episodeId);
+    if (!episode) return [];
+    const missing = missingHabits(episode);
+    if (!missing.length) return [];
+    const { missingKeys, description } = habitTaskFields(missing);
+    return [{ ...task, description, metadata: { ...task.metadata, missingKeys } }];
+  });
+
+  // A reminder can outlive its window. Derive one task per pending episode.
+  const items: Array<Record<string, unknown>> = visibleTasks
     .filter(task => task.taskType !== 'ohip14')
     .map(task => ({
       kind: 'task',
@@ -78,24 +91,20 @@ export const GET = apiHandler(async (req) => {
 
   let ohipStatusKnown = true;
   try {
-    const { episodeId, stageCode, deliveryDate } = await getCurrentEpisodeAndStage(pool, patientId);
-    if (episodeId) {
-      const completed = await pool.query<{ timepoint: string }>(
-        'SELECT timepoint FROM ohip14_responses WHERE patient_id = $1 AND episode_id = $2',
-        [patientId, episodeId],
-      );
-      const answered = new Set(completed.rows.map(row => row.timepoint));
-      const pending = ohip14TimepointOptions.find(tp =>
-        !answered.has(tp.value) && getTimepointAvailability(tp.value, stageCode, deliveryDate).allowed,
-      );
-      if (pending) {
+    for (const ctx of await listOhipContexts(pool, patientId)) {
+      if (ctx.reminderOptOut) continue;
+      const { episodeId, deliveryDate, openedOn } = ctx;
+      const tp = pendingOhipTimepoint(ctx);
+      const pending = ohip14TimepointOptions.find(option => option.value === tp);
+      if (episodeId && pending) {
+        const date = deliveryDate ? `Átadás ${clinicDateKey(deliveryDate)}` : `Kezelés kezdete ${openedOn}`;
         const params = new URLSearchParams({ episodeId, timepoint: pending.value });
         items.unshift({
           kind: 'virtual_ohip',
-          id: 'virtual:ohip14',
+          id: `virtual:ohip14:${episodeId}:${tp}`,
           taskType: 'ohip14',
           title: 'OHIP-14 kérdőív kitöltése',
-          description: `${pending.label} – ${pending.description}`,
+          description: `${date} · ${pending.label} – ${pending.description}`,
           href: `/patient-portal/ohip14?${params}`,
           createdAt: new Date().toISOString(),
         });

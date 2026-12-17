@@ -17,7 +17,7 @@ export const GET = apiHandler(async (req, { correlationId }) => {
   }
 
   const pool = getDbPool();
-  const { episodeId, stageCode, stage, useNewModel, deliveryDate } = await getOhipPatientContext(pool, patientId);
+  const { episodeId, stageCode, stage, useNewModel, deliveryDate } = await getOhipPatientContext(pool, patientId, req.nextUrl.searchParams.get('episodeId'));
 
   if (!episodeId && !stage) {
     return NextResponse.json({

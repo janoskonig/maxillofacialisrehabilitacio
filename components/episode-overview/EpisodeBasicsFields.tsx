@@ -13,8 +13,8 @@ export function institutionForDoctor(name: string | null, doctors: Doctor[]): st
   return institutions.length === 1 ? institutions[0]! : null;
 }
 
-export function EpisodeBasicsFields({ value, effectiveOn, onChange }: {
-  value: Basics; effectiveOn: string; onChange: (value: Basics) => void;
+export function EpisodeBasicsFields({ value, effectiveOn, onChange,autoCompleteInstitution=true }: {
+  value: Basics; effectiveOn: string;autoCompleteInstitution?:boolean; onChange: (value: Basics) => void;
 }) {
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   useEffect(() => {
@@ -26,8 +26,8 @@ export function EpisodeBasicsFields({ value, effectiveOn, onChange }: {
   }, []);
   useEffect(() => {
     const institution = institutionForDoctor(value.kezeleoorvos, doctors);
-    if (institution && !value.kezeleoorvosIntezete?.trim()) onChange({ ...value, kezeleoorvosIntezete: institution });
-  }, [doctors, value, onChange]);
+    if (autoCompleteInstitution && institution && !value.kezeleoorvosIntezete?.trim()) onChange({ ...value, kezeleoorvosIntezete: institution });
+  }, [doctors, value, onChange,autoCompleteInstitution]);
   const guardian = requiresGuardian(value.szuletesiDatum, new Date(`${effectiveOn}T12:00:00`));
   const field = (key: keyof Basics) => <label key={key} className="block text-sm">{BASIC_LABELS[key]}
     {key === 'nem' ? <div className="mt-1 flex gap-2" role="group" aria-label="Nem">

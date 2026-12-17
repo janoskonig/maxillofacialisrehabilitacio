@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { BASE_LABELS,NATURAL_TOOTH_BASE_OPTIONS,readConditions,patchToothConditions,UPPER_ROW,LOWER_ROW,type ToothConditions } from '@/components/patient-form/odontogram/tooth-conditions';
+import { BASE_LABELS,NATURAL_TOOTH_BASE_OPTIONS,readConditions,patchToothConditions,type ToothConditions } from '@/components/patient-form/odontogram/tooth-conditions';
 import { emptyLayers, type ClinicalLayers, type Position } from '@/lib/prosthesis-lifecycle/model';
 import { ClinicalArch } from './ClinicalArch';
 import { formInput } from './WorkflowForm';
@@ -12,11 +12,11 @@ import { useBreakpoint } from '@/hooks/useBreakpoint';
 import { MobileBottomSheet } from '@/components/mobile/MobileBottomSheet';
 import { COMPONENT_CONTEXTS,COMPONENT_IDS,PROSTHESIS_COMPONENTS,positionLabel,MAX_PROSTHESIS_POSITIONS } from '@/lib/prosthesis-components';
 
-export function ProsthesisPositionField({jaw,positions,onChange,expanded=false}:{expanded?:boolean;jaw:'felso'|'also'|'';positions:Position[];onChange:(positions:Position[])=>void}) {
+export function ProsthesisPositionField({jaw,positions,onChange}:{jaw:'felso'|'also'|'';positions:Position[];onChange:(positions:Position[])=>void}) {
   const [role,setRole]=useState<Position['role']|''>('');
   const selected=positions.filter(p=>p.role===role).map(p=>p.tooth);
   const layers=emptyLayers();for(const p of positions)layers.prostheses[`${p.tooth}:${p.role}`]=p;
-  return <details className="rounded-xl border border-slate-200 p-3 dark:border-slate-700" open={expanded}><summary className="cursor-pointer text-sm font-medium">A pótlás helye a fogíven · {positions.length?`${positions.length} megadott pozíció`:'ha ismert'}</summary><div className="mt-3 space-y-3">
+  return <details className="rounded-xl border border-slate-200 p-3 dark:border-slate-700"><summary className="cursor-pointer text-sm font-medium">A pótlás helye a fogíven · {positions.length?`${positions.length} megadott pozíció`:'ha ismert'}</summary><div className="mt-3 space-y-3">
     <p className="text-xs text-slate-500">Válassz elemet, majd kattints a megfelelő foghelyekre. Egy foghelyhez több elem is rendelhető; a korábbi jelölések megmaradnak.</p>
     <label className="block text-sm font-medium">Mit jelölsz a fogíven?<select className={formInput} value={role} onChange={e=>setRole(e.target.value as Position['role'])}><option value="">Válassz elemet…</option>{Object.entries(COMPONENT_CONTEXTS).map(([context,label])=><optgroup key={context} label={label}>{COMPONENT_IDS.filter(id=>PROSTHESIS_COMPONENTS[id].context===context).map(id=><option key={id} value={id}>{PROSTHESIS_COMPONENTS[id].label}</option>)}</optgroup>)}</select></label>{!role&&<p className="text-xs text-slate-500">Előbb válassz konkrét elemet a három csoport egyikéből.</p>}
     {!jaw?<p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Előbb válaszd ki, hogy felső vagy alsó fogpótlásról van szó.</p>:<ClinicalArch jaw={jaw} layers={layers} selected={selected} label="Fogpótlás helyének kijelölése" onSelect={role?tooth=>{if(selected.includes(tooth))onChange(positions.filter(p=>!(p.tooth===tooth&&p.role===role)));else if(positions.length<MAX_PROSTHESIS_POSITIONS)onChange([...positions,{tooth,role}]);}:undefined}/>}
@@ -25,7 +25,7 @@ export function ProsthesisPositionField({jaw,positions,onChange,expanded=false}:
   </div></details>;
 }
 
-export function DentalAssessmentField({layers,onChange,expanded=false,disabled=false}:{layers:ClinicalLayers;onChange:(layers:ClinicalLayers)=>void;expanded?:boolean;disabled?:boolean}) {
+export function DentalAssessmentField({layers,onChange,disabled=false}:{layers:ClinicalLayers;onChange:(layers:ClinicalLayers)=>void;disabled?:boolean}) {
   const [selected,setSelected]=useState<number|null>(null),[sheetOpen,setSheetOpen]=useState(false);
   const mobile=useBreakpoint()==='mobile';
   function updateBase(tooth:number,value:string){
@@ -58,14 +58,14 @@ export function DentalAssessmentField({layers,onChange,expanded=false,disabled=f
           onChange(next);
         }}><option value="">Nem ismert / nincs bejegyzés</option><option value="yes">Implantátum jelen</option><option value="no">Implantátum nincs</option></select></label>
       </div>
-      {expanded?<details><summary className="cursor-pointer text-sm">Részletes lelet és fogpótlási elemek · {components.length}</summary><div className="mt-3">{detail}</div></details>:detail}
+      {detail}
     </fieldset>;
   };
   const panel=selected!==null?<fieldset className="min-w-0 rounded-xl bg-blue-50 p-3 dark:bg-blue-950/40"><legend className="text-sm font-semibold">{selected}. foghely</legend>{fields(selected)}</fieldset>:null;
   return <div className="min-w-0 space-y-4 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
     <div><h3 className="text-sm font-semibold">Mit mutatott a vizsgálat?</h3><p className="mt-1 text-xs text-slate-500">Kattints egy foghelyre. A vizsgálati lelet és a megfigyelt fogpótlási elemek külön megadhatók; a nem ismert adatokat hagyd üresen.</p></div>
-    <ClinicalArch layers={layers} selected={selected===null?[]:[selected]} label="Vizsgált fog kiválasztása" onSelect={expanded||disabled?undefined:tooth=>{setSelected(tooth);if(mobile)setSheetOpen(true);}}/>
-    {expanded?[UPPER_ROW,LOWER_ROW].map((row,i)=><fieldset key={i}><legend className="mb-2 text-sm font-semibold">{i?'Alsó':'Felső'} állcsont · minden fog</legend><div className="grid gap-2 md:grid-cols-2">{row.map(tooth=><div key={tooth} className="min-w-0 rounded-xl bg-slate-50 p-3 dark:bg-slate-900"><p className="mb-2 font-semibold">{tooth}. foghely</p>{fields(tooth)}</div>)}</div></fieldset>):mobile?<>
+    <ClinicalArch layers={layers} selected={selected===null?[]:[selected]} label="Vizsgált fog kiválasztása" onSelect={disabled?undefined:tooth=>{setSelected(tooth);if(mobile)setSheetOpen(true);}}/>
+    {mobile?<>
       {selected!==null&&<button type="button" className="w-full rounded-xl border p-3 text-sm" onClick={()=>setSheetOpen(true)}>{selected}. foghely · lelet és fogpótlási elemek</button>}
       <MobileBottomSheet open={sheetOpen} onOpenChange={setSheetOpen} title="Vizsgált foghely">{panel}<button type="button" className="mt-4 w-full rounded-xl bg-blue-700 p-3 text-sm text-white" onClick={()=>setSheetOpen(false)}>Kész – vissza a fogívhez</button></MobileBottomSheet>
     </>:panel??<p className="text-sm text-slate-500">Válassz egy foghelyet a fenti ábrán.</p>}

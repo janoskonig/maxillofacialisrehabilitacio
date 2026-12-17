@@ -28,6 +28,7 @@ export const GET = apiHandler(async (req) => {
       documentsResult,
       ohipResult,
       consentsResult,
+      habitsResult,
     ] = await Promise.all([
       pool.query(
         `SELECT id, nev, taj, telefonszam, szuletesi_datum, nem, email, cim, varos, iranyitoszam,
@@ -72,15 +73,27 @@ export const GET = apiHandler(async (req) => {
         [patientId]
       ),
       pool.query(
-        `SELECT timepoint, total_score, completed_at, created_at
-         FROM ohip14_responses WHERE patient_id = $1
-         ORDER BY created_at DESC`,
+        `SELECT r.timepoint, r.total_score, r.completed_at, r.created_at, pe.id AS episode_id,
+                a.delivery_date::text AS followup_start_date
+         FROM ohip14_responses r
+         LEFT JOIN patient_episodes pe ON pe.id=r.episode_id AND pe.patient_id=r.patient_id
+         LEFT JOIN ohip14_episode_anchors a ON a.episode_id=pe.id
+         WHERE r.patient_id = $1
+         ORDER BY r.created_at DESC`,
         [patientId]
       ),
       pool.query(
         `SELECT purpose, policy_version, given_at, withdrawn_at
          FROM gdpr_consents WHERE patient_id = $1
          ORDER BY given_at DESC`,
+        [patientId]
+      ),
+      pool.query(
+        `SELECT h.episode_id, h.version, h.submitted_at, h.source, h.answers
+         FROM episode_portal_habits h
+         JOIN patient_episodes e ON e.id=h.episode_id AND e.patient_id=h.patient_id
+         WHERE h.patient_id=$1
+         ORDER BY h.submitted_at, h.episode_id, h.version`,
         [patientId]
       ),
     ]);
@@ -109,6 +122,7 @@ export const GET = apiHandler(async (req) => {
         note: 'File contents are not included in this export. Contact the data controller to request document copies.',
       })),
       ohip14Responses: ohipResult.rows,
+      portalHabitReports: habitsResult.rows,
       consentRecords: consentsResult.rows,
     };
 
@@ -118,6 +132,7 @@ export const GET = apiHandler(async (req) => {
       status: 200,
       headers: {
         'Content-Type': 'application/json',
+        'Cache-Control': 'private, no-store',
         'Content-Disposition': `attachment; filename="gdpr-data-export-${new Date().toISOString().split('T')[0]}.json"`,
       },
     });

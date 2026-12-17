@@ -1,3 +1,4 @@
+import { episodeRequired, hasLegacyClinicalInput, requiresEpisode } from '@/lib/patient-chart/legacy-writes';
 import { savePatientProsthesisTypes } from '@/lib/patient-prosthesis-types';
 import { NextResponse } from 'next/server';
 import { PATIENT_NEXT_APPOINTMENT_FROM } from '@/lib/queries/patient-next-appointment';
@@ -18,7 +19,6 @@ import { markConsentPending } from '@/lib/research-registry/research-consent-ser
 import { triggerConsentRequest } from '@/lib/consent-reminders';
 import { requiresGuardian } from '@/lib/legal/legal-capacity';
 import { applyKezeleoorvosFromForm } from '@/lib/kezeleoorvos-assignment';
-import { openIntakeEpisode } from '@/lib/patient-intake-episode';
 import {
   isPatientAdditionalFilter,
   isPatientQuickView,
@@ -434,16 +434,18 @@ export const GET = authedHandler(async (req, { auth }) => {
 
 export const POST = authedHandler(async (req, { auth }) => {
   const body = await req.json();
-  logger.info('POST /api/patients - Fogadott adatok:', JSON.stringify(body, null, 2));
+
   
   let validatedPatient = patientSchema.parse(body);
   if (validatedPatient.halalDatum) {
     return NextResponse.json({ error: 'A halálozás csak a mentett beteg kartonján, külön megerősítéssel rögzíthető.' }, { status: 400 });
   }
-  logger.info('Validált adatok:', JSON.stringify(validatedPatient, null, 2));
+
 
   const pool = getDbPool();
 
+  const episodeOnly = await requiresEpisode(pool);
+  if (episodeOnly && hasLegacyClinicalInput(validatedPatient)) return NextResponse.json(episodeRequired,{status:409});
   const validCodesResult = await pool.query(`SELECT code FROM treatment_types`);
   const validCodes = new Set((validCodesResult.rows ?? []).map((r: { code: string }) => r.code));
   const fieldErrors: Array<{ path: string; code: string; value: string }> = [];
@@ -545,6 +547,18 @@ export const POST = authedHandler(async (req, { auth }) => {
     );
     const newId = coreResult.rows[0].id;
 
+    if (episodeOnly) {
+      // Keep registration and inbound referral available without establishing any findings.
+      await client.query(`INSERT INTO patient_referral (patient_id,beutalo_orvos,beutalo_intezmeny,beutalo_indokolas)
+        VALUES ($1,$2,$3,$4)`,[newId,p.beutaloOrvos||null,p.beutaloIntezmeny||null,p.beutaloIndokolas||null]);
+      await client.query(`INSERT INTO patient_anamnesis (patient_id,maxilladefektus_van,mandibuladefektus_van,
+        nyelvmozgasok_akadalyozottak,gombocos_beszed,radioterapia,chemoterapia)
+        VALUES ($1,NULL,NULL,NULL,NULL,NULL,NULL)`,[newId]);
+      await client.query(`INSERT INTO patient_dental_status (patient_id,nem_ismert_poziciokban_implantatum,
+        felso_fogpotlas_van,felso_fogpotlas_elegedett,also_fogpotlas_van,also_fogpotlas_elegedett)
+        VALUES ($1,NULL,NULL,NULL,NULL,NULL)`,[newId]);
+      await client.query('INSERT INTO patient_treatment_plans (patient_id) VALUES ($1)',[newId]);
+    } else {
     await Promise.all([
       client.query(
         `INSERT INTO patient_referral (patient_id, beutalo_orvos, beutalo_intezmeny, beutalo_indokolas, primer_mutet_leirasa, mutet_ideje, szovettani_diagnozis, nyaki_blokkdisszekcio)
@@ -570,6 +584,7 @@ export const POST = authedHandler(async (req, { auth }) => {
 
 
     await savePatientProsthesisTypes(client,newId,p);
+    }
     await client.query('COMMIT');
 
     // Kezelőorvos: a form a nevet küldi → feloldjuk user_id-ra és KÉZI
@@ -605,35 +620,8 @@ export const POST = authedHandler(async (req, { auth }) => {
     `Patient ID: ${result.rows[0].id}, Name: ${result.rows[0].nev || 'N/A'}`
   );
 
-  // Új beteg → azonnal nyíljon ellátási epizód a beutaló adataiból, STAGE_0
-  // („Első konzultációra vár") stádiummal, hogy a beteg ne maradjon epizód
-  // nélkül a pipeline-on. A gyors felvétel űrlapon a beutaló-mezők még üresek
-  // lehetnek — azokat a későbbi mentés (PUT) pótolja az epizódra is
-  // (lib/patient-intake-episode.ts). Az epizód hibája ne buktassa el a beteg
-  // felvételét: logolunk és megyünk tovább.
-  let episode = null;
-  try {
-    episode = await openIntakeEpisode(pool, {
-      patientId: result.rows[0].id as string,
-      createdBy: userEmail,
-      source: validatedPatient,
-    });
-    if (episode) {
-      await logActivity(
-        req,
-        userEmail,
-        'patient_episode_created',
-        JSON.stringify({
-          patientId: result.rows[0].id,
-          episodeId: episode.id,
-          reason: episode.reason,
-          auto: true,
-        })
-      );
-    }
-  } catch (episodeErr) {
-    logger.error('Automatikus epizódnyitás sikertelen (create):', episodeErr);
-  }
+  // Episode creation is an explicit clinical action. Preserve the response contract.
+  const episode = null;
 
   // Beutaló orvos szöveges név → user_id FK (statisztika + emlékeztető-célzás).
   recomputeReferrerUserIdSilent(result.rows[0].id as string);

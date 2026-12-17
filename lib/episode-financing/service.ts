@@ -30,13 +30,14 @@ export async function saveEpisodeFinancing(patientId:string,actor:string,c:Finan
     await db.query('BEGIN');
     if(c.costBreakdown&&!await probeColumnExists(db,'episode_financing_events','cost_breakdown'))throw new HttpError(503,'A háromrészes költségbontáshoz a 115-ös adatbázis-frissítés szükséges.');
     if(!(await db.query('SELECT id FROM patients WHERE id=$1 FOR UPDATE',[patientId])).rowCount)throw new HttpError(404,'Beteg nem található');
-    const ep=(await db.query('SELECT id FROM patient_episodes WHERE id=$1 AND patient_id=$2 FOR UPDATE',[c.episodeId,patientId])).rows[0];
+    const ep=(await db.query('SELECT id,status FROM patient_episodes WHERE id=$1 AND patient_id=$2 FOR UPDATE',[c.episodeId,patientId])).rows[0];
     if(!ep)throw new HttpError(404,'A beteg ellátási epizódja nem található');
     const retry=(await db.query('SELECT id,payload,kind FROM prosthesis_clinical_events WHERE patient_id=$1 AND request_key=$2',[patientId,c.requestKey])).rows[0];
     if(retry){
       if(retry.kind!=='financing_changed'||canonical(retry.payload.command)!==canonical(c))throw new HttpError(409,'Az ismétlési kulcs más tartalomhoz tartozik');
       await db.query('COMMIT');return {id:retry.payload.entityId as string,eventId:retry.id as string};
     }
+    if(ep.status!=='open')throw new HttpError(409,'Csak aktív epizód finanszírozása módosítható.');
     const history=await loadFinancingHistory(db,c.episodeId),revision=history.reduce((v,e)=>Math.max(v,e.version),0);
     if(revision!==c.expectedVersion)throw new HttpError(409,'A finanszírozás közben módosult. Töltse be és tekintse át a friss állapotot.','FINANCING_CONFLICT');
     if(c.planVersionId){

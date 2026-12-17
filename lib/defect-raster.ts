@@ -1,16 +1,17 @@
 /**
- * Raszterezett defektus-osztályozás (maxilla / mandibula).
+ * Defektus-kiterjedés: maxillán raszter, mandibulán 12 anatómiai régió.
+ * A korábbi mandibularaszter megmarad a régi jelölések olvasásához.
  *
  * A Brown- (maxilla) és a Kovács–Dobák- (mandibula) osztályok helyett a
- * defektus KITERJEDÉSÉT jelöljük: egy-egy sematikus állcsontképre (okkluzális
- * nézet) fektetett rácson a klinikus bejelöli az érintett mezőket. A tárolt
- * érték a bejelölt mezők kulcsainak listája (pl. ["r2c1", "r2c2"]) — JSONB
+ * defektus KITERJEDÉSÉT jelöljük sematikus állcsontképen (okkluzális nézet).
+ * A tárolt érték a rasztermezők vagy régiók kulcsainak listája
+ * (pl. ["r2c1", "r2c2"] vagy ["mand-sublingual"]) — JSONB
  * tömb a `patient_anamnesis.maxilla_defektus_raszter` /
  * `mandibula_defektus_raszter` oszlopban (098-as migráció). A régi
  * `brown_*` / `kovacs_dobak_osztaly` oszlopok archívként megmaradnak, de az
  * űrlapon már nem szerkeszthetők.
  *
- * Koordináta-konvenció (az odontogram / FDI mintájára):
+ * A raszter koordináta-konvenciója (az odontogram / FDI mintájára):
  *  - sorok (r0…r5) ELÖLRŐL hátrafelé: metszők → szemfog → kisőrlők →
  *    nagyőrlők → tuber (maxilla) / angulus (mandibula) → lágyszájpad / ramus;
  *  - oszlopok (c0…c7) a beteg JOBB oldalától (képernyőn bal) a BAL oldaláig:
@@ -23,6 +24,8 @@
  * 40-es cellák); egy mező akkor jelölhető, ha legalább ~15 %-a csontra vagy
  * szájpadra esik, a zónakód a domináns szövet.
  */
+
+import { MANDIBULA_DEFECT_REGIONS, mandibulaRegion } from './mandibula-defect-regions';
 
 export type DefectJaw = 'maxilla' | 'mandibula';
 
@@ -151,6 +154,11 @@ export function selectableCellKeys(layout: DefectRasterLayout): string[] {
 }
 
 function compareCellKeys(a: string, b: string): number {
+  const regionA = mandibulaRegion(a);
+  const regionB = mandibulaRegion(b);
+  if (regionA || regionB) {
+    return (regionA?.number ?? 100) - (regionB?.number ?? 100);
+  }
   const pa = parseCellKey(a);
   const pb = parseCellKey(b);
   if (!pa || !pb) return a.localeCompare(b);
@@ -158,9 +166,11 @@ function compareCellKeys(a: string, b: string): number {
 }
 
 /**
- * Tetszőleges tárolt / beérkező érték → érvényes, deduplikált, sor-major
- * rendezett kulcslista. Elfogad tömböt és JSON-szöveget; az ismeretlen vagy
+ * Tetszőleges tárolt / beérkező érték → érvényes, deduplikált kulcslista.
+ * Régiók számozás szerint, majd rasztermezők sor-major sorrendben.
+ * Elfogad tömböt és JSON-szöveget; az ismeretlen vagy
  * nem jelölhető mezőket eldobja (a szerver is ezzel normalizál mentés előtt).
+ * Mandibulán a régiókulcsokat és a régi raszterkulcsokat is megőrzi.
  */
 export function normalizeDefectRaster(jaw: DefectJaw, value: unknown): string[] {
   const layout = DEFECT_RASTER_LAYOUTS[jaw];
@@ -175,6 +185,11 @@ export function normalizeDefectRaster(jaw: DefectJaw, value: unknown): string[] 
   if (!Array.isArray(raw)) return [];
   const set = new Set<string>();
   for (const item of raw) {
+    const region = jaw === 'mandibula' ? mandibulaRegion(item) : undefined;
+    if (region) {
+      set.add(region.key);
+      continue;
+    }
     const p = parseCellKey(item);
     if (p && isSelectableCell(layout, p.row, p.col)) set.add(cellKey(p.row, p.col));
   }
@@ -185,7 +200,7 @@ export function isDefectRasterEmpty(jaw: DefectJaw, value: unknown): boolean {
   return normalizeDefectRaster(jaw, value).length === 0;
 }
 
-/** Egy mező be-/kikapcsolása; nem jelölhető mezőnél a lista változatlan. */
+/** Egy mező vagy régió kapcsolása; érvénytelen kulcsnál a lista változatlan. */
 export function setDefectCell(
   jaw: DefectJaw,
   cells: unknown,
@@ -193,9 +208,8 @@ export function setDefectCell(
   selected: boolean
 ): string[] {
   const current = normalizeDefectRaster(jaw, cells);
-  const p = parseCellKey(key);
-  if (!p || !isSelectableCell(DEFECT_RASTER_LAYOUTS[jaw], p.row, p.col)) return current;
-  const normalizedKey = cellKey(p.row, p.col);
+  const normalizedKey = normalizeDefectRaster(jaw, [key])[0];
+  if (!normalizedKey) return current;
   const has = current.includes(normalizedKey);
   if (selected === has) return current;
   return selected
@@ -205,24 +219,24 @@ export function setDefectCell(
 
 export function toggleDefectCell(jaw: DefectJaw, cells: unknown, key: string): string[] {
   const current = normalizeDefectRaster(jaw, cells);
-  const p = parseCellKey(key);
-  const has = !!p && current.includes(cellKey(p.row, p.col));
+  const normalizedKey = normalizeDefectRaster(jaw, [key])[0];
+  const has = !!normalizedKey && current.includes(normalizedKey);
   return setDefectCell(jaw, current, key, !has);
 }
 
 export type DefectSide = 'jobb' | 'bal' | 'kétoldali';
 
 export interface DefectRasterSummary {
-  /** Bejelölt mezők száma. */
+  /** Bejelölt mezők vagy régiók száma. */
   count: number;
-  /** Jelölhető mezők száma összesen. */
+  /** Jelölhető mezők vagy régiók száma összesen. */
   total: number;
-  /** count / total, egész százalék. */
+  /** count / total, egész százalék; nem anatómiai területarány. */
   percent: number;
   side: DefectSide | null;
   /** Eléri-e a középvonal melletti (J1 / B1) mezőket. */
   reachesMidline: boolean;
-  /** Mindkét oldalon van bejelölt mező (átlépi a középvonalat). */
+  /** Mindkét oldalon van jelölés; régióknál nem jelent folytonos defektust. */
   bilateral: boolean;
   zones: DefectZoneCode[];
   /** [legelülső sor, leghátsó sor] vagy null, ha üres. */
@@ -245,6 +259,28 @@ const SIDE_LABELS: Record<DefectSide, string> = {
 export function summarizeDefectRaster(jaw: DefectJaw, value: unknown): DefectRasterSummary {
   const layout = DEFECT_RASTER_LAYOUTS[jaw];
   const cells = normalizeDefectRaster(jaw, value);
+  const regions = MANDIBULA_DEFECT_REGIONS.filter((region) => cells.includes(region.key));
+  if (jaw === 'mandibula' && (regions.length > 0 || cells.length === 0)) {
+    const right = regions.some((region) => region.side === 'right');
+    const left = regions.some((region) => region.side === 'left');
+    const legacyCount = cells.length - regions.length;
+    return {
+      count: regions.length,
+      total: MANDIBULA_DEFECT_REGIONS.length,
+      // A régiók darabszámának aránya, nem anatómiai területarány.
+      percent: Math.round(regions.length / MANDIBULA_DEFECT_REGIONS.length * 100),
+      side: right && left ? 'kétoldali' : right ? 'jobb' : left ? 'bal' : null,
+      reachesMidline: regions.some((region) => region.side === 'midline'),
+      bilateral: right && left,
+      zones: [],
+      rowRange: null,
+      text: regions.length === 0 ? 'Nincs bejelölt régió.' : [
+        `${regions.length}/${MANDIBULA_DEFECT_REGIONS.length} régió`,
+        regions.map((region) => `${region.number}. ${region.label}`).join('; '),
+        legacyCount > 0 ? `${legacyCount} korábbi rasztermező megőrizve` : '',
+      ].filter(Boolean).join(' · '),
+    };
+  }
   const total = selectableCellKeys(layout).length;
   if (cells.length === 0) {
     return {
@@ -312,6 +348,8 @@ export function summarizeDefectRaster(jaw: DefectJaw, value: unknown): DefectRas
 
 /** Egy mező leírása (tooltip / képernyőolvasó): „Nagyőrlők szintje · J2 · processus alveolaris". */
 export function describeDefectCell(jaw: DefectJaw, key: string): string {
+  const region = jaw === 'mandibula' ? mandibulaRegion(key) : undefined;
+  if (region) return `${region.number}. ${region.label}`;
   const layout = DEFECT_RASTER_LAYOUTS[jaw];
   const p = parseCellKey(key);
   if (!p) return key;

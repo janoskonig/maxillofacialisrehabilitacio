@@ -2,6 +2,7 @@ import addressparser from 'nodemailer/lib/addressparser';
 import { isNotificationOwner, NOTIFICATION_OWNER_EMAIL, notificationWindow } from '../notification-window';
 import { ensureAdminNotificationQueueSchema } from './notification-queue-schema';
 import { getDbPool } from '../db';
+import { clinicalWritePaused } from '../clinical-write-stop';
 import { sendEmail } from './config';
 import { formatDateForEmail, formatDateForEmailShort, getBaseUrlForEmail } from './templates';
 import {
@@ -104,6 +105,7 @@ export async function queueAdminNotification(
   detailJson: Record<string, any> = {}
 ): Promise<void> {
   try {
+    if (await clinicalWritePaused()) return;
     await ensureAdminNotificationQueueSchema();
     const pool = getDbPool();
     const { rows } = await pool.query<{ id: number; created_at: Date }>(
@@ -130,7 +132,7 @@ export async function queueAdminNotification(
 export type AdminDailySummaryResult = {
   sent: boolean;
   count: number;
-  reason: 'queue_empty' | 'no_recipients' | 'sent' | 'throttled' | 'quiet_hours' | 'dry_run' | 'busy';
+  reason: 'queue_empty' | 'no_recipients' | 'sent' | 'throttled' | 'quiet_hours' | 'dry_run' | 'busy' | 'read_only';
 };
 
 type DeliveryOptions = { immediateId?: number; bypassMinInterval?: boolean };
@@ -259,6 +261,7 @@ async function deliverNotifications(options: DeliveryOptions): Promise<AdminDail
 export async function sendAdminDailySummary(
   options: { bypassMinInterval?: boolean } = {},
 ): Promise<AdminDailySummaryResult> {
+  if (await clinicalWritePaused()) return { sent: false, count: 0, reason: 'read_only' };
   await ensureAdminNotificationQueueSchema();
   return deliverNotifications(options);
 }

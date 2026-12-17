@@ -13,5 +13,6 @@ export const GET=roleHandler([...roles],async (_req,{params}) =>
 export const POST=roleHandler([...roles],async (req,{params,auth}) => {
   const parsed=clinicalCommandSchema.safeParse(await req.json().catch(()=>null));
   if (!parsed.success) throw new HttpError(400,parsed.error.issues.map(i=>i.message).join('; '));
+  if(parsed.data.action==='close_episode'&&!['admin','fogpótlástanász'].includes(auth.role))throw new HttpError(403,'Az epizód lezárásához nincs jogosultságod.');
   return NextResponse.json(await executeClinicalCommand(valid(params.id),auth.userId,parsed.data),{status:201});
 });

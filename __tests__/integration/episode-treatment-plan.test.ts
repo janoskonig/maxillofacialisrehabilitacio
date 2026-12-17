@@ -17,7 +17,7 @@ async function fixture() {
   const u = await createTestUser(undefined, { role: 'admin' });
   const patient = await createTestPatient();
   const a = await createTestEpisode(undefined, patient.id);
-  const b = await createTestEpisode(undefined, patient.id);
+  const b = await createTestEpisode(undefined, patient.id, {status:'paused'});
   episodeIds.push(a.id,b.id);
   return { user: { id: u.id, email: u.email, role: 'admin' } as TestAuthUser, patient, a, b };
 }
@@ -28,6 +28,9 @@ describe('Episode treatment plan persistence', () => {
   it('saves a separate plan per episode, reloads it and exports the recorded text', async () => {
     const { user, patient, a, b } = await fixture();
     expect((await save(a.id, user, 'Felső állcsont egyéni kezelési terve.\nMásodik sor.', 0)).status).toBe(200);
+    await getDbPool().query("UPDATE patient_episodes SET status='closed',closed_at=now() WHERE id=$1",[a.id]);
+    expect((await save(a.id,user,'Lezárt változat átírása',1)).status).toBe(409);
+    await getDbPool().query("UPDATE patient_episodes SET status='open' WHERE id=$1",[b.id]);
     expect((await save(b.id, user, 'Alsó állcsont külön terve.', 0)).status).toBe(200);
     const res = await GET(await authedRequest(`http://test.local/api/episodes/${a.id}/treatment-plan`, { user }), { params: { id: a.id } });
     expect((await res.json()).plan).toMatchObject({ treatmentPlan: 'Felső állcsont egyéni kezelési terve.\nMásodik sor.', version: 1 });

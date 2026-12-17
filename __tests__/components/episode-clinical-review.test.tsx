@@ -55,17 +55,28 @@ describe('Episode clinical review workflow',()=>{
     expect(command.content.dental.nemIsmertPoziciokbanImplantatumRészletek).toBe('Régi szabadszavas megjegyzés');
     expect(command.content.anamnesis).toMatchObject({bno:'K0810',diagnozis:'A fogak elvesztése',radioterapia:null,chemoterapia:null});
   });
-  it('opens all sections together in expert mode',async()=>{
-    localStorage.setItem('clinical-form-mode','expert');setup([record(1,'2026-01-01','Már kitöltött diagnózis')]);await screen.findByLabelText('Név');expect(screen.getByLabelText('Diagnózis')).toBeTruthy();expect(screen.getByLabelText('Műtéti előzmények ismertsége')).toBeTruthy();expect(screen.queryByRole('group',{name:'Adatfelülvizsgálat lépései'})).toBeNull();
+  it('keeps a past review read-only until choosing a new, step-by-step review despite an old preference',async()=>{
+    localStorage.setItem('clinical-form-mode','expert');
+    setup([record(1,'2026-01-01','Már kitöltött diagnózis')]);
+    const start=await screen.findByRole('button',{name:'Új adatfelülvizsgálat'});
+    expect(screen.queryByLabelText('Név')).toBeNull();
+    fireEvent.click(start);
+    expect(screen.getByRole('group',{name:'Adatfelülvizsgálat lépései'})).toBeTruthy();
+    expect(screen.getByLabelText('Név')).toBeTruthy();
+    expect(screen.queryByLabelText('Diagnózis')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'Tovább'}));
+    expect(screen.getByLabelText('Diagnózis')).toBeTruthy();
+    expect(screen.queryByLabelText('Műtéti előzmények ismertsége')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'Tovább'}));
+    expect(screen.getByLabelText('Műtéti előzmények ismertsége')).toBeTruthy();
   });
-  it.each(['guided','expert'])('shows only the selected reason’s fields in %s mode and preserves hidden values',async(mode)=>{
-    localStorage.setItem('clinical-form-mode',mode);
+  it('shows only the selected reason’s fields and preserves hidden values',async()=>{
     const template=clinicalTemplate({
       balesetEtiologiaja:'Mintabaleset',szovettaniDiagnozis:'Mintaszövettan',
       veleszuletettMutetekLeirasa:'Korábbi mintaműtét',radioterapia:true,radioterapiaDozis:'60 Gy',
     },'traumás sérülés');
     setup([],template);await screen.findByLabelText('Név');
-    if(mode==='guided')fireEvent.click(screen.getByRole('button',{name:'2. Anamnézis és állapot'}));
+    fireEvent.click(screen.getByRole('button',{name:'2. Anamnézis és állapot'}));
     const chart=screen.getByLabelText('Vizsgálati adatok');
     await waitFor(()=>expect(within(chart).getByRole('combobox',{name:'BNO-kód keresése'}).getAttribute('aria-busy')).toBe('false'));
     const reason=within(chart).getByDisplayValue('traumás sérülés');

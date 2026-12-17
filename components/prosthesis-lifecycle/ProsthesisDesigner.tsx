@@ -17,9 +17,9 @@ export type ProsthesisDraft={jaw:''|'felso'|'also';prosthesisType:string;role:st
 const selectedClass='border-blue-600 bg-blue-50 text-blue-900 dark:bg-blue-950 dark:text-blue-100';
 const plainClass='border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950';
 
-export function ProsthesisDesigner({value,onChange,background,backgroundLabel,conflicted,occupiedJaws,expert=false,existing=false,disabled=false}:{
+export function ProsthesisDesigner({value,onChange,background,backgroundLabel,conflicted,occupiedJaws,existing=false,disabled=false}:{
   value:ProsthesisDraft;onChange:(patch:Partial<ProsthesisDraft>)=>void;background:ClinicalLayers;backgroundLabel:string;
-  conflicted:boolean;occupiedJaws:string[];expert?:boolean;existing?:boolean;disabled?:boolean;
+  conflicted:boolean;occupiedJaws:string[];existing?:boolean;disabled?:boolean;
 }){
   const mobile=useBreakpoint()==='mobile';
   const [selected,setSelected]=useState<number[]>([]),[multiple,setMultiple]=useState(false),[sheetOpen,setSheetOpen]=useState(false);
@@ -40,14 +40,14 @@ export function ProsthesisDesigner({value,onChange,background,backgroundLabel,co
     const jaw=selected[0]<30?'felso':'also';
     const remove=selected.every(tooth=>value.positions.some(p=>p.tooth===tooth&&p.role===component));
     if(!remove&&value.positions.some(p=>(p.tooth<30)!==(jaw==='felso'))){setError('Egy fogpótlás egy állcsonthoz tartozik. A másik állcsont készülékét külön vedd fel, vagy előbb töröld az elemeket.');return;}
-    if(!remove&&value.prosthesisType&&!isFixedDevice(value.prosthesisType)&&occupiedJaws.includes(jaw)){setError('Ezen az állcsonton már van kivehető fogpótlás. Újabb rögzített pótlás megadható.');return;}
+    if(!remove&&value.prosthesisType&&!isFixedDevice(value.prosthesisType)&&occupiedJaws.includes(jaw)){setError('Ezen az állcsonton ebben a szerepben már van kivehető fogpótlás. Újabb rögzített pótlás megadható.');return;}
     const positions=remove?value.positions.filter(p=>!(selected.includes(p.tooth)&&p.role===component)):[...value.positions,...selected.filter(tooth=>!value.positions.some(p=>p.tooth===tooth&&p.role===component)).map(tooth=>({tooth,role:component}))];
     if(positions.length>MAX_PROSTHESIS_POSITIONS){setError('Túl sok elem tartozik ehhez a fogpótláshoz.');return;}
     setError('');onChange({positions,jaw:positions.length?(positions[0].tooth<30?'felso':'also'):''});
   }
   function chooseType(clinicalType:string){
     const category=prosthesisCategory(clinicalType)??'other';
-    if(taken&&!isFixedDevice(category)){setError('Ezen az állcsonton már van kivehető fogpótlás; rögzítettből több is megadható.');return;}
+    if(taken&&!isFixedDevice(category)){setError('Ezen az állcsonton ebben a szerepben már van kivehető fogpótlás; rögzítettből több is megadható.');return;}
     setError('');onChange({prosthesisType:category,specification:{...value.specification,clinicalType}});
   }
   const spec=(key:string,next:unknown)=>onChange({specification:{...value.specification,[key]:next}});
@@ -82,12 +82,12 @@ export function ProsthesisDesigner({value,onChange,background,backgroundLabel,co
       <div role="group" aria-label="Pótláscsoport" className="grid grid-cols-3 gap-2">{([{id:'fixed',label:'Rögzített',icon:Link2},{id:'removable',label:'Kivehető / zárólemez',icon:Layers},{id:'other',label:'Egyéb',icon:MoreHorizontal}] as const).map(item=><button key={item.id} type="button" aria-pressed={group===item.id} className={`min-w-0 rounded-xl border p-3 text-left text-sm ${group===item.id?selectedClass:plainClass}`} onClick={()=>{setGroup(item.id);if(item.id==='other')chooseType('');}}><item.icon className="mb-2 h-5 w-5"/>{item.label}</button>)}</div>
       {group&&group!=='other'&&<div role="group" aria-label="Részletes fogpótlástípus" className="grid gap-2 sm:grid-cols-2">{(group==='fixed'?FIXED_TYPES:REMOVABLE_TYPES).map(clinicalType=><button key={clinicalType} type="button" aria-pressed={type===clinicalType} disabled={taken&&!isFixedDevice(prosthesisCategory(clinicalType)??'other')} className={`flex min-w-0 items-start gap-2 rounded-xl border p-3 text-left text-sm disabled:opacity-40 ${type===clinicalType?selectedClass:plainClass}`} onClick={()=>chooseType(clinicalType)}><span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border">{type===clinicalType&&<Check className="h-3 w-3"/>}</span>{clinicalType}</button>)}</div>}
       {group==='other'&&<label className="block text-sm">Pontos típus<input className={formInput} maxLength={160} value={type} onChange={e=>chooseType(e.target.value)}/></label>}
-      {taken&&<p className="text-xs text-amber-700 dark:text-amber-300">A kiválasztott állcsonton már van kivehető fogpótlás. Rögzítettből több is felvehető.</p>}
+      {taken&&<p className="text-xs text-amber-700 dark:text-amber-300">A kiválasztott állcsonton ebben a szerepben már van kivehető fogpótlás. Rögzítettből több is felvehető.</p>}
       {blocked&&<p role="alert" className="text-sm text-amber-800">A kiválasztott típus ütközik a meglévő kivehető fogpótlással.</p>}
     </section>
     <fieldset aria-label="Ideiglenes vagy végleges?"><legend className="mb-2 font-semibold">3. Ideiglenes vagy végleges?</legend><div className="flex flex-wrap gap-2">{[{id:'provisional',label:'Ideiglenes'},{id:'definitive',label:'Végleges'},{id:'unknown',label:'Nem ismert'}].map(role=><button key={role.id} type="button" aria-pressed={value.role===role.id} className={`rounded-xl border px-4 py-2.5 text-sm ${value.role===role.id?selectedClass:plainClass}`} onClick={()=>onChange({role:role.id})}>{role.label}</button>)}</div></fieldset>
-    <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-900"><p className="text-xs text-slate-500">A készülék megnevezése</p><p className="mt-1 text-sm font-semibold">{value.label.trim()||proposedLabel}</p><details className="mt-2 text-sm" open={expert}><summary className="cursor-pointer text-slate-500">Saját megnevezés megadása</summary><label className="mt-2 block">Megnevezés<input className={formInput} value={value.label} maxLength={160} placeholder={proposedLabel} onChange={e=>onChange({label:e.target.value})}/></label></details></div>
-    <details className="rounded-xl border border-slate-200 p-3 dark:border-slate-700" open={expert||existing}><summary className="cursor-pointer text-sm font-medium">Már meglévő fogpótlás · készítés, elégedettség és panasz</summary><div className="mt-3 space-y-3">
+    <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-900"><p className="text-xs text-slate-500">A készülék megnevezése</p><p className="mt-1 text-sm font-semibold">{value.label.trim()||proposedLabel}</p><details className="mt-2 text-sm"><summary className="cursor-pointer text-slate-500">Saját megnevezés megadása</summary><label className="mt-2 block">Megnevezés<input className={formInput} value={value.label} maxLength={160} placeholder={proposedLabel} onChange={e=>onChange({label:e.target.value})}/></label></details></div>
+    <details className="rounded-xl border border-slate-200 p-3 dark:border-slate-700" open={existing}><summary className="cursor-pointer text-sm font-medium">Már meglévő fogpótlás · készítés, elégedettség és panasz</summary><div className="mt-3 space-y-3">
       <div className="grid gap-3 sm:grid-cols-2"><label className="text-sm">Mikor készült?<input className={formInput} placeholder="pl. 2023 tavasz" value={String(value.specification.madeWhen??'')} onChange={e=>spec('madeWhen',e.target.value)}/></label><label className="text-sm">Ki / hol készült?<input className={formInput} value={String(value.specification.madeBy??'')} onChange={e=>spec('madeBy',e.target.value)}/></label></div>
       <fieldset><legend className="text-sm">Elégedett vele?</legend><div className="mt-1 flex gap-2">{[{value:true,label:'Igen'},{value:false,label:'Nem'},{value:null,label:'Nem ismert'}].map(option=><button key={option.label} type="button" aria-pressed={(value.specification.satisfied??null)===option.value} className={`rounded-lg border px-3 py-2 text-sm ${(value.specification.satisfied??null)===option.value?selectedClass:plainClass}`} onClick={()=>spec('satisfied',option.value)}>{option.label}</button>)}</div></fieldset>
       {(value.specification.satisfied===false||!!value.specification.complaint)&&<label className="block text-sm">Mi a baj vele?<textarea className={formInput} rows={2} value={String(value.specification.complaint??'')} onChange={e=>spec('complaint',e.target.value)}/></label>}

@@ -34,7 +34,8 @@ describe('Episode as the clinical observation unit',()=>{
     expect(workspace.actual.teeth[14]).toEqual(finding);
   });
   it('reads a selected closed episode questionnaire without substituting an open episode or unassigned legacy response',async()=>{
-    const s=await setup(),newer=await createTestEpisode(undefined,s.patient.id);await getDbPool().query("UPDATE patient_episodes SET status='closed',closed_at=now() WHERE id=$1",[s.episode.id]);
+    const s=await setup();await getDbPool().query("UPDATE patient_episodes SET status='closed',closed_at=now() WHERE id=$1",[s.episode.id]);
+    const newer=await createTestEpisode(undefined,s.patient.id);
     await getDbPool().query("INSERT INTO ohip14_responses(patient_id,episode_id,timepoint,notes) VALUES($1,$2,'T0','Korábbi epizód'),($1,$3,'T0','Másik nyitott epizód'),($1,NULL,'T1','Nem megfeleltetett régi válasz')",[s.patient.id,s.episode.id,newer.id]);
     expect((await getOhipPatientContext(getDbPool(),s.patient.id,s.episode.id)).episodeId).toBe(s.episode.id);
     const response=await getOhip(await authedRequest(`http://test.local/api/patients/${s.patient.id}/ohip14?episodeId=${s.episode.id}`,{user:{id:s.user.id,email:s.user.email,role:'admin'}}),{params:{id:s.patient.id}});
@@ -43,6 +44,7 @@ describe('Episode as the clinical observation unit',()=>{
   });
   it('keeps historical episodes and their reviewed anamnesis separate when a later episode is traumatic',async()=>{
     const s=await setup();await s.save(s.command());
+    await getDbPool().query("UPDATE patient_episodes SET status='closed',closed_at=now() WHERE id=$1",[s.episode.id]);
     const later=await createTestEpisode(undefined,s.patient.id,{reason:'traumás sérülés'});
     const draft=clinicalTemplate({diagnozis:'Mandibulatörés',radioterapia:true},'traumás sérülés');
     await saveEpisodeReview(s.patient.id,later.id,s.user.id,s.command({expectedReason:'traumás sérülés',effectiveOn:'2026-03-01',content:draft}));
@@ -84,8 +86,8 @@ describe('Episode as the clinical observation unit',()=>{
     const data=await s.load();expect(data.template.basics.szuletesiDatum).toBe('1970-01-01');expect(data.current).toBeNull();expect(data.history).toEqual([]);expect(data.templateProvenance).toBe('legacy_unreviewed');
     const request=(method:string,body?:unknown)=>authedRequest(`http://test.local/api/patients/${s.patient.id}/episodes/${s.episode.id}/clinical`,{method,user:{id:s.user.id,email:s.user.email,role:'admin'},body});
     expect((await GET(await request('GET'),{params:{id:s.patient.id,episodeId:s.episode.id}})).status).toBe(200);
-    expect((await POST(await request('POST',s.command()),{params:{id:s.patient.id,episodeId:s.episode.id}})).status).toBe(200);
-    expect((await s.load()).history).toHaveLength(1);
+    expect((await POST(await request('POST',s.command()),{params:{id:s.patient.id,episodeId:s.episode.id}})).status).toBe(409);
+    expect((await s.load()).history).toHaveLength(0);
   });
   it('keeps the documented dental state when a later review only records anamnesis or unpositioned notes',async()=>{
     const s=await setup();

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { workbook, downloadHeaders, SpreadsheetLimitError, type FlatRow } from '@/lib/patient-chart/spreadsheet';
 import { getDbPool } from '@/lib/db';
 import { roleHandler } from '@/lib/api/route-handler';
 import {
@@ -50,7 +51,9 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
     );
   }
 
+  if (auth.restrictedView) return NextResponse.json({error:'Korlátozott nézetből nem indítható kutatási export.'},{status:403});
   const body = (await req.json().catch(() => ({}))) as {
+    download?: boolean;
     exportLabel?: string;
     source?: 'patients' | 'custom';
     observationUnit?: ChartUnit;
@@ -67,6 +70,10 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
   const cohort = body.source === 'patients' || (!body.rows?.length && body.source !== 'custom');
   const unit = body.observationUnit ?? 'patient';
   if (!chartUnits.includes(unit)) return NextResponse.json({error:'Érvénytelen megfigyelési egység.'},{status:400});
+  const clinical = unit==='wide' || unit==='long';
+  if (clinical && (!cohort || body.rows || body.source!=='patients')) {
+    return NextResponse.json({error:'A klinikai kutatási nézet csak ellenőrzött betegadatokból készülhet.'},{status:400});
+  }
   if (cohort) {
     try {
       await assertResearchExportModeAllowsCohortExport(pool);
@@ -110,7 +117,24 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
     ({rows,patientIds} = await researchObservations(pool,filtered,unit));
   }
 
-  const keyColumns =
+  let file: Uint8Array | undefined;
+  if (clinical && body.download === true) {
+    if (!rows.length) return NextResponse.json({error:'Nincs exportálható vizsgálat vagy epizód.'},{status:404});
+    try {
+      file = workbook(rows as FlatRow[], unit === 'wide' ? 'Epizódok' : 'Események');
+    } catch (e) {
+      if (e instanceof SpreadsheetLimitError) return NextResponse.json({error:e.message},{status:422});
+      throw e;
+    }
+  }
+  // A withdrawal while the workbook was being assembled invalidates the entire file.
+  if (clinical) {
+    const current = await filterPatientsEligibleForResearchExport(patientIds,pool);
+    if (current.excluded.length || current.eligible.length !== patientIds.length) {
+      return NextResponse.json({error:'A kutatási jogosultság megváltozott. Indítsd újra az exportot.'},{status:403});
+    }
+  }
+  const keyColumns = clinical ? ['beteg','epizod','datum','forras','azon'] :
     cohort ? ['anonymizedSubjectKey','observationKey'] : body.keyColumns ?? ['anonymizedSubjectKey', 'ageBandStart', 'regionPrefix', 'nem'];
 
   const exportLabel =
@@ -120,7 +144,7 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
   const result = await createAnalysisExport(
     {
       exportLabel,
-      schemaVersion: cohort ? '1.2' : CURRENT_EXPORT_SCHEMA_VERSION,
+      schemaVersion: clinical ? '1.4' : cohort ? '1.2' : CURRENT_EXPORT_SCHEMA_VERSION,
       queryDefinition: cohort
         ? {...body.queryDefinition,source:'patients',observationUnit:unit,sourceDateField:sourceDateFields[unit]}
         : body.queryDefinition ?? {source:'custom'},
@@ -140,6 +164,11 @@ export const POST = roleHandler(['admin', 'fogpótlástanász'], async (req, { a
     );
   }
 
+  if (file) return new NextResponse(new Uint8Array(file), {headers:{
+    ...downloadHeaders('kutatas-' + unit),
+    'X-Export-Id':result.id,
+    'X-Row-Count':String(rows.length),
+  }});
   return NextResponse.json(
     {
       exportId: result.id,

@@ -110,3 +110,38 @@ it('megtagadott hozzáférés esetén sem a stádiumot, sem az időpontot nem k�
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole('main')).toBeNull();
 });
+
+it.each(['anamnezis','betegvizsgalat','beutalo','fogazat'])('a régi %s hivatkozás a kijelölt epizód vizsgálatát indítja', async tab => {
+  page.query.set('tab',tab);
+  page.query.set('episodeId','episode-1');
+  const finish = renderWithPendingStage();
+  await waitFor(() => expect(page.router.replace).toHaveBeenCalledWith(
+    '/patients/test-patient/episodes?episodeId=episode-1&newReview=1#adatfelulvizsgalat',
+  ));
+  finish();
+  await screen.findByText('Próbastádium');
+});
+
+it('az OHIP-hivatkozás megőrzi az epizódot és a mérési pontot', async () => {
+  page.query.set('tab', 'ohip14');
+  page.query.set('episodeId', 'episode-1');
+  page.query.set('timepoint', 'T2');
+  const finish = renderWithPendingStage();
+  await waitFor(() => expect(page.router.replace).toHaveBeenCalledWith(
+    '/patients/test-patient/anamnesis?episodeId=episode-1&timepoint=T2#section-ohip14',
+  ));
+  finish();
+  await screen.findByText('Próbastádium');
+});
+
+it('a megőrzött vizsgálatra mutató hivatkozás nem hoz létre új vizsgálatot', async () => {
+  page.query.set('tab','anamnezis');
+  page.query.set('episodeId','episode-1');
+  page.query.set('clinicalReviewId','review-2');
+  const finish = renderWithPendingStage();
+  await waitFor(() => expect(page.router.replace).toHaveBeenCalledWith(
+    '/patients/test-patient/anamnesis?episodeId=episode-1&clinicalReviewId=review-2#adatfelulvizsgalat',
+  ));
+  finish();
+  await screen.findByText('Próbastádium');
+});

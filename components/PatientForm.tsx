@@ -1584,7 +1584,7 @@ export function PatientForm({
         {/* OHIP-14 Kérdőív */}
         {shouldShowSection('ohip14') && patientId && (
         <div id="section-ohip14" className="card scroll-mt-20 sm:scroll-mt-24">
-          <OHIP14Section patientId={patientId} isViewOnly={isViewOnly} onDirtyChange={setOhipDirty} onSaved={onCompletenessChange} />
+          <OHIP14Section patientId={patientId} episodeId={episodeId??undefined} isViewOnly={isViewOnly} onDirtyChange={setOhipDirty} onSaved={onCompletenessChange} />
         </div>
         )}
 

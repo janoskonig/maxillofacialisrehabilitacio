@@ -13,7 +13,7 @@ import {
 
 export const dynamic = 'force-dynamic';
 
-const REASON_VALUES = ['traumás sérülés', 'veleszületett rendellenesség', 'onkológiai kezelés utáni állapot'];
+import { EPISODE_REASON_VALUES } from '@/lib/patient-episode-create';
 
 /**
  * POST /api/patients/:id/tooth-treatments/:treatmentId/create-episode
@@ -29,9 +29,9 @@ export const POST = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász']
   const treatmentId = params.treatmentId;
 
   const body = await req.json().catch(() => ({}));
-  const reason = (body.reason as string) || REASON_VALUES[0];
-  if (!REASON_VALUES.includes(reason)) {
-    return NextResponse.json({ error: 'Érvényes etiológia (reason) kötelező' }, { status: 400 });
+  const reason = (body.reason as string) || null;
+  if (reason && !(EPISODE_REASON_VALUES as readonly string[]).includes(reason)) {
+    return NextResponse.json({ error: 'A megadott betegcsoport nem érvényes.' }, { status: 400 });
   }
 
   const client = await pool.connect();
@@ -83,20 +83,28 @@ export const POST = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász']
 
     // Check for existing open episode
     const existingEpisode = await client.query(
-      `SELECT id, chief_complaint FROM patient_episodes WHERE patient_id = $1 AND status = 'open' LIMIT 1`,
+      `SELECT id, chief_complaint FROM patient_episodes WHERE patient_id = $1 AND status = 'open' FOR UPDATE`,
       [patientId]
     );
 
     let episodeId: string;
     let linkedToExisting = false;
 
-    if (existingEpisode.rows.length > 0) {
+    if (body.episodeId || existingEpisode.rows.length > 1) {
+      const chosen = existingEpisode.rows.find(row=>row.id === body.episodeId);
+      if (!chosen) {
+        await client.query('ROLLBACK');
+        return NextResponse.json({error:'Válaszd ki az aktív epizódot.'}, { status:409 });
+      }
+      episodeId = chosen.id;
+      linkedToExisting = true;
+    } else if (existingEpisode.rows.length > 0) {
       // Link to existing active episode
       episodeId = existingEpisode.rows[0].id;
       linkedToExisting = true;
     } else {
       // No active episode — create a new one
-      const chiefComplaint = `Fog ${tt.tooth_number} — ${tt.label_hu}`;
+      const chiefComplaint = null;
       const insertResult = await client.query(
         `INSERT INTO patient_episodes (
           patient_id, reason, chief_complaint, status, opened_at, created_by

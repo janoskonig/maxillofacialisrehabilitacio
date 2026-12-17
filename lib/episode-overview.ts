@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { OHIP14Timepoint } from '@/lib/types/ohip14';
 import type { PatientEpisode } from '@/lib/types';
 import type { ClinicalWorkspace } from '@/lib/prosthesis-lifecycle/service';
 
@@ -11,6 +12,19 @@ export function episodeAnamnesisHref(patientId:string,episodeId?:string|null,cli
   const query=new URLSearchParams();if(episodeId)query.set('episodeId',episodeId);
   if (clinicalReviewId && episodeId) query.set('clinicalReviewId', clinicalReviewId);
   return `/patients/${patientId}/anamnesis${query.size?`?${query}`:''}${query.has('clinicalReviewId') ? '#adatfelulvizsgalat' : ''}`;
+}
+export function episodeOhipHref(patientId: string, episodeId?: string | null, timepoint?: OHIP14Timepoint) {
+  const page = episodeAnamnesisHref(patientId, episodeId);
+  return page + (episodeId && timepoint ? '&timepoint=' + timepoint : '') + '#section-ohip14';
+}
+// Open the editor in the selected treatment. Without an explicit selection the
+// workspace must resolve one active episode or ask the user to choose.
+export function newReviewHref(patientId:string, episodeId?:string|null, appointmentId?:string|null) {
+  const params = new URLSearchParams();
+  if (episodeId) params.set('episodeId',episodeId);
+  if (appointmentId) params.set('appointmentId',appointmentId);
+  params.set('newReview','1');
+  return `/patients/${patientId}/episodes?${params}#adatfelulvizsgalat`;
 }
 export function episodeDevices(data:Pick<ClinicalWorkspace,'prostheses'|'episodeLinks'>,episodeId:string){
   const links=(data.episodeLinks??[]).filter(l=>l.episode_id===episodeId);
@@ -44,8 +58,8 @@ export function resolveTreatment(
 export function selectEpisode(episodes:PatientEpisode[],_data:Pick<ClinicalWorkspace,'prostheses'|'episodeLinks'>,requested?:string|null){
   return resolveTreatment(episodes, requested).episode;
 }
-const contextFields={chiefComplaint:z.string().trim().min(1,'Az epizód indításának oka szükséges.').max(10000),caseTitle:z.string().trim().max(500).nullable(),triggerType:z.enum(['recidiva','fogelvesztes','potlasvesztes','kontrollbol_uj_panasz','egyeb']).nullable()};
-export const episodeContextSchema=z.object({requestKey:z.string().uuid(),expected:z.object({...contextFields,chiefComplaint:z.string().max(10000)}),...contextFields});
+const contextFields={chiefComplaint:z.string().trim().max(10000).nullable(),caseTitle:z.string().trim().max(500).nullable(),triggerType:z.enum(['recidiva','fogelvesztes','potlasvesztes','kontrollbol_uj_panasz','egyeb']).nullable()};
+export const episodeContextSchema=z.object({requestKey:z.string().uuid(),expected:z.object({...contextFields,chiefComplaint:z.string().max(10000).nullable()}),...contextFields});
 export type EpisodeContextCommand=z.infer<typeof episodeContextSchema>;
 export type EpisodeContext=Pick<PatientEpisode,'chiefComplaint'|'caseTitle'|'triggerType'>;
-export function episodeContext(value:EpisodeContext):EpisodeContext{return{chiefComplaint:value.chiefComplaint??'',caseTitle:value.caseTitle?.trim()||null,triggerType:value.triggerType||null};}
+export function episodeContext(value:EpisodeContext){return{chiefComplaint:value.chiefComplaint??'',caseTitle:value.caseTitle?.trim()||null,triggerType:value.triggerType||null};}

@@ -2,7 +2,8 @@
 
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import type { ZodType, ZodTypeDef } from 'zod';
-import { Patient, patientSchema } from '@/lib/types';
+import { Patient, patientQuickIntakeSchema, patientSchema } from '@/lib/types';
+import { patientFormFields } from '@/lib/patient-chart/form-scope';
 import { savePatient, ApiError, TimeoutError } from '@/lib/storage';
 import { logEvent } from '@/lib/event-logger';
 let Sentry: typeof import('@sentry/nextjs') | null = null;
@@ -263,7 +264,8 @@ export function usePatientAutoSave(
         const submittedHash = stableStringify(payload);
         lastAttemptedHash.current = submittedHash;
         if (source === 'manual' && confirmedDeathDate !== undefined) payload.halalDatum = confirmedDeathDate;
-        const parsed = saveValidator.safeParse(payload);
+        const scope = saveValidator === patientQuickIntakeSchema ? 'profile' : saveScope;
+        const parsed = saveValidator.safeParse(patientFormFields(payload,scope));
         if (!parsed.success) {
           await trigger();
           if (source === 'auto') {
@@ -291,7 +293,7 @@ export function usePatientAutoSave(
         const saved = await savePatient(payloadWithUpdatedAt, {
           signal: controller.signal,
           source,
-          scope: saveScope,
+          scope,
           ...(confirmedDeathDate !== undefined && { confirmedDeathDate }),
         });
 

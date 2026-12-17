@@ -53,6 +53,14 @@ describe('chat notification outbox', () => {
     }
   });
 
+  it('leaves queued notifications untouched during a clinical write stop', async () => {
+    vi.stubEnv('PATIENT_CHART_READ_ONLY', 'true');
+    expect(await processChatNotification()).toBe(false);
+    expect(query).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+    expect(patientEmail).not.toHaveBeenCalled();
+  });
+
   it('claims due jobs atomically and stops when the queue is empty', async () => {
     query.mockResolvedValueOnce(rows());
     expect(await processChatNotification()).toBe(false);

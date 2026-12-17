@@ -1300,6 +1300,32 @@ export function StatsCsvExport({
     }
   }, [researchUnit]);
 
+  const downloadClinical = async (unit:'wide'|'long') => {
+    setBulkRunning(true);
+    setResearchExportStatus(null);
+    try {
+      const response = await fetch('/api/admin/research-registry/research-export', {
+        method:'POST', credentials:'same-origin', cache:'no-store',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({source:'patients',observationUnit:unit,download:true,exportLabel:'kutatas_'+unit+'_'+todayIso()}),
+      });
+      if (!response.ok || !response.headers.get('content-type')?.includes('spreadsheetml')) {
+        const data = await response.json().catch(()=>null);
+        setResearchExportStatus(data?.error ?? 'A kutatási adatsor nem tölthető le.');
+        return;
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const a = document.createElement('a');
+      a.href=url;
+      a.download='kutatas-'+unit+'-'+todayIso()+'.xlsx';
+      a.click();
+      window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+      setResearchExportStatus('Elkészült a kutatási export ('+response.headers.get('X-Row-Count')+' sor).');
+    } catch {
+      setResearchExportStatus('Hálózati hiba a kutatási export letöltésekor.');
+    } finally {setBulkRunning(false);}
+  };
+
   const triggerAll = useCallback(async () => {
     if (datasets.length === 0) return;
     setBulkRunning(true);
@@ -1372,6 +1398,14 @@ export function StatsCsvExport({
           <option value="examination">Egy vizsgálati adatfelvétel · a vizsgálat napja</option>
         </select>
       </label>}
+      {researchExportEnabled && <section className="mb-4 space-y-2" aria-label="Kutatási nézetek">
+        <p className="text-sm font-medium">Kutatási nézetek Excelben</p>
+        <p className="text-xs">Csak érvényes hozzájárulással. A szabad szövegek helyén kategória vagy a kitöltés ténye szerepel.</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="btn-secondary" disabled={bulkRunning} onClick={()=>downloadClinical('wide')}>Wide · egy sor epizódonként</button>
+          <button type="button" className="btn-secondary" disabled={bulkRunning} onClick={()=>downloadClinical('long')}>Long · egy sor eseményenként</button>
+        </div>
+      </section>}
       {researchExportStatus ? (
         <p className="mb-3 text-xs text-emerald-800 dark:text-emerald-300" role="status">
           {researchExportStatus}

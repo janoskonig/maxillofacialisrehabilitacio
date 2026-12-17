@@ -1,4 +1,5 @@
 import { getDbPool } from '@/lib/db';
+import { clinicalWritePaused } from '@/lib/clinical-write-stop';
 import { getBaseUrlForEmail, isEmailDryRun, sendDoctorMessageNotification, sendNewMessageNotification } from '@/lib/email';
 import { sendPushNotification } from '@/lib/push-notifications';
 import { humanizeMessagePreview } from './message-preview-text';
@@ -107,6 +108,7 @@ async function deliver(job: Job): Promise<Outcome> {
 /** Egyetlen feladat lefoglalása. A hálózati hívás alatt nincs nyitott tranzakció. */
 export async function processChatNotification(): Promise<boolean> {
   const pool = getDbPool();
+  if (await clinicalWritePaused(pool)) return false;
   const claim = await pool.query<Job>(
     `WITH next_job AS (
        SELECT id FROM chat_notification_outbox

@@ -416,10 +416,10 @@ export async function getPatientDataCompleteness(
       }),
     );
 
-    // Kötelező dokumentum: OP röntgen (min. 1)
+    // Az OP ajánlott, a lelet véglegesítését nem akadályozza.
     const opRule = REQUIRED_DOC_RULES.find((r) => r.tag === 'op');
     if (opRule && (row.op_count ?? 0) < opRule.minCount) {
-      clinicalMissing.push({ key: 'doc:op', label: opRule.label, group: 'clinical', severity: 'error' });
+      clinicalMissing.push({ key: 'doc:op', label: opRule.label, group: 'clinical', severity: 'warning' });
     }
 
     // --- Kutatási mezők (feltételes) ---

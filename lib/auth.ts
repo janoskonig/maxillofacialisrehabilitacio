@@ -2,6 +2,7 @@ import { rememberStaffPage } from './staff-return';
 // Auth utilities - szerver oldali cookie alapú hitelesítés
 
 export type AuthUser = {
+  restrictedView?: boolean;
   id?: string;
   email: string;
   role: 'admin' | 'fogpótlástanász' | 'technikus' | 'beutalo_orvos';

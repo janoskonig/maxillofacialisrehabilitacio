@@ -6,6 +6,7 @@
  */
 
 import { getDbPool } from '../lib/db';
+import { clinicalWritePaused } from '../lib/clinical-write-stop';
 import { refreshEpisodeNextStepCache } from '../lib/refresh-episode-next-step-cache';
 import { refreshEpisodeForecastCache } from '../lib/refresh-episode-forecast-cache';
 import { projectRemainingSteps } from '../lib/slot-intent-projector';
@@ -13,6 +14,7 @@ import { projectRemainingSteps } from '../lib/slot-intent-projector';
 const BATCH_SIZE = 50;
 
 async function runWorker(): Promise<void> {
+  if (await clinicalWritePaused()) return;
   const pool = getDbPool();
 
   // JOIN-based resolve: 1 query instead of N+1

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { OHIP14Section } from '@/components/OHIP14Section';
 import { Loader2 } from 'lucide-react';
@@ -17,11 +17,7 @@ export function PatientOHIP14View() {
   const [loading, setLoading] = useState(true);
   const [patient, setPatient] = useState<Patient | null>(null);
 
-  useEffect(() => {
-    fetchPatient();
-  }, []);
-
-  const fetchPatient = async () => {
+  const fetchPatient = useCallback(async () => {
     try {
       setLoading(true);
       const response = await fetch('/api/patient-portal/patient', {
@@ -42,7 +38,11 @@ export function PatientOHIP14View() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [router, showToast]);
+
+  useEffect(() => {
+    void fetchPatient();
+  }, [fetchPatient]);
 
   if (loading) {
     return (
@@ -61,8 +61,8 @@ export function PatientOHIP14View() {
     <div>
       <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100 mb-4">OHIP-14 kérdőív</h2>
       <p className="text-gray-600 dark:text-gray-400 mb-6">
-        Kérjük, töltse ki a szájegészségével kapcsolatos kérdőívet. A kitöltés a jelenlegi kezelési
-        stádiumának megfelelő időpontra érhető el.
+        Az életminőségéről szóló kérdőívet a kezelés befejezése után is kitöltheti.
+        Ha több kérdőív esedékes, az átadás vagy a kezelés kezdete alapján válasszon.
       </p>
       <OHIP14Section
         patientId={patient.id}

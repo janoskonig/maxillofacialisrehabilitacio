@@ -13,7 +13,7 @@ export default defineConfig({
     // A .claude/** kizárás a párhuzamos agent-worktree-k tesztmásolatai ellen
     // kell (.claude/worktrees/<agent>/__tests__/... különben ide is beszámítana).
     exclude: [...configDefaults.exclude, '__tests__/integration/**', '.claude/**'],
-    setupFiles: [],
+    setupFiles: ['./__tests__/setup-write-control.ts'],
   },
   resolve: {
     alias: {

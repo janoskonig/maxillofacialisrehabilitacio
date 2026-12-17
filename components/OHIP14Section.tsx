@@ -11,7 +11,9 @@ import {
   ohip14ResponseValueOptions,
 } from '@/lib/types';
 import { ohip14Questions, calculateOHIP14Scores } from '@/lib/ohip14-questions';
-import { getTimepointAvailability, type TimepointAvailability } from '@/lib/ohip14-timepoint-stage';
+import type { AnchorView } from '@/lib/ohip14-anchor';
+import { Ohip14EpisodeAnchor } from './Ohip14EpisodeAnchor';
+import { getTimepointAvailability, type TimepointAvailability, type OhipEligibility } from '@/lib/ohip14-timepoint-stage';
 import { getOhip14ImpactBand } from '@/lib/ohip14-score-interpretation';
 import { QuestionnaireReminderOptOutCard } from '@/components/QuestionnaireReminderOptOutCard';
 import { Ohip14StaffScoreGuide } from '@/components/Ohip14StaffScoreGuide';
@@ -20,7 +22,7 @@ import { FileText, Save, Loader2, CheckCircle, AlertCircle, Lock, CalendarClock,
 
 interface OHIP14SectionProps {
   patientId: string;
-  episodeId?: string;
+  episodeId?: string | null;
   isViewOnly?: boolean;
   isPatientPortal?: boolean;
   onDirtyChange?: (dirty: boolean) => void;
@@ -65,12 +67,14 @@ function firstUnansweredIndex(response: OHIP14Response | null): number {
 export function OHIP14Section({
   patientId,
   episodeId,
-  isViewOnly = false,
+  isViewOnly: readOnly = false,
   isPatientPortal = false,
   onDirtyChange,
   onSaved,
 }: OHIP14SectionProps) {
   const router = useRouter();
+  const [anchorDirty, setAnchorDirty] = useState(false);
+  const isViewOnly = readOnly || anchorDirty;
   const { showToast } = useToast();
   const [responses, setResponses] = useState<Record<OHIP14Timepoint, OHIP14Response | null>>(
     emptyResponseMap(),
@@ -84,6 +88,15 @@ export function OHIP14Section({
   const [currentStageCode, setCurrentStageCode] = useState<string | null>(null);
   const [portalEpisodeId, setPortalEpisodeId] = useState<string | null>(null);
   const [staleRequest, setStaleRequest] = useState(false);
+  const [context, setContext] = useState<(OhipEligibility & {
+    openedOn?: string;
+    canConfirm?: boolean;
+    anchor?: AnchorView;
+  })>();
+  const [choices, setChoices] = useState<Array<{
+    episodeId: string; timepoint: OHIP14Timepoint; openedOn: string; deliveryDate: string | null;
+  }>>([]);
+  const fetchVersion = useRef(0);
   const [deliveryDate, setDeliveryDate] = useState<Date | null>(null);
   const [completedTimepoints, setCompletedTimepoints] = useState<OHIP14Timepoint[]>([]);
   const [reminderEmailLogs, setReminderEmailLogs] = useState<Array<{
@@ -160,161 +173,85 @@ export function OHIP14Section({
   }, []);
   useEffect(() => cancelStepAdvance, [cancelStepAdvance, activeTimepoint, stepMode, loading]);
 
-  // Auto-select timepoint when data is ready
-  useEffect(() => {
-    if (loading || loadFailed || isPatientPortal || activeTimepoint !== null) return;
-
-    const withResponse = ohip14TimepointOptions.find((tp) => responses[tp.value]?.completedAt);
-    if (withResponse) {
-      setActiveTimepoint(withResponse.value);
-      return;
-    }
-
-    const firstAllowed = ohip14TimepointOptions.find(
-      (tp) => getTimepointAvailability(tp.value, currentStageCode, deliveryDate).allowed,
-    );
-    if (firstAllowed && staffEpisodeId !== null) {
-      setActiveTimepoint(firstAllowed.value);
-    }
-  }, [
-    isPatientPortal,
-    loading,
-    loadFailed,
-    staffEpisodeId,
-    currentStageCode,
-    deliveryDate,
-    completedTimepoints,
-    responses,
-    activeTimepoint,
-  ]);
-
-  const fetchCurrentStage = useCallback(async () => {
-    try {
-      const response = await fetch(`/api/patients/${patientId}/stages`, { credentials: 'include' });
-
-      if (response.ok) {
-        const data = await response.json();
-        const useNew = !!data.useNewModel;
-        if (data.ohipStageCode) {
-          setCurrentStageCode(data.ohipStageCode);
-        } else if (useNew) {
-          setCurrentStageCode(data.timeline?.currentStage?.stageCode ?? null);
-        } else {
-          const stage = data.timeline?.currentStage?.stage;
-          const legacyMap: Record<string, string> = {
-            uj_beteg: 'STAGE_0', onkologiai_kezeles_kesz: 'STAGE_0',
-            arajanlatra_var: 'STAGE_2', implantacios_sebeszi_tervezesre_var: 'STAGE_2',
-            fogpotlasra_var: 'STAGE_5', fogpotlas_keszul: 'STAGE_5',
-            fogpotlas_kesz: 'STAGE_6', gondozas_alatt: 'STAGE_7',
-          };
-          setCurrentStageCode(stage ? (legacyMap[stage] ?? null) : null);
-        }
-        setDeliveryDate(data.deliveryDate ? new Date(data.deliveryDate) : null);
-      }
-    } catch (error) {
-      console.error('Error fetching current stage:', error);
-    }
-  }, [patientId]);
-
   const getAvailability = (timepoint: OHIP14Timepoint): TimepointAvailability => {
-    if (!isPatientPortal && staffEpisodeId === null) {
-      return { allowed: false, reason: 'A kitöltéshez aktív epizód szükséges.' };
-    }
-    return getTimepointAvailability(timepoint, currentStageCode, deliveryDate);
+    if (!isPatientPortal && !staffEpisodeId) return { allowed: false, reason: 'Válasszon kezelési epizódot.' };
+    return getTimepointAvailability(timepoint, currentStageCode, deliveryDate, new Date(), context);
   };
 
   const fetchResponses = useCallback(async () => {
+    const version = ++fetchVersion.current;
     try {
       setLoading(true);
       setLoadFailed(false);
-      const endpoint = isPatientPortal
-        ? `/api/patient-portal/ohip14`
-        : `/api/patients/${patientId}/ohip14${episodeId ? `?episodeId=${encodeURIComponent(episodeId)}` : ""}`;
-
-      const [response, stageResponse] = await Promise.all([
-        fetch(endpoint, { credentials: 'include' }),
-        isPatientPortal ? fetch('/api/patient-portal/stages/current', { credentials: 'include' }) : null,
-      ]);
-
-      if (!response.ok) {
-        throw new Error('Hiba a válaszok betöltésekor');
+      const params = new URLSearchParams(window.location.search);
+      const linkedEpisode = params.get('episodeId');
+      const linkedTimepoint = params.get('timepoint');
+      const requested = isPatientPortal ? linkedEpisode : episodeId;
+      const base = isPatientPortal ? '/api/patient-portal/ohip14' : `/api/patients/${patientId}/ohip14`;
+      const query = requested ? `?episodeId=${encodeURIComponent(requested)}` : '';
+      const response = await fetch(base + query, { credentials: 'include' });
+      if (fetchVersion.current !== version) return;
+      if (isPatientPortal && linkedEpisode && [400, 404].includes(response.status)) {
+        setStaleRequest(true);
+        return;
       }
-
+      if (!response.ok) throw new Error('Hiba a válaszok betöltésekor');
       const data = await response.json();
-      const responsesMap: Record<OHIP14Timepoint, OHIP14Response | null> = emptyResponseMap();
-
+      if (fetchVersion.current !== version) return;
+      const ctx = data.context;
+      const activeId = isPatientPortal ? ctx?.episodeId : ctx?.activeEpisodeId;
+      if (requested && requested !== activeId) throw new Error('Az epizód megváltozott.');
+      const stage = ctx?.stageCode ?? null;
+      const delivery = ctx?.deliveryDate ? new Date(ctx.deliveryDate) : null;
+      const responsesMap = emptyResponseMap();
+      const completed: OHIP14Timepoint[] = [];
+      for (const resp of (data.responses ?? []) as OHIP14Response[]) {
+        if (!isOhip14Timepoint(resp.timepoint)) continue;
+        if (resp.episodeId && resp.episodeId !== activeId) throw new Error('A válasz másik epizódhoz tartozik.');
+        completed.push(resp.timepoint);
+        if (!isPatientPortal) responsesMap[resp.timepoint] = resp;
+      }
+      const pending = activeId ? OHIP14_TIMEPOINTS.find(tp => !completed.includes(tp)
+        && getTimepointAvailability(tp, stage, delivery, new Date(), ctx?.episodeStatus ? ctx : undefined).allowed) ?? null : null;
+      setContext(ctx?.episodeStatus ? ctx : undefined);
+      setCurrentStageCode(stage);
+      setDeliveryDate(delivery);
+      setCompletedTimepoints(completed);
+      setResponses(responsesMap);
       if (isPatientPortal) {
-        if (!stageResponse?.ok) throw new Error('A kezelési stádium nem érhető el.');
-        const { currentStage } = await stageResponse.json();
-        const activeId = currentStage?.episodeId ?? null;
-        const stage = currentStage?.stageCode ?? null;
-        const delivery = currentStage?.deliveryDate ? new Date(currentStage.deliveryDate) : null;
-        const completed: OHIP14Timepoint[] = [];
-        if (data.responses && Array.isArray(data.responses)) {
-          data.responses.forEach((r: { timepoint?: string }) => {
-            if (isOhip14Timepoint(r.timepoint)) {
-              completed.push(r.timepoint);
-            }
-          });
-        }
-        // The link always refers to one episode and one window. Never substitute
-        // a different questionnaire after an episode change or a missed window.
-        const params = new URLSearchParams(window.location.search);
-        const linkedEpisode = params.get('episodeId');
-        const linkedTimepoint = params.get('timepoint');
-        const pending = OHIP14_TIMEPOINTS.find(tp =>
-          !completed.includes(tp) && getTimepointAvailability(tp, stage, delivery).allowed) ?? null;
         const linked = linkedEpisode !== null || linkedTimepoint !== null;
         const target = isOhip14Timepoint(linkedTimepoint) ? linkedTimepoint : null;
         const stale = linked && (!target || linkedEpisode !== activeId
           || (target !== pending && !completed.includes(target)));
+        setChoices(data.choices ?? []);
         setStaleRequest(stale);
-        setPortalEpisodeId(activeId);
+        setPortalEpisodeId(activeId ?? null);
         setActiveTimepoint(stale || !activeId ? null : target ?? pending);
-        setCurrentStageCode(stage);
-        setDeliveryDate(delivery);
-        setCompletedTimepoints(completed);
-        setResponses(responsesMap);
       } else {
-        // The OHIP endpoint already returns the episode and its stage. Only
-        // fall back to the legacy endpoint if that context is missing.
-        if (data.context) {
-          if (episodeId && data.context.activeEpisodeId && episodeId !== data.context.activeEpisodeId) {
-            throw new Error('Az epizód megváltozott.');
-          }
-          setStaffEpisodeId(data.context.activeEpisodeId);
-          setCurrentStageCode(data.context.stageCode ?? null);
-          setDeliveryDate(data.context.deliveryDate ? new Date(data.context.deliveryDate) : null);
-        } else {
-          await fetchCurrentStage();
-        }
-        if (data.responses && Array.isArray(data.responses)) {
-          data.responses.forEach((resp: OHIP14Response) => {
-            if (isOhip14Timepoint(resp.timepoint)) {
-              responsesMap[resp.timepoint] = resp;
-            }
-          });
-        }
-        setResponses(responsesMap);
-        setCompletedTimepoints(OHIP14_TIMEPOINTS.filter(tp => !!responsesMap[tp]?.completedAt
-          || (!!responsesMap[tp] && firstUnansweredIndex(responsesMap[tp]) === -1)));
-        if (Array.isArray(data.reminderEmailLogs)) {
-          setReminderEmailLogs(data.reminderEmailLogs);
-        } else {
-          setReminderEmailLogs([]);
-        }
+        setStaffEpisodeId(activeId ?? null);
+        // A task can outlive its time window. Never substitute the next questionnaire.
+        const linked = window.location.hash === '#section-ohip14' && linkedTimepoint !== null;
+        const target = isOhip14Timepoint(linkedTimepoint) ? linkedTimepoint : null;
+        const stale = linked && (!target || !linkedEpisode || linkedEpisode !== activeId
+          || (target !== pending && !completed.includes(target)));
+        setStaleRequest(stale);
+        setActiveTimepoint(linked ? (stale ? null : target) : pending ?? completed[completed.length - 1] ?? null);
+        setReminderEmailLogs(Array.isArray(data.reminderEmailLogs) ? data.reminderEmailLogs : []);
       }
     } catch (error) {
+      if (fetchVersion.current !== version) return;
       setLoadFailed(true);
       console.error('Error fetching OHIP-14 responses:', error);
       showToast('Hiba a válaszok betöltésekor', 'error');
     } finally {
-      setLoading(false);
+      if (fetchVersion.current === version) setLoading(false);
     }
-  }, [isPatientPortal, patientId, episodeId, showToast, fetchCurrentStage]);
+  }, [isPatientPortal, patientId, episodeId, showToast]);
 
   useEffect(() => {
+    const request = fetchVersion;
     void fetchResponses();
+    return () => { request.current++; };
   }, [fetchResponses]);
 
   const handleResponseChange = (
@@ -422,13 +359,11 @@ export function OHIP14Section({
         ? `/api/patient-portal/ohip14/${timepoint}`
         : `/api/patients/${patientId}/ohip14/${timepoint}`;
 
-      const method = response.id ? 'PUT' : 'POST';
-
       const saveResponse = await fetch(endpoint, {
-        method,
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ ...response, episodeId: isPatientPortal ? portalEpisodeId : episodeId ?? staffEpisodeId }),
+        body: JSON.stringify({ ...response, episodeId: isPatientPortal ? portalEpisodeId : staffEpisodeId }),
       });
 
       if (!saveResponse.ok) {
@@ -438,7 +373,8 @@ export function OHIP14Section({
       }
 
       const saved = await saveResponse.json();
-      if (!saved.response || saved.response.timepoint !== timepoint) throw new Error('A mentést a szerver nem igazolta vissza.');
+      if (!saved.response || saved.response.timepoint !== timepoint
+        || (saved.response.episodeId && saved.response.episodeId !== (isPatientPortal ? portalEpisodeId : staffEpisodeId))) throw new Error('A mentést a szerver nem igazolta vissza.');
       if (!isPatientPortal) {
         setResponses(previous => ({ ...previous, [timepoint]: saved.response }));
         setCompletedTimepoints(previous => [...previous, timepoint]);
@@ -526,6 +462,23 @@ export function OHIP14Section({
     );
   }
 
+  if (isPatientPortal && !staleRequest && choices.length > 1 && !portalEpisodeId) {
+    return <section className="space-y-3 rounded-xl border p-5 dark:border-slate-700">
+      <h3 className="font-semibold">Melyik kezeléséhez tölti ki a kérdőívet?</h3>
+      {choices.map((choice, index) => <a
+        key={choice.episodeId}
+        href={`/patient-portal/ohip14?episodeId=${choice.episodeId}&timepoint=${choice.timepoint}`}
+        className="block rounded-lg border p-3 hover:border-medical-primary dark:border-slate-700"
+      >
+        <strong>{index + 1}. kezelés · {choice.timepoint}</strong>
+        <span className="mt-1 block text-sm">Kezdés {choice.openedOn}
+          {choice.deliveryDate && ` · Átadás ${new Date(choice.deliveryDate).toLocaleDateString('hu-HU', { timeZone: 'Europe/Budapest' })}`}
+        </span>
+      </a>)}
+      <QuestionnaireReminderOptOutCard mode="portal" patientId={patientId} readOnly={isViewOnly} compact />
+    </section>;
+  }
+
   if (isPatientPortal && (staleRequest || !portalEpisodeId)) {
     return (
       <div role="status" className="rounded-lg border border-gray-200 dark:border-gray-800 p-6">
@@ -533,6 +486,7 @@ export function OHIP14Section({
         <button type="button" className="btn-primary mt-3" onClick={() => router.push('/patient-portal/tasks')}>
           Teendőim megtekintése
         </button>
+        <QuestionnaireReminderOptOutCard mode="portal" patientId={patientId} readOnly={isViewOnly} compact />
       </div>
     );
   }
@@ -557,6 +511,28 @@ export function OHIP14Section({
           </p>
         </div>
       </div>
+
+      {!isPatientPortal && staffEpisodeId && context?.anchor && (
+        <Ohip14EpisodeAnchor
+          key={`${staffEpisodeId}:${context.anchor.revision ?? context.anchor.deliveryDate}`}
+          patientId={patientId}
+          episodeId={staffEpisodeId}
+          anchor={context.anchor}
+          eligibility={context}
+          readOnly={readOnly || !context.canConfirm || !!draftTimepoint || !!saving}
+          onEditingChange={dirty => {
+            setAnchorDirty(dirty);
+            onDirtyChange?.(dirty);
+          }}
+          pending={OHIP14_TIMEPOINTS.find(tp => !completedTimepoints.includes(tp) && getAvailability(tp).allowed) ?? null}
+          done={completedTimepoints.includes('T5')}
+          refresh={fetchResponses}
+        />
+      )}
+      {isPatientPortal && context?.openedOn && <p className="mb-4 text-sm">
+        A kezelés kezdete {context.openedOn}
+        {context.episodeStatus === 'closed' && ' · Lezárt kezelés utánkövetése'}
+      </p>}
 
       {!isPatientPortal && (
         <Ohip14StaffScoreGuide
@@ -606,6 +582,12 @@ export function OHIP14Section({
             után a válaszokat és az eredményt nem tekintheti meg.
           </p>
         </div>
+      )}
+
+      {!isPatientPortal && staleRequest && !activeTimepoint && (
+        <p role="status" className="mb-4 text-sm text-amber-800 dark:text-amber-300">
+          A hivatkozott OHIP-14 kérdőív már nem aktuális. Ellenőrizze a kezelés időablakait.
+        </p>
       )}
 
       {/* Timepoint selector */}
@@ -676,7 +658,7 @@ export function OHIP14Section({
               <div className="mt-2 flex items-center gap-1.5 text-sm text-gray-600 dark:text-gray-400">
                 <CalendarClock className="w-4 h-4" />
                 <span>
-                  Kitöltési időablak: {formatWindowDate(avail.opensAt)} – {formatWindowDate(avail.closesAt)}
+                  Kitölthető {formatWindowDate(avail.opensAt)} – {formatWindowDate(new Date(avail.closesAt.getTime() - 1))}
                 </span>
               </div>
             );
@@ -684,17 +666,17 @@ export function OHIP14Section({
           return null;
         })()}
 
-        {deliveryDate && (
+        {deliveryDate && isPatientPortal && (
           <p className="text-sm text-gray-600 dark:text-gray-400 mt-2">
             Átadás dátuma: <strong>{formatWindowDate(deliveryDate)}</strong>
           </p>
         )}
-        {currentStageCode && (
+        {currentStageCode && !isPatientPortal && (
           <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
             OHIP stádium: <strong>{currentStageCode}</strong>
           </p>
         )}
-        {!currentStageCode && (
+        {!currentStageCode && getAvailability('T0').allowed && (
           <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
             Nincs stádium beállítva. T0 kitölthető a protetikai fázis megkezdéséig.
           </p>
@@ -957,11 +939,14 @@ export function OHIP14Section({
       {!activeTimepoint && (
         <p className="text-gray-500 dark:text-gray-400 text-center py-8">
           {(() => {
-            if (!isPatientPortal && staffEpisodeId === null) return 'A kitöltéshez előbb indítson el egy epizódot.';
+            if (!isPatientPortal && !staffEpisodeId) return 'A kitöltéshez válassza ki a megfelelő epizódot.';
+            if (context?.isRepair || context?.deceased) return 'Ebben az epizódban nincs kitölthető kérdőív.';
+            if (completedTimepoints.includes('T5')) return 'Az utánkövetés befejeződött.';
             const windows = OHIP14_TIMEPOINTS.map(getAvailability);
-            if (windows.some(window => window.allowed)) return 'Válassza ki a kitöltés időpontját.';
+            if (windows.some((window, index) => window.allowed && !completedTimepoints.includes(OHIP14_TIMEPOINTS[index]))) return 'Válassza ki a kitöltés időpontját.';
             const next = windows.find(window => window.opensAt && window.opensAt > new Date());
             if (next?.opensAt) return `A következő kérdőív megnyílik: ${formatWindowDate(next.opensAt)}.`;
+            if (context) return 'Jelenleg nincs kitölthető kérdőív.';
             return 'Jelenleg nincs kitölthető kérdőív. A következő az átadás rögzítése után lesz elérhető.';
           })()}
         </p>

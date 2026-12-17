@@ -275,14 +275,12 @@ describe('Portal booking and questionnaires', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     let writes = 0;
     vi.stubGlobal('fetch', vi.fn(async (url, init) => {
-      if (url.endsWith('stages/current')) return Response.json({ currentStage: {
-        episodeId: 'fake', stageCode: 'STAGE_2', deliveryDate: null,
-      } });
       if (init.method === 'POST') {
         writes++;
         return writes === 1 ? failure() : Response.json({ response: { timepoint: 'T0' } });
       }
       return Response.json({
+        context: { episodeId: 'fake', episodeStatus: 'open', stageCode: 'STAGE_2', deliveryDate: null },
         responses: writes < 2 ? [] : [{ timepoint: 'T0' }],
       });
     }));
@@ -305,10 +303,44 @@ describe('Portal booking and questionnaires', () => {
     expect(window.localStorage.getItem('ohip14-draft-fake-fake-T0')).toBeNull();
   });
 
+  it('shows a choice without loading an answer form for simultaneous episode windows', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      choices: [
+        { episodeId: 'earlier', openedOn: '2025-01-02', deliveryDate: '2025-03-01', timepoint: 'T4' },
+        { episodeId: 'later', openedOn: '2026-02-20', deliveryDate: null, timepoint: 'T0' },
+      ], responses: [], context: null,
+    })));
+    render(<OHIP14Section patientId="fake" isPatientPortal />);
+    const links = await screen.findAllByRole('link');
+    expect(links.map(a => a.getAttribute('href'))).toEqual([
+      '/patient-portal/ohip14?episodeId=earlier&timepoint=T4',
+      '/patient-portal/ohip14?episodeId=later&timepoint=T0',
+    ]);
+    expect(screen.queryByRole('radiogroup')).toBeNull();
+  });
+
+  it('never replaces an expired linked follow-up with a later questionnaire', async () => {
+    window.history.replaceState({}, '', '/patient-portal/ohip14?episodeId=prior&timepoint=T1');
+    try {
+      const fetch = vi.fn(async () => Response.json({
+        context: { episodeId: 'prior', episodeStatus: 'closed', deliveryDate: new Date(Date.now() - 40 * 86400000) },
+        responses: [],
+      }));
+      vi.stubGlobal('fetch', fetch);
+      render(<OHIP14Section patientId="fake" isPatientPortal />);
+      expect(await screen.findByText(/kérdőív már nem aktuális/)).toBeInTheDocument();
+      expect(fetch).toHaveBeenCalledWith('/api/patient-portal/ohip14?episodeId=prior', { credentials: 'include' });
+      expect(screen.queryByRole('radiogroup')).toBeNull();
+    } finally {
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
   it('cancels the automatic OHIP advance on manual next and back', async () => {
-    vi.stubGlobal('fetch', vi.fn(async url => Response.json(url.endsWith('stages/current')
-      ? { currentStage: { episodeId: 'fake', stageCode: 'STAGE_2', deliveryDate: null } }
-      : { responses: [] })));
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      context: { episodeId: 'fake', episodeStatus: 'open', stageCode: 'STAGE_2', deliveryDate: null },
+      responses: [],
+    })));
     render(<OHIP14Section patientId="fake" isPatientPortal />);
     await screen.findByRole('radiogroup');
     vi.useFakeTimers();

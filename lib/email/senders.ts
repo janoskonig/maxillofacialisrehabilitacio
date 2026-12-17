@@ -1198,9 +1198,10 @@ export async function sendOhipReminderEmail(
 
   const greeting = patientGreeting(patientName, patientNem);
 
+  // The next window starts at Budapest midnight, outside this questionnaire's deadline.
   const deadlineHtml = windowClosesAt
     ? `<p style="color: #b45309; font-size: 14px; margin-top: 15px;">
-        <strong>Határidő:</strong> ${windowClosesAt.toLocaleDateString('hu-HU', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'Europe/Budapest' })}
+        <strong>Határidő:</strong> ${new Date(windowClosesAt.getTime() - 1).toLocaleDateString('hu-HU', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'Europe/Budapest' })}
       </p>`
     : '';
 

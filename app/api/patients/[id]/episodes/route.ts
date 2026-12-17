@@ -5,7 +5,7 @@ import { authedHandler, roleHandler } from '@/lib/api/route-handler';
 import type { PatientEpisode } from '@/lib/types';
 import { probeColumnExists } from '@/lib/schema-probe';
 import { logActivity } from '@/lib/activity';
-import { createOpenEpisodeWithInitialStageZero, EPISODE_REASON_VALUES } from '@/lib/patient-episode-create';
+import { createOpenEpisodeWithInitialStageZero, EpisodeAlreadyOpen, EPISODE_REASON_VALUES } from '@/lib/patient-episode-create';
 import { isDeceasedPatientEpisodeError } from '@/lib/patient-death-care';
 
 const REASON_VALUES = [...EPISODE_REASON_VALUES];
@@ -17,7 +17,7 @@ function rowToEpisode(row: Record<string, unknown>): PatientEpisode {
     patientId: row.patientId as string,
     reason: row.reason as PatientEpisode['reason'],
     pathwayCode: (row.pathwayCode as string) || null,
-    chiefComplaint: row.chiefComplaint as string,
+    chiefComplaint: (row.chiefComplaint as string) || null,
     treatmentPlan: (row.treatmentPlan as string) ?? null,
     treatmentPlanUpper: (row.treatmentPlanUpper as string) ?? null,
     treatmentPlanLower: (row.treatmentPlanLower as string) ?? null,
@@ -136,7 +136,7 @@ export const GET = authedHandler(async (req, { auth, params }) => {
 /**
  * Create new episode (Új ellátási epizód indítása)
  * POST /api/patients/[id]/episodes
- * Body: { reason, chiefComplaint, caseTitle?, parentEpisodeId?, triggerType? }
+ * Body: { reason?, chiefComplaint?, caseTitle?, parentEpisodeId?, triggerType? }
  */
 export const POST = roleHandler(
   ['admin', 'beutalo_orvos', 'fogpótlástanász'],
@@ -166,26 +166,20 @@ export const POST = roleHandler(
     }
 
     const body = await req.json();
-    const reason = body.reason as string;
-    const chiefComplaint = (body.chiefComplaint as string)?.trim?.();
+    const reason = typeof body.reason==='string' ? body.reason.trim() || null : null;
+    const chiefComplaint = (body.chiefComplaint as string)?.trim?.() || null;
     const caseTitle = (body.caseTitle as string)?.trim?.() || null;
     const parentEpisodeId = (body.parentEpisodeId as string) || null;
     const triggerType = body.triggerType as string || null;
     const treatmentTypeId = (body.treatmentTypeId as string)?.trim?.() || null;
 
-    if (!reason || !REASON_SET.has(reason)) {
+    if (reason && !REASON_SET.has(reason)) {
       return NextResponse.json(
-        { error: 'Érvényes etiológia (reason) kötelező' },
+        { error: 'A megadott betegcsoport nem érvényes.' },
         { status: 400 }
       );
     }
-    if (!chiefComplaint) {
-      return NextResponse.json(
-        { error: 'Cím / ok (chiefComplaint) kötelező' },
-        { status: 400 }
-      );
-    }
-    if(chiefComplaint.length>10000||caseTitle&&caseTitle.length>500)return NextResponse.json({error:'Az indok legfeljebb 10000, a megnevezés legfeljebb 500 karakter lehet.'},{status:400});
+    if((chiefComplaint?.length??0)>10000||caseTitle&&caseTitle.length>500)return NextResponse.json({error:'Az indok legfeljebb 10000, a megnevezés legfeljebb 500 karakter lehet.'},{status:400});
 
     let episode: PatientEpisode;
     try {
@@ -200,7 +194,7 @@ export const POST = roleHandler(
         createdBy: auth.email,
       });
     } catch (error) {
-      if (isDeceasedPatientEpisodeError(error)) {
+      if (error instanceof EpisodeAlreadyOpen || isDeceasedPatientEpisodeError(error)) {
         return NextResponse.json(
           { error: error.message, code: error.code },
           { status: 409 },

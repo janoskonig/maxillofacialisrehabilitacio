@@ -13,15 +13,21 @@ const patients:string[]=[];
 afterEach(async()=>{for(const patientId of patients){await getDbPool().query('DELETE FROM prosthesis_clinical_events WHERE patient_id=$1',[patientId]);await getDbPool().query('DELETE FROM patient_episodes WHERE patient_id=$1',[patientId]);}patients.length=0;await cleanupCreated();});
 async function setup(){const user=await createTestUser(undefined,{role:'admin'}),patient=await createTestPatient(),episode=await createTestEpisode(undefined,patient.id);patients.push(patient.id);const row=(await getDbPool().query('SELECT chief_complaint AS "chiefComplaint",case_title AS "caseTitle",trigger_type AS "triggerType",reason,status FROM patient_episodes WHERE id=$1',[episode.id])).rows[0];return{user,patient,episode,row,command:()=>episodeContextSchema.parse({requestKey:crypto.randomUUID(),expected:{chiefComplaint:row.chiefComplaint,caseTitle:row.caseTitle,triggerType:row.triggerType},chiefComplaint:'Felső foghiány rehabilitációja',caseTitle:'Felső végleges',triggerType:'fogelvesztes'})};}
 describe('Episode context without rewriting clinical history',()=>{
-  it('keeps manual planning episodes open while replacing only an untouched automatic intake placeholder',async()=>{
+  it('preserves an existing intake episode and serializes explicit starts, including a blank indication and MRONJ',async()=>{
     const s=await setup();
-    const create=(autoCreated:boolean,chiefComplaint:string)=>createOpenEpisodeWithInitialStageZero(getDbPool(),{patientId:s.patient.id,reason:'traumás sérülés',chiefComplaint,caseTitle:null,parentEpisodeId:null,triggerType:null,treatmentTypeId:null,createdBy:s.user.id,autoCreated});
-    const automatic=await create(true,'Felvételi helyőrző');
-    const lower=await create(false,'Alsó ellátás megtervezése');
-    const episodes=(await getDbPool().query('SELECT id,status FROM patient_episodes WHERE patient_id=$1',[s.patient.id])).rows;
-    expect(episodes.find(e=>e.id===s.episode.id)?.status).toBe('open');
-    expect(episodes.find(e=>e.id===lower.id)?.status).toBe('open');
-    expect(episodes.find(e=>e.id===automatic.id)?.status).toBe('closed');
+    const create=(reason:string|null)=>createOpenEpisodeWithInitialStageZero(getDbPool(),{patientId:s.patient.id,reason,chiefComplaint:null,caseTitle:null,parentEpisodeId:null,triggerType:null,treatmentTypeId:null,createdBy:s.user.id});
+    const db=getDbPool();
+    await db.query('UPDATE patient_episodes SET auto_created=TRUE WHERE id=$1',[s.episode.id]);
+    await expect(create(null)).rejects.toMatchObject({code:'EPISODE_ALREADY_OPEN'});
+    expect((await db.query('SELECT status FROM patient_episodes WHERE id=$1',[s.episode.id])).rows[0].status).toBe('open');
+    await db.query("UPDATE patient_episodes SET status='closed',closed_at=now() WHERE id=$1",[s.episode.id]);
+    const races=await Promise.allSettled([create(null),create(null)]);
+    expect(races.filter(r=>r.status==='fulfilled')).toHaveLength(1);
+    expect((races.find(r=>r.status==='rejected') as PromiseRejectedResult).reason).toMatchObject({code:'EPISODE_ALREADY_OPEN'});
+    const active=(await db.query("SELECT id,reason,chief_complaint FROM patient_episodes WHERE patient_id=$1 AND status='open'",[s.patient.id])).rows;
+    expect(active).toHaveLength(1);expect(active[0]).toMatchObject({reason:null,chief_complaint:null});
+    await db.query("UPDATE patient_episodes SET status='closed',closed_at=now() WHERE id=$1",[active[0].id]);
+    expect(await create('MRONJ')).toMatchObject({reason:'MRONJ',chiefComplaint:null});
   });
   it('never overwrites a manually clarified intake indication during later patient edits',async()=>{
     const s=await setup();await getDbPool().query('UPDATE patient_episodes SET auto_created=TRUE WHERE id=$1',[s.episode.id]);

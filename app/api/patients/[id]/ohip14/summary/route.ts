@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
-import { authedHandler } from '@/lib/api/route-handler';
-import { getCurrentEpisodeAndStage } from '@/lib/ohip14-stage';
+import { roleHandler } from '@/lib/api/route-handler';
+import { getOhipPatientContext } from '@/lib/ohip14-stage';
 
 /**
  * Get OHIP-14 summary with comparison across timepoints
@@ -9,20 +9,16 @@ import { getCurrentEpisodeAndStage } from '@/lib/ohip14-stage';
  */
 export const dynamic = 'force-dynamic';
 
-export const GET = authedHandler(async (req, { params }) => {
+export const GET = roleHandler(['admin', 'fogpótlástanász', 'beutalo_orvos'], async (req, { params }) => {
   const pool = getDbPool();
   const patientId = params.id;
   const searchParams = req.nextUrl.searchParams;
   const episodeId = searchParams.get('episodeId');
 
-  let finalEpisodeId: string | null = episodeId;
-  if (!finalEpisodeId) {
-    const { episodeId: activeEpisodeId } = await getCurrentEpisodeAndStage(pool, patientId);
-    finalEpisodeId = activeEpisodeId;
-  }
+  const { episodeId: finalEpisodeId } = await getOhipPatientContext(pool, patientId, episodeId);
 
   // Get all responses for this patient and episode
-  let query = `
+  const query = `
     SELECT 
       id,
       patient_id as "patientId",
@@ -42,19 +38,10 @@ export const GET = authedHandler(async (req, { params }) => {
       locked_at as "lockedAt",
       created_at as "createdAt"
     FROM ohip14_responses
-    WHERE patient_id = $1
-  `;
+    WHERE patient_id = $1 AND episode_id IS NOT DISTINCT FROM $2
+    ORDER BY timepoint, completed_at DESC`;
 
-  const queryParams: any[] = [patientId];
-
-  if (finalEpisodeId) {
-    query += ` AND episode_id = $2`;
-    queryParams.push(finalEpisodeId);
-  }
-
-  query += ` ORDER BY timepoint, completed_at DESC`;
-
-  const result = await pool.query(query, queryParams);
+  const result = await pool.query(query, [patientId, finalEpisodeId]);
 
   // Group by timepoint (get most recent for each)
   const timepointMap: Record<string, any> = {};

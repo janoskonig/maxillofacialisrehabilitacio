@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
+import { clinicalWritePaused } from '@/lib/clinical-write-stop';
 import { roleHandler } from '@/lib/api/route-handler';
 import { ensureRecallTasksForEpisode, recallDueAt } from '@/lib/recall-tasks';
 import { recallLabelForInterval } from '@/lib/recall-cadence';
@@ -19,24 +20,26 @@ export const GET = roleHandler([...ROLES], async (_req, { params }) => {
   const episodeId = params.id;
   const pool = getDbPool();
 
-  // Régi félbemaradt / hiányzó auto sorokat olvasáskor is önjavítjuk, és a
-  // horgony-eltolódást (újabb teljesült kontroll) is itt húzzuk utána.
-  await ensureRecallTasksForEpisode(episodeId, pool);
+  if (!(await clinicalWritePaused(pool))) {
+    // Régi félbemaradt / hiányzó auto sorokat olvasáskor is önjavítjuk, és a
+    // horgony-eltolódást (újabb teljesült kontroll) is itt húzzuk utána.
+    await ensureRecallTasksForEpisode(episodeId, pool);
 
-  // A korábban lemondott / sikertelen időpont ne tartsa foglaltnak a
-  // feladatot akkor sem, ha egy régi kódút nem futtatta le a lifecycle-hookot.
-  await pool.query(
-    `UPDATE episode_tasks et
-        SET appointment_id = NULL, completed_at = NULL
-       FROM appointments a
-      WHERE et.episode_id = $1
-        AND et.task_type = 'recall_due'
-        AND et.appointment_id = a.id
-        AND a.appointment_status IN (
-          'cancelled_by_doctor', 'cancelled_by_patient', 'no_show', 'unsuccessful'
-        )`,
-    [episodeId],
-  );
+    // A korábban lemondott / sikertelen időpont ne tartsa foglaltnak a
+    // feladatot akkor sem, ha egy régi kódút nem futtatta le a lifecycle-hookot.
+    await pool.query(
+      `UPDATE episode_tasks et
+          SET appointment_id = NULL, completed_at = NULL
+         FROM appointments a
+        WHERE et.episode_id = $1
+          AND et.task_type = 'recall_due'
+          AND et.appointment_id = a.id
+          AND a.appointment_status IN (
+            'cancelled_by_doctor', 'cancelled_by_patient', 'no_show', 'unsuccessful'
+          )`,
+      [episodeId],
+    );
+  }
 
   const result = await pool.query(
     `SELECT et.id,

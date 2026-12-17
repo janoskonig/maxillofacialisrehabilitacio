@@ -46,6 +46,9 @@ export function getDbPool(): Pool {
 
     const rawPool = new Pool({
       connectionString,
+      ...(process.env.PATIENT_CHART_READ_ONLY === 'true'
+        ? { options: '-c maxrehab.clinical_read_only=on' }
+        : {}),
       connectionTimeoutMillis: connectionTimeout,
       min: minConnections,
       max: maxConnections,
