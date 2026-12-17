@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { REASON_VALUES } from '@/lib/types/episode';
 import { clinicalDay } from '@/lib/prosthesis-lifecycle/model';
 import type { EpisodeClinicalReview } from './model';
+import { annualLitres } from './history';
+import { relapseTypes, tumourSides } from './oncology-options';
 
 export const arches = [
   ['18', '17', '16', '15', '14', '13', '12', '11', '21', '22', '23', '24', '25', '26', '27', '28'],
@@ -28,18 +30,20 @@ export const statuses = {
 };
 export const labels = {
   complaint: 'Aktuális panasz',
-  diagnosis: 'Diagnózis',
+  diagnosis: 'Fogpótlástani diagnózis',
   bno: 'BNO-kód',
   comorbidities: 'Társbetegségek',
+  comorbidityOther: 'Egyéb társbetegség',
   anticoagulant: 'Vérhígító',
   drug: 'Vérhígító neve',
   smoker: 'Dohányzás',
   quit: 'Leszokás éve',
   otherTobacco: 'Egyéb dohánytermék',
   alcohol: 'Alkoholfogyasztás',
+  alcoholLitres: 'Tiszta szesz (liter/év)',
   amount: 'Egység alkalmanként',
   allergy: 'Allergia vagy gyanú',
-  allergen: 'Anyag',
+  allergen: 'Allergén',
   notes: 'Egyéb megjegyzés',
   defects: 'Eltérés típusa',
   otherDefect: 'Egyéb eltérés megnevezése',
@@ -47,12 +51,15 @@ export const labels = {
   syndromeName: 'Szindróma neve',
   side: 'Oldaliság',
   site: 'Primer lokalizáció',
+  tumourSide: 'Primer daganat oldalisága',
   histology: 'Szövettan',
   diagnosed: 'Diagnózis időpontja',
   operation: 'Daganatsebészeti műtét',
   irradiation: 'Sugárkezelés',
   chemo: 'Gyógyszeres onkológiai kezelés',
   relapse: 'Recidíva',
+  relapseDay: 'Recidíva időpontja',
+  relapseSite: 'Recidíva lokalizációja',
   injury: 'Sérülés leírása',
   accident: 'Baleset időpontja',
   cause: 'Baleset etiológiája',
@@ -60,10 +67,12 @@ export const labels = {
   drugClass: 'Gyógyszercsoport',
   jaw: 'Érintett állcsont',
   stage: 'MRONJ-stádium',
+  mronjDate: 'MRONJ diagnózisának időpontja',
   state: 'Jelenlegi állapot',
   onset: 'Első tünetek',
   trigger: 'Feltételezett kiváltó esemény',
   conservative: 'Konzervatív kezelés',
+  conservativeNote: 'Konzervatív kezelés részletei',
   surgery: 'Korábbi műtét',
   tumour: 'Daganat',
   newRadiation: 'Újabb sugárkezelés',
@@ -94,6 +103,7 @@ const answers: Record<string, string[]> = {
   smoker: ['Soha nem dohányzott', 'Leszokott', 'Dohányzik', 'Nem ismert'],
   alcohol: ['Soha', 'Korábban fogyasztott', 'Alkalmanként', 'Hetente', 'Naponta', 'Nem ismert'],
   amount: ['1–2', '3–4', '5–6', '7–9', '10+'],
+  tumourSide: tumourSides,
   jaw: ['Maxilla', 'Mandibula', 'Mindkettő'],
   drugClass: ['Biszfoszfonát', 'Denosumab', 'Angiogenezisgátló', 'Egyéb', 'Nem ismert'],
   indication: ['Osteoporosis', 'Onkológiai betegség', 'Egyéb', 'Nem ismert'],
@@ -212,29 +222,37 @@ export function packYears(periods: Guide['smoking']) {
       .toFixed(4),
   );
 }
+const tnmPattern =
+  /(yc|yp|c|p|r)?([TNM])(is|X|[0-9]+)([a-z]*?(?:\([^)]*\))?)(?=\s|[,;/]|$|(?:yc|yp|c|p|r)?[TNM])/g;
 export function parseTNM(text: string) {
   const parts: Array<{ prefix: string; axis: string; category: string; suffix: string; raw: string }> = [];
-  const rest = text.replace(
-    /(yc|yp|c|p|r)?([TNM])(is|X|[0-9]+)([a-z]*?(?:\([^)]*\))?)(?=\s|[,;/]|$|(?:yc|yp|c|p|r)?[TNM])/g,
-    (raw, prefix, axis, category, suffix) => {
-      parts.push({ prefix: prefix || '', axis, category, suffix, raw });
-      return ' ';
-    },
-  );
+  const rest = text.replace(tnmPattern, (raw, prefix, axis, category, suffix) => {
+    parts.push({ prefix: prefix || '', axis, category, suffix, raw });
+    return ' ';
+  });
   return { parts, unparsed: rest.replace(/[,;/]/g, ' ').trim() };
 }
-export function editTNM(row: FieldMap, axis: string, value: string, prefix: boolean) {
-  const text = row.original || '',
-    part = parseTNM(text).parts.find((p) => p.axis === axis);
+/** Only the first occurrence of each axis is editable. Preserve other stages and free text verbatim. */
+export function effectiveTNMText(row: FieldMap) {
+  const remaining = new Set(['T', 'N', 'M']);
+  const text = (row.original ?? '').replace(tnmPattern, (raw, prefix, axis, category, suffix) => {
+    if (!remaining.delete(axis)) return raw;
+    const data = row[axis] ?? axis + category + suffix;
+    return data ? (row[axis + 'Prefix'] ?? prefix ?? '') + data : '';
+  });
+  const added = Array.from(remaining, (axis) => row[axis] && (row[axis + 'Prefix'] ?? '') + row[axis]);
+  return [text.trim(), ...added].filter(Boolean).join(' ');
+}
+export function effectiveTNM(row: FieldMap) {
+  return parseTNM(effectiveTNMText(row));
+}
+export function editTNM(row: FieldMap, axis: string, value: string, prefix: boolean): FieldMap {
+  const part = parseTNM(row.original ?? '').parts.find((p) => p.axis === axis);
   const start = prefix ? value : (row[axis + 'Prefix'] ?? part?.prefix ?? '');
   const data = prefix ? (row[axis] ?? (part ? axis + part.category + part.suffix : '')) : value;
-  const prior = part?.raw ?? (row[axis + 'Prefix'] ?? '') + (row[axis] ?? '');
-  const replacement = data ? start + data : '';
-  const original =
-    prior && text.includes(prior)
-      ? text.replace(prior, () => replacement)
-      : [text, replacement].filter(Boolean).join(' ');
-  return { ...row, original: original.trim(), [axis]: data, [axis + 'Prefix']: start };
+  const next = { ...row, [axis]: data, [axis + 'Prefix']: start };
+  delete next.components;
+  return next;
 }
 export function editTNMText(row: FieldMap, original: string) {
   const next = { ...row, original } as FieldMap;
@@ -301,7 +319,20 @@ export function issues(g: Guide, history: Review[]) {
   for (const [k, allowed] of Object.entries(answers))
     if (f[k] && !allowed.includes(f[k]))
       add(1, k, 'Érvénytelen válasz · ' + (labels[k as keyof typeof labels] ?? k));
-  if (g.rows.surgeries?.some((r) => !r.procedure?.trim())) add(1, 'surgeries', 'Műtét megnevezése');
+  if (g.rows.surgeries?.some((r) => r.category === 'oncology' && !r.procedure?.trim()))
+    add(1, 'operationSurgeries', 'Daganatsebészeti műtét megnevezése');
+  if (g.rows.surgeries?.some((r) => r.category !== 'oncology' && !r.procedure?.trim()))
+    add(1, 'surgeries', 'Műtét megnevezése');
+  if (g.rows.allergies?.some((r) => r.status && !['Igazolt', 'Gyanú'].includes(r.status)))
+    add(1, 'allergy', 'Érvénytelen allergiastátusz');
+  if (g.rows.allergies?.length && ['Nem jelez', 'Nem ismert'].includes(f.allergy))
+    add(1, 'allergy', 'Az allergiára adott válasz és a felsorolt allergének eltérnek.');
+  if (g.rows.bloodThinners?.length && ['Nem', 'Nem ismert'].includes(f.anticoagulant))
+    add(1, 'anticoagulant', 'A vérhígítóra adott válasz és a felsorolt készítmények eltérnek.');
+  if (g.rows.relapses?.some((r) => r.type && !relapseTypes.includes(r.type)))
+    add(1, 'relapses', 'Érvénytelen recidívatípus');
+  if (g.rows.relapses?.length && ['Nem', 'Nem ismert'].includes(f.relapse))
+    add(1, 'relapse', 'A recidívára adott válasz és a felsorolt események eltérnek.');
   if (g.rows.radiation?.some((r) => r.dose && (!/^\d+(?:[.,]\d+)?$/.test(r.dose) || r.unknown)))
     add(1, 'radiation', 'A dózis Gy-ben vagy ismeretlenként adható meg.');
   if (g.steps.some((s) => s.wait && !/^\d+$/.test(s.wait))) add(3, 'plan', 'Várakozás egész napokban');
@@ -359,7 +390,12 @@ export function warnings(g: Guide) {
   ];
   return [
     ...(g.smoking.length && !packYears(g.smoking) ? ['Hiányos dohányzási időszak'] : []),
-    ...(g.kind === 'full' ? keys.filter((k) => !f[k]) : []),
+    ...(g.rows.allergies?.some((r) => r.name?.trim() && !r.status) ? ['Hiányzó allergiastátusz'] : []),
+    ...(g.rows.bloodThinners?.some((r) => r.name?.trim() && !r.route) ? ['Vérhígító beadási módja'] : []),
+    ...(g.rows.drinks?.length && annualLitres(g.rows.drinks) === null
+      ? ['Hiányos vagy érvénytelen alkoholfogyasztási adatok']
+      : []),
+    ...(g.kind === 'full' ? keys.filter((k) => !f[k] && g.missing[k] !== 'refused') : []),
     ...Object.keys(f).filter((k) => f[k] === 'Nem ismert'),
   ].map((k) => (labels[k as keyof typeof labels] ?? k) + (f[k] ? ' · nem ismert' : ''));
 }

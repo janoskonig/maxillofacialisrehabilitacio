@@ -41,6 +41,7 @@ const day=(value:string)=>new Intl.DateTimeFormat('hu-HU',{timeZone:'Europe/Buda
 export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppointmentId,initiallyEditing=false,initiallyCreating=false,section='episode'}:{patientId:string;initialEpisodeId?:string;initialAppointmentId?:string;initiallyEditing?:boolean;initiallyCreating?:boolean;section?:'episode'|'anamnesis'}){
   const anamnesis=section==='anamnesis';
   const router=useRouter(),{confirm,showToast}=useToast();
+  const [headerRevision, setHeaderRevision] = useState(0);
   const [patient,setPatient]=useState<Patient|null>(null),[episodes,setEpisodes]=useState<PatientEpisode[]>([]),[data,setData]=useState<ClinicalWorkspace|null>(null),[role,setRole]=useState('');
   const [selected,setSelected]=useState<string|null>(initialEpisodeId??null),[loading,setLoading]=useState(true),[error,setError]=useState('');
   const [editing,setEditing]=useState(initiallyEditing),[creating,setCreating]=useState(initiallyCreating),[clinicalAction,setClinicalAction]=useState<'register'|'status'|'repair'|'repair_result'>('register'),[registering,setRegistering]=useState(false),[registrationDirty,setRegistrationDirty]=useState(false),[registrationSaving,setRegistrationSaving]=useState(false),[planRefresh,setPlanRefresh]=useState(0);
@@ -150,7 +151,7 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
 
 
   return <div className="min-w-0 space-y-4 break-words">
-    <PatientHeaderBar patient={patient} episodeId={active?.id} currentStage={null} canSeeNextStep={!!active} canAssignDoctor={canEdit}
+    <PatientHeaderBar patient={patient} completenessRevision={headerRevision} episodeId={active?.id} currentStage={null} canSeeNextStep={!!active} canAssignDoctor={canEdit}
       onEditDetails={()=>navigate(`/patients/${patientId}/view?tab=torzsadatok${active?`&episodeId=${active.id}`:""}${appointmentId?`&appointmentId=${appointmentId}`:""}`)}
       onGoToScheduling={()=>navigate(active?stageUrl+'#gyors-foglalas':'/patients/'+patientId+'/stages#gyors-foglalas')}/>
     <PatientTabsNav patientId={patientId} activeTab={anamnesis?'anamnezis':'epizod'} episodeId={active?.id} appointmentId={appointmentId} onNavigate={navigate}/>
@@ -204,7 +205,7 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
         <p className="mt-1 text-sm">{[active.reason,actualReason].filter(Boolean).join(' · ')}</p>
         <Link className="mt-3 inline-block text-sm font-medium underline" href={episodeOverviewHref(patientId,active.id)} onClick={async e=>{e.preventDefault();if(await canLeave())router.push(episodeOverviewHref(patientId,active.id));}}>Kezelési terv megnyitása</Link>
       </section>
-      <EpisodeClinicalReviewPanel key={`clinical-${active.id}`} patientId={patientId} episodeId={active.id} canEdit={active.status==='open'&&!isDeceased&&['admin','fogpótlástanász','beutalo_orvos'].includes(role)} states={data.states} onStateChange={setClinicalState} onSaved={()=>{void refreshEpisodes();}}/>
+      <EpisodeClinicalReviewPanel key={`clinical-${active.id}`} patientId={patientId} episodeId={active.id} canEdit={active.status==='open'&&!isDeceased&&['admin','fogpótlástanász','beutalo_orvos'].includes(role)} states={data.states} onStateChange={setClinicalState} onSaved={()=>{setHeaderRevision(v=>v+1);void refreshEpisodes();}}/>
       {canEdit&&!isDeceased&&<EpisodeSourceReview key={active.id} patientId={patientId} episodeId={active.id}/>}
       <details key={'ohip-panel-'+active.id} id="section-ohip14" className="scroll-mt-24 rounded-2xl border bg-white p-4 dark:border-slate-700 dark:bg-slate-950"><summary className="cursor-pointer text-sm font-medium">Életminőség-felmérések · OHIP-14</summary><div className="mt-3"><OHIP14Section key={`ohip-${active.id}`} patientId={patientId} episodeId={active.id} isViewOnly={!canEdit} onDirtyChange={setOhipDirty}/></div></details>
 

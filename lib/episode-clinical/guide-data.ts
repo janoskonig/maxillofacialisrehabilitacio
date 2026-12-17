@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { normalizeHistory } from './history';
+import { effectiveTNMText } from './guide';
 import type { HabitSubmission } from '@/lib/portal-habits';
 import { canonical } from '@/lib/prosthesis-lifecycle/model';
 import {
@@ -64,7 +66,7 @@ export function initialPacket(w: Workspace, kind: Guide['kind'] = 'full'): Packe
   };
 }
 export function normalizeGuide(guide: Guide) {
-  const g = structuredClone(guide);
+  const g = normalizeHistory(guide);
   for (const [k, v] of Object.entries(g.fields)) if (v?.trim()) delete g.missing[k];
   const excluded: Record<string, boolean> = {
     drug: g.fields.anticoagulant === 'Nem',
@@ -83,11 +85,20 @@ export function drugRow(k: string) {
   const match = /^(medication|mronjDrugs)_([a-f0-9-]{36})$/i.exec(k);
   return match ? { key: match[1], id: match[2] } : null;
 }
+// A copied observation and its details share one review decision. Keep legacy
+// string-only data readable without guessing rows from previous free text.
+function detailKey(k: string) {
+  return k === 'drug' ? 'bloodThinners' : k === 'allergy' ? 'allergies' : k === 'alcohol' ? 'drinks' : null;
+}
 export function copyValue(g: Guide, k: string) {
   const drug = drugRow(k);
   if (drug) return g.rows[drug.key]?.find((r) => r.id === drug.id);
   if (k === 'plan')
     return { plan: g.plan, steps: g.steps.map(({ label, tooth, wait }) => ({ label, tooth, wait })) };
+  const group = detailKey(k);
+  if (group && g.rows[group]?.length) return { value: g.fields[k], rows: g.rows[group] };
+  if (k === 'comorbidities' && g.fields.comorbidityOther)
+    return { value: g.fields[k], other: g.fields.comorbidityOther };
   if (k === 'smoker') return { smoker: g.fields.smoker, smoking: g.smoking };
   if (k.startsWith('tooth')) return g.teeth[k.slice(5)];
   return g.fields[k];
@@ -104,13 +115,16 @@ export function hasValue(g: Guide, k: string) {
   if (drugRow(k)) return !!copyValue(g, k);
   if (k === 'plan') return !!(g.plan.trim() || g.steps.length);
   if (k.startsWith('tooth')) return !!g.teeth[k.slice(5)];
+  const group = detailKey(k);
+  if (group && g.rows[group]?.length) return true;
+  if (k === 'comorbidities' && g.fields.comorbidityOther?.trim()) return true;
   return !!g.fields[k]?.trim() || (k === 'smoker' && !!g.smoking.length);
 }
 export function eligibleCopyTarget(g: Guide, k: string) {
   if (k === 'drug') return g.fields.anticoagulant === 'Igen';
   if (k === 'amount') return ['Alkalmanként', 'Hetente', 'Naponta'].includes(g.fields.alcohol);
   if (k === 'quit') return g.fields.smoker === 'Leszokott';
-  if (k === 'allergen') return ['Gyanú', 'Igazolt'].includes(g.fields.allergy);
+  if (k === 'allergen') return !g.rows.allergies?.length && ['Gyanú', 'Igazolt'].includes(g.fields.allergy);
   if (drugRow(k)?.key === 'medication') return g.fields.chemo === 'Igen';
   return true;
 }
@@ -135,11 +149,16 @@ export function copyItem(current: Guide, previous: Guide, source: string, k: str
     if (t.status === 'absent' || t.status === 'blocked') return current;
     next.teeth[n] = { ...t };
   } else {
-    next.fields[k] = previous.fields[k];
+    if (k === 'allergen' && previous.rows.allergies?.length) return current;
+    if (previous.fields[k] !== undefined) next.fields[k] = previous.fields[k];
+    if (k === 'comorbidities' && previous.fields.comorbidityOther)
+      next.fields.comorbidityOther = previous.fields.comorbidityOther;
+    const group = detailKey(k);
+    if (group && previous.rows[group]?.length) next.rows[group] = structuredClone(previous.rows[group]);
     if (k === 'smoker') next.smoking = structuredClone(previous.smoking);
   }
   next.copies[k] = { source, decision: 'pending' };
-  return next;
+  return normalizeHistory(next);
 }
 export function decide(g: Guide, k: string, decision: Guide['copies'][string]['decision']) {
   const next = structuredClone(g);
@@ -155,6 +174,11 @@ export function decide(g: Guide, k: string, decision: Guide['copies'][string]['d
     } else if (k.startsWith('tooth')) delete next.teeth[k.slice(5)];
     else {
       delete next.fields[k];
+      const group = detailKey(k);
+      if (group) delete next.rows[group];
+      if (k === 'comorbidities') delete next.fields.comorbidityOther;
+      if (k === 'allergy' && g.rows.allergies?.length) delete next.fields.allergen;
+      if (k === 'alcohol') delete next.fields.alcoholLitres;
       if (k === 'smoker') next.smoking = [];
     }
   }
@@ -178,14 +202,14 @@ export function asContent(
   const a = (result.anamnesis = { ...p.ancillary });
   a.diagnozis = f.diagnosis || null;
   a.bno = f.bno || null;
-  a.alkoholfogyasztas = [f.alcohol, f.amount].filter(Boolean).join(' · ') || null;
+  a.alkoholfogyasztas = [f.alcohol, f.amount, f.alcoholLitres && f.alcoholLitres + ' l tiszta szesz/év'].filter(Boolean).join(' · ') || null;
   a.dohanyzasSzam = f.smoker
     ? [f.smoker, g.packYears != null ? g.packYears + ' csomagév' : null].filter(Boolean).join(' · ')
     : null;
   a.radioterapia = history.irradiation || f.newRadiation === 'Igen' ? true : booleanValue(f.irradiation);
   a.chemoterapia = booleanValue(f.chemo);
   a.szovettaniDiagnozis = f.histology || null;
-  a.tnmStaging = g.rows.tnm?.map((r) => r.original).join('\n') || null;
+  a.tnmStaging = g.rows.tnm?.map((r) => r.original?.trim() ? r.original : effectiveTNMText(r)).join('\n') || null;
   a.radioterapiaDozis =
     g.rows.radiation
       ?.map((r) => (r.dose ? r.dose + ' Gy' : r.unknown))

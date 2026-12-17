@@ -1,18 +1,13 @@
 'use client';
 import { useState } from 'react';
+import type { HabitSubmission } from '@/lib/portal-habits';
+import { OncologyFields } from './OncologyFields';
+import { Choices } from './GuideChoices';
+import { Comorbidities, BloodThinners, Allergies, PortalAnswer, AlcoholCalculator } from './GeneralHistory';
+export { Choices } from './GuideChoices';
 import { BNOAutocomplete } from '@/components/BNOAutocomplete';
 import { REASON_VALUES } from '@/lib/types/episode';
-import {
-  facts,
-  labels,
-  packYears,
-  parseTNM,
-  editTNM,
-  editTNMText,
-  type Guide,
-  type FieldMap,
-  type Review,
-} from '@/lib/episode-clinical/guide';
+import { labels, packYears, type Guide, type FieldMap, type Review } from '@/lib/episode-clinical/guide';
 import { useToast } from '@/contexts/ToastContext';
 
 const yes = ['Igen', 'Nem', 'Nem ismert'];
@@ -40,6 +35,27 @@ const side = ['Bal', 'Jobb', 'Kétoldali', 'Középvonali'];
 const unknown = 'Nem ismert';
 type Column = [string, string, string[]?, boolean?];
 export const columns: Record<string, Column[]> = {
+  bloodThinners: [
+    ['name', 'Készítmény'],
+    ['route', 'Beadás módja'],
+  ],
+  allergies: [
+    ['name', 'Allergén'],
+    ['status', 'Státusz'],
+    ['reaction', 'Reakció'],
+  ],
+  drinks: [
+    ['kind', 'Ital'],
+    ['ml', 'Adag (ml)'],
+    ['abv', 'Alkohol (%)'],
+    ['count', 'Adagok'],
+    ['period', 'Időszak'],
+  ],
+  relapses: [
+    ['day', 'Időpont vagy év'],
+    ['site', 'Lokalizáció'],
+    ['type', 'Típus'],
+  ],
   accidents: [
     ['day', 'Időpont vagy év'],
     ['cause', 'Etiológia'],
@@ -49,6 +65,8 @@ export const columns: Record<string, Column[]> = {
     ['procedure', 'Műtét megnevezése / leírása'],
     ['day', 'Időpont vagy év'],
     ['indication', 'Indikáció'],
+    ['region', 'Érintett anatómiai régió'],
+    ['side', 'Oldaliság', side],
     ['institution', 'Intézmény'],
     ['source', 'Forrás'],
     ['neck', 'Nyaki blokkdisszekció', ['Nem történt', 'Jobb', 'Bal', 'Kétoldali', unknown]],
@@ -91,6 +109,10 @@ export const columns: Record<string, Column[]> = {
   ],
 };
 export const rowLabels: Record<string, string> = {
+  bloodThinners: 'Vérhígító',
+  allergies: 'Allergén',
+  drinks: 'Ital',
+  relapses: 'Recidíva',
   accidents: 'További sérülés',
   surgeries: 'Műtét',
   tnm: 'TNM-besorolás',
@@ -98,127 +120,33 @@ export const rowLabels: Record<string, string> = {
   medication: 'Onkológiai gyógyszeres kezelés',
   mronjDrugs: 'Gyógyszer',
 };
-export function Choices({
-  value,
-  options,
-  onChange,
-  multi = false,
-}: {
-  value?: string;
-  options: readonly string[];
-  onChange: (v: string) => void;
-  multi?: boolean;
-}) {
-  const selected = value?.split(' · ').filter(Boolean) ?? [];
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {options.map((v) => {
-        const active = selected.includes(v);
-        return (
-          <button
-            type="button"
-            key={v}
-            aria-pressed={active}
-            className={
-              'rounded-lg border px-3 py-2 text-sm ' +
-              (active
-                ? 'border-teal-700 bg-teal-700 text-white'
-                : 'border-slate-300 hover:border-teal-600 dark:border-slate-600')
-            }
-            onClick={() =>
-              onChange(
-                multi
-                  ? (active ? selected.filter((s) => s !== v) : [...selected, v]).join(' · ')
-                  : active
-                    ? ''
-                    : v,
-              )
-            }
-          >
-            {v}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-function TnmEditor({ row, update }: { row: FieldMap; update: (r: FieldMap) => void }) {
-  const report = parseTNM(row.original || '');
-  return (
-    <div className="col-span-full space-y-3">
-      {report.unparsed && <p className="text-sm text-amber-800">Ellenőrizendő rész · {report.unparsed}</p>}
-      {report.parts.length > 0 && (
-        <p className="text-xs text-slate-500">
-          Felismert összetevők · {report.parts.map((x) => x.raw).join(' · ')}
-        </p>
-      )}
-      <div className="grid gap-3 sm:grid-cols-3">
-        {['T', 'N', 'M'].map((axis) => {
-          const part = report.parts.find((x) => x.axis === axis);
-          return (
-            <div key={axis} className="flex gap-1">
-              <select
-                aria-label={axis + ' előtag'}
-                className="form-input !w-16"
-                value={row[axis + 'Prefix'] ?? part?.prefix ?? ''}
-                onChange={(e) => update(editTNM(row, axis, e.target.value, true))}
-              >
-                {['', 'c', 'p', 'yc', 'yp', 'r'].map((x) => (
-                  <option key={x} value={x}>
-                    {x || '–'}
-                  </option>
-                ))}
-              </select>
-              <input
-                className="form-input min-w-0"
-                aria-label={axis + ' kategória és alkategória'}
-                placeholder={axis}
-                value={row[axis] ?? (part ? axis + part.category + part.suffix : '')}
-                onChange={(e) => update(editTNM(row, axis, e.target.value, false))}
-              />
-            </div>
-          );
-        })}
-      </div>
-      <div className="text-sm">
-        Ellenőrzött jelölés ·{' '}
-        {['T', 'N', 'M']
-          .map((axis) => {
-            const part = report.parts.find((x) => x.axis === axis),
-              v = row[axis] ?? (part ? axis + part.category + part.suffix : '');
-            return v ? (row[axis + 'Prefix'] ?? part?.prefix ?? '') + v : '';
-          })
-          .filter(Boolean)
-          .join(' ') || '—'}
-      </div>
-    </div>
-  );
-}
+const refused = 'Nem kíván válaszolni';
+
 export function HistoryFields({
   g,
   update,
   reviews,
   focus,
+  portalHabits,
 }: {
   g: Guide;
   update: (g: Guide) => void;
   reviews: Review[];
   focus: string;
+  portalHabits?: HabitSubmission[];
 }) {
   const { confirm } = useToast(),
     [extra, setExtra] = useState<string[]>([]),
-    f = g.fields,
-    h = facts(g, reviews);
+    f = g.fields;
   const change = (patch: Partial<Guide>) => update({ ...g, ...patch });
   const set = async (k: string, v: string) => {
     const deps: Record<string, string[]> = {
       anticoagulant: ['drug'],
       allergy: ['allergen'],
       syndrome: ['syndromeName'],
-      alcohol: ['amount'],
+      alcohol: ['amount', 'alcoholLitres'],
       smoker: ['quit'],
       defects: ['otherDefect'],
-      relapse: ['relapseDay', 'relapseSite'],
       conservative: ['conservativeNote'],
     };
     const keep =
@@ -234,14 +162,25 @@ export function HistoryFields({
     const hidden = keep ? [] : (deps[k] ?? []).filter((n) => !!f[n]);
     const removePeriods = k === 'smoker' && !['Dohányzik', 'Leszokott'].includes(v) && g.smoking.length > 0;
     const rowKey = (
-      { irradiation: 'radiation', newRadiation: 'radiation', chemo: 'medication' } as Record<string, string>
+      {
+        irradiation: 'radiation',
+        newRadiation: 'radiation',
+        chemo: 'medication',
+        anticoagulant: 'bloodThinners',
+        allergy: 'allergies',
+        alcohol: 'drinks',
+        surgery: 'surgeries',
+      } as Record<string, string>
     )[k];
-    const removeRows = rowKey && v !== 'Igen' && g.rows[rowKey]?.length;
+    const removeRows =
+      rowKey && !keep
+        ? (g.rows[rowKey] ?? []).filter((row) => rowKey !== 'surgeries' || row.category !== 'oncology')
+        : [];
     const lost = hidden.map((n) => (labels[n as keyof typeof labels] ?? n) + ' · ' + f[n]);
     if (removePeriods) lost.push(...g.smoking.map((p) => p.daily + ' szál/nap, ' + p.years + ' év'));
-    if (removeRows)
+    if (removeRows.length)
       lost.push(
-        ...g.rows[rowKey].map((r) =>
+        ...removeRows.map((r) =>
           Object.entries(r)
             .filter(([a]) => a !== 'id')
             .map(([, b]) => b)
@@ -258,11 +197,19 @@ export function HistoryFields({
       delete next.fields[n];
       if (next.copies[n]) next.copies[n].decision = 'skipped';
     }
-    if (removeRows) delete next.rows[rowKey];
+    if (removeRows.length) {
+      next.rows[rowKey] = g.rows[rowKey].filter((row) => !removeRows.includes(row));
+      if (!next.rows[rowKey].length) delete next.rows[rowKey];
+    }
     if (removePeriods) next.smoking = [];
-    next.fields[k] = v;
-    delete next.missing[k];
-    if (next.copies[k]) next.copies[k].decision = v ? 'changed' : 'skipped';
+    if (v === refused && (k === 'smoker' || k === 'alcohol')) {
+      delete next.fields[k];
+      next.missing[k] = 'refused';
+    } else {
+      next.fields[k] = v;
+      delete next.missing[k];
+    }
+    if (next.copies[k]) next.copies[k].decision = next.fields[k] ? 'changed' : 'skipped';
     update(next);
   };
   function field(k: string, options?: string[], required = false, title?: string, multi = false) {
@@ -274,26 +221,14 @@ export function HistoryFields({
             {name}
             {required && <span className="text-teal-700"> *</span>}
           </label>
-          {!f[k] && (
-            <select
-              className="max-w-40 bg-transparent text-xs text-slate-500"
-              aria-label={name + ' hiányoka'}
-              value={g.missing[k] || ''}
-              onChange={(e) => {
-                const missing = { ...g.missing };
-                if (!e.target.value) delete missing[k];
-                else missing[k] = e.target.value as 'refused' | 'notAsked';
-                change({ missing });
-              }}
-            >
-              <option value="">Hiány oka…</option>
-              <option value="refused">Nem kíván válaszolni</option>
-              <option value="notAsked">Még nem kérdezték</option>
-            </select>
-          )}
         </div>
         {options ? (
-          <Choices options={options} multi={multi} value={f[k]} onChange={(v) => void set(k, v)} />
+          <Choices
+            options={options}
+            multi={multi}
+            value={f[k] || (g.missing[k] === 'refused' ? refused : '')}
+            onChange={(v) => void set(k, v)}
+          />
         ) : (
           <input
             className="form-input"
@@ -307,8 +242,23 @@ export function HistoryFields({
     );
   }
   function collection(k: string) {
-    const rows = g.rows[k] ?? [],
-      write = (rs: FieldMap[]) => change({ rows: { ...g.rows, [k]: rs } });
+    const all = g.rows[k] ?? [];
+    const rows = k === 'surgeries' ? all.filter((r) => r.category !== 'oncology') : all;
+    function write(rs: FieldMap[]) {
+      const byId = new Map(rs.map((r) => [r.id, r]));
+      const merged = all
+        .flatMap((r) => {
+          if (k === 'surgeries' && r.category === 'oncology') return [r];
+          const replacement = byId.get(r.id);
+          byId.delete(r.id);
+          return replacement ? [replacement] : [];
+        })
+        .concat(Array.from(byId.values()));
+      change({
+        rows: { ...g.rows, [k]: merged },
+        ...(k === 'surgeries' && rs.length ? { fields: { ...f, surgery: 'Igen' } } : {}),
+      });
+    }
     return (
       <div id={'guide-' + k} className="space-y-3">
         {rows.map((row, i) => {
@@ -336,19 +286,12 @@ export function HistoryFields({
                       <input
                         className="form-input mt-1"
                         value={row[key] || ''}
-                        onChange={(e) =>
-                          edit(
-                            key === 'original'
-                              ? editTNMText(row, e.target.value)
-                              : { ...row, [key]: e.target.value },
-                          )
-                        }
+                        onChange={(e) => edit({ ...row, [key]: e.target.value })}
                       />
                     </label>
                   )}
                 </div>
               ))}
-              {k === 'tnm' && <TnmEditor row={row} update={edit} />}
               <button
                 type="button"
                 className="justify-self-start text-sm text-red-700 underline"
@@ -365,6 +308,7 @@ export function HistoryFields({
         <button
           type="button"
           className="text-sm font-semibold text-teal-700 dark:text-teal-300"
+          disabled={all.length >= 200}
           onClick={() => write([...rows, { id: crypto.randomUUID() }])}
         >
           ＋ {rowLabels[k]} hozzáadása
@@ -381,6 +325,12 @@ export function HistoryFields({
         f.site ||
         f.irradiation ||
         f.operation ||
+        f.histology ||
+        f.diagnosed ||
+        f.tumourSide ||
+        f.relapse ||
+        g.rows.relapses?.length ||
+        g.rows.surgeries?.some((row) => row.category === 'oncology') ||
         g.rows.medication?.length ||
         g.rows.tnm?.length
       ),
@@ -394,6 +344,8 @@ export function HistoryFields({
         'site',
         'histology',
         'relapse',
+        'relapses',
+        'tumourSide',
         'diagnosed',
         'tnm',
         'operation',
@@ -415,9 +367,6 @@ export function HistoryFields({
         ? { ...g.copies, smoker: { ...g.copies.smoker, decision: 'changed' } }
         : g.copies,
     });
-  const tumours = reviews
-    .filter((r) => r.content.guided?.tumourId)
-    .filter((r, i, a) => a.findIndex((x) => x.content.guided?.tumourId === r.content.guided?.tumourId) === i);
   return (
     <div className="space-y-5">
       {g.kind === 'control' && (
@@ -461,10 +410,11 @@ export function HistoryFields({
           }
         />
       </div>
-      {field('comorbidities')}
-      {field('anticoagulant', yes, full)}
-      {f.anticoagulant === 'Igen' && field('drug')}
-      {field('smoker', ['Soha nem dohányzott', 'Leszokott', 'Dohányzik', unknown])}
+      <Comorbidities g={g} update={update} />
+      {field('anticoagulant', yes, full, 'Szed vérhígítót?')}
+      {f.anticoagulant === 'Igen' && <BloodThinners g={g} update={update} />}
+      <PortalAnswer submission={portalHabits?.[0]} field="dohanyzasSzam" />
+      {field('smoker', ['Soha nem dohányzott', 'Leszokott', 'Dohányzik', unknown, refused])}
       {smokes && (
         <div className="space-y-3 rounded-xl bg-slate-50 p-3 dark:bg-slate-900">
           {g.smoking.map((x, i) => (
@@ -474,6 +424,7 @@ export function HistoryFields({
                   {i + 1}. {k === 'daily' ? 'szál / nap' : 'dohányzott év'}
                   <input
                     className="form-input mt-1"
+                    maxLength={10}
                     value={x[k]}
                     inputMode="decimal"
                     onChange={(e) =>
@@ -490,12 +441,18 @@ export function HistoryFields({
               >
                 ×
               </button>
+              {g.smoking.length > 1 && (
+                <div className="col-span-full text-xs">
+                  {i + 1}. időszak · {packYears([x])?.toLocaleString('hu-HU') ?? '—'} csomagév
+                </div>
+              )}
             </div>
           ))}
           <div className="flex flex-wrap justify-between gap-2 text-sm">
             <button
               type="button"
               className="font-semibold text-teal-700"
+              disabled={g.smoking.length >= 100}
               onClick={() => smoking([...g.smoking, { id: crypto.randomUUID(), daily: '', years: '' }])}
             >
               ＋ Időszak
@@ -511,17 +468,26 @@ export function HistoryFields({
         <summary className="cursor-pointer text-sm">Egyéb dohánytermékek</summary>
         {field('otherTobacco')}
       </details>
-      {field('alcohol', ['Soha', 'Korábban fogyasztott', 'Alkalmanként', 'Hetente', 'Naponta', unknown])}
+      <PortalAnswer submission={portalHabits?.[0]} field="alkoholfogyasztas" />
+      {field('alcohol', [
+        'Soha',
+        'Korábban fogyasztott',
+        'Alkalmanként',
+        'Hetente',
+        'Naponta',
+        unknown,
+        refused,
+      ])}
       {['Alkalmanként', 'Hetente', 'Naponta'].includes(f.alcohol) && (
         <>
+          <AlcoholCalculator g={g} update={update} />
           {field('amount', ['1–2', '3–4', '5–6', '7–9', '10+'])}
           <p className="text-xs text-slate-500">
             Egy egység 10 g alkohol, közelítőleg 1 dl bor, 2,5 dl sör vagy 3 cl tömény ital.
           </p>
         </>
       )}
-      {field('allergy', ['Nem jelez', 'Gyanú', 'Igazolt', unknown], full)}
-      {['Gyanú', 'Igazolt'].includes(f.allergy) && field('allergen')}
+      <Allergies g={g} update={update} setStatus={(v) => void set('allergy', v)} />
       {field('notes')}
       {active(0) && (
         <div className="space-y-4 border-t pt-4">
@@ -544,78 +510,7 @@ export function HistoryFields({
         </div>
       )}
       {active(2) && (
-        <div className="space-y-4 border-t pt-4">
-          <h4 className="font-bold">Onkológiai előzmények</h4>
-          {!!tumours.length && (
-            <label className="block text-sm">
-              Melyik daganathoz kapcsolódik a vizsgálat?
-              <select
-                className="form-input"
-                value={g.tumourId ?? ''}
-                onChange={async (e) => {
-                  const tumourId = e.target.value || null;
-                  const incompatible = ['operation', 'newOperation', 'irradiation', 'newRadiation', 'site'];
-                  const affected = incompatible.filter((k) => !!f[k]);
-                  if (affected.length || g.rows.radiation?.length) {
-                    const summary = affected
-                      .map((k) => labels[k as keyof typeof labels] + ' · ' + f[k])
-                      .concat(
-                        (g.rows.radiation ?? []).map((r) =>
-                          [r.start, r.area, r.dose && r.dose + ' Gy'].filter(Boolean).join(' · '),
-                        ),
-                      );
-                    if (
-                      !(await confirm(
-                        'Másik daganat kiválasztásakor az alábbi válaszokat újra meg kell adni. Folytatod?\n' +
-                          summary.join('\n'),
-                      ))
-                    )
-                      return;
-                  }
-                  const next = structuredClone(g);
-                  next.tumourId = tumourId;
-                  for (const k of incompatible) delete next.fields[k];
-                  delete next.rows.radiation;
-                  update(next);
-                }}
-              >
-                <option value="">Új vagy még nem azonosított daganat</option>
-                {tumours.map((r) => (
-                  <option key={r.id} value={r.content.guided!.tumourId!}>
-                    {r.content.guided!.fields.site || 'Korábbi daganat'} · {r.effectiveOn} ·{' '}
-                    {r.episodeId.slice(0, 8)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {h.site ? (
-            <p>
-              Primer lokalizáció · {h.site.content.guided!.fields.site} · {h.site.effectiveOn}
-            </p>
-          ) : (
-            field('site', undefined, full && g.reason === REASON_VALUES[2])
-          )}
-          {field('histology')}
-          {field('diagnosed')}
-          {collection('tnm')}
-          {field('relapse', yes)}
-          {f.relapse === 'Igen' && (
-            <>
-              {field('relapseDay', undefined, false, 'Recidíva időpontja')}
-              {field('relapseSite', undefined, false, 'Recidíva lokalizációja')}
-            </>
-          )}
-          {h.operation
-            ? field('newOperation', yes)
-            : field('operation', yes, full && g.reason === REASON_VALUES[2])}
-          {h.irradiation
-            ? field('newRadiation', yes, false, 'Kapott azóta újabb sugárkezelést?')
-            : field('irradiation', yes, full && g.reason === REASON_VALUES[2])}
-          {(h.irradiation ? f.newRadiation : f.irradiation) === 'Igen' && collection('radiation')}
-          {field('chemo', yes)}
-          {f.chemo === 'Igen' && collection('medication')}
-        </div>
+        <OncologyFields g={g} update={update} reviews={reviews} field={field} collection={collection} />
       )}
       {active(3) && (
         <div className="space-y-4 border-t pt-4">
@@ -651,7 +546,7 @@ export function HistoryFields({
             field('conservativeNote', undefined, false, 'Konzervatív kezelés leírása')}
         </div>
       )}
-      {field('surgery', yes)}
+      {field('surgery', yes, false, active(2) ? 'Egyéb korábbi műtét' : undefined)}
       {collection('surgeries')}
       <details className="rounded-xl border p-3">
         <summary className="cursor-pointer font-semibold">További előzmények</summary>

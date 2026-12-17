@@ -1,6 +1,8 @@
 import type { Pool } from 'pg';
 import { REASON_VALUES } from '@/lib/types/episode';
 import { parseTNM, statuses } from '@/lib/episode-clinical/guide';
+import { conditions, exclusive, thinners, routes } from '@/lib/episode-clinical/history-options';
+import { histologies, sites, procedures, regions, relapseTypes } from '@/lib/episode-clinical/oncology-options';
 import {
   chronological,
   collectRecords,
@@ -30,7 +32,20 @@ const allowed = (value: unknown, codes: readonly string[]) =>
   typeof value === 'string' && codes.includes(value) ? value : null;
 const number = (v: unknown) =>
   /^\d{1,5}(?:[.,]\d{1,5})?$/.test(String(v)) ? Number(String(v).replace(',', '.')) : null;
+const drinkNumber = (v: unknown) => {
+  const text = String(v).trim().replace(',', '.');
+  return /^(?:\d{1,5}(?:\.\d{0,14})?|\.\d{1,14})(?:e-\d{1,3})?$/.test(text) ? Number(text) : null;
+};
 const categories = [
+  ...conditions,
+  ...exclusive,
+  ...thinners,
+  ...routes,
+  ...Object.values(sites).flat(),
+  ...Object.values(histologies).flat(),
+  ...Object.values(procedures).flat(),
+  ...regions,
+  ...relapseTypes,
   'Igen',
   'Nem',
   'Nem ismert',
@@ -128,6 +143,7 @@ const categories = [
   'Rivaroxaban',
   'Warfarin',
   'Penicillin',
+  'Nikkel',
   'Latex',
   'Fém',
   'Akrilát',
@@ -141,7 +157,7 @@ function measure(value: unknown): Cell {
   return allowed(value, categories) ?? 'Dokumentált szöveg';
 }
 function choices(row: FlatRow, field: string, value: unknown) {
-  const values = typeof value === 'string' ? value.split(' · ') : [];
+  const values = typeof value === 'string' ? value.split(field === 'comorbidities' ? /;\s*/ : ' · ') : [];
   if (values.length < 2) row[field] = measure(value);
   else
     values.forEach((v, i) => {
@@ -152,10 +168,12 @@ const fieldNames = [
   'diagnosis',
   'bno',
   'comorbidities',
+  'comorbidityOther',
   'anticoagulant',
   'drug',
   'smoker',
   'alcohol',
+  'alcoholLitres',
   'amount',
   'allergy',
   'allergen',
@@ -171,6 +189,7 @@ const fieldNames = [
   'chemo',
   'relapse',
   'site',
+  'tumourSide',
   'histology',
   'diagnosed',
   'onset',
@@ -214,7 +233,8 @@ function finding(row: RecordData): FlatRow {
     else if (['diagnosed', 'onset', 'mronjDate', 'relapseDay', 'accident'].includes(k))
       result[k] = date(value) ?? measure(value);
     else if (['amount', 'quit'].includes(k)) result[k] = number(value) ?? measure(value);
-    else if (k === 'defects') choices(result, k, value);
+    else if (k === 'alcoholLitres') result[k] = drinkNumber(value);
+    else if (k === 'defects' || k === 'comorbidities') choices(result, k, value);
     else result[k] = measure(value);
   }
   if (number(g.packYears) != null) result.csomagev = number(g.packYears);
@@ -252,13 +272,22 @@ function course(item: RecordData, type: string): FlatRow {
     'jaw',
     'active',
     'area',
+    'region',
+    'side',
     'neck',
     'frequency',
     'reconstruction',
   ]) {
     if (item[k]) choices(out, k, item[k]);
   }
-  if (item.name) out.keszitmeny = measure(item.name);
+  if (item.name) out[type === 'allergia' ? 'allergen' : 'keszitmeny'] = measure(item.name);
+  if (type === 'allergia' && item.reaction) out.reakcio = measure(item.reaction);
+  if (type === 'mutet' && item.category === 'oncology') out.onkologiai = true;
+  if (type === 'ital') {
+    out.kind = allowed(item.kind, ['beer', 'wine', 'spirit', 'other']);
+    out.period = allowed(item.period, ['day', 'week', 'month', 'year']);
+    for (const k of ['ml', 'abv', 'count']) out[k] = drinkNumber(item[k]);
+  }
   if (type === 'gyogyszer' || type === 'mronj') {
     const dose = String(item.dose ?? '').match(
       /^(\d{1,5}(?:[.,]\d{1,5})?)\s*(mg|g|μg|µg|mcg|ml|mg\/m²|mg\/kg|NE)$/i,
@@ -270,7 +299,7 @@ function course(item: RecordData, type: string): FlatRow {
   }
   if (type === 'sugar') out.dose_unit = 'Gy';
   if (type === 'tnm') {
-    // Match the clinician-verified values shown by the editor and reject
+    // Apply structured overrides to the recognized components and reject
     // unparsed text, including arbitrary annotations inside parentheses.
     const { parts } = parseTNM(String(item.original ?? ''));
     const valid = /^(?:yc|yp|c|p|r)?[TNM](?:is|X|[0-9]{1,2})[a-d]?(?:\((?:sn|i[+-]|mol[+-])\))?$/;
@@ -279,7 +308,7 @@ function course(item: RecordData, type: string): FlatRow {
       const part = parts.find((p) => p.axis === axis);
       const value = item[axis] ?? (part ? axis + part.category + part.suffix : '');
       const checked = String(item[axis + 'Prefix'] ?? part?.prefix ?? '') + value;
-      if (value && valid.test(checked)) out['komponens' + index(count++)] = checked;
+      if (String(value).startsWith(axis) && valid.test(checked)) out['komponens' + index(count++)] = checked;
     }
     if (number(item.edition) != null) out.kiadas = number(item.edition);
   }
@@ -296,6 +325,10 @@ function components(review: RecordData) {
     mutet: list(rows.surgeries ?? c.surgeries),
     sugar: list(rows.radiation),
     tnm: list(rows.tnm),
+    recidiva: list(rows.relapses),
+    verhigito: list(rows.bloodThinners),
+    allergia: list(rows.allergies),
+    ital: list(rows.drinks),
     gyogyszer: list(rows.medication),
     mronj: list(rows.mronjDrugs),
     dohanyzas: list(g.smoking),
@@ -497,6 +530,7 @@ function project(chart: ChartRecords, subject: FlatRow, unit: Unit) {
         azon: key(g.tumourId, 'tumour'),
         datum: date(fields.diagnosed) ?? day(review.effective_on),
         lokalizacio: measure(fields.site),
+        oldalisag: measure(fields.tumourSide),
         szovettan: measure(fields.histology),
       });
       tumours.add(g.tumourId);

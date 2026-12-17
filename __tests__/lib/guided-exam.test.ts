@@ -8,6 +8,7 @@ import {
   packYears,
   editTNM,
   editTNMText,
+  effectiveTNMText,
   parseTNM,
   activeReviews,
   type Guide,
@@ -116,7 +117,8 @@ describe('Ötlépéses vizsgálat', () => {
   it('a TNM bizonytalan része és a hiányzó tengely megmarad', () => {
     const src = 'ypT4a pN2b(sn) bizonytalan';
     const edited = editTNM({ original: src }, 'N', 'N1a', false);
-    expect(edited.original).toBe('ypT4a pN1a bizonytalan');
+    expect(edited.original).toBe(src);
+    expect(effectiveTNMText(edited)).toBe('ypT4a pN1a bizonytalan');
     expect(parseTNM(edited.original).parts.map((x) => x.axis)).toEqual(['T', 'N']);
     expect(parseTNM(src).parts[1].suffix).toBe('b(sn)');
     expect(editTNMText(edited, src).N).toBeUndefined();

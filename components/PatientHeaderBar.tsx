@@ -81,6 +81,8 @@ export function PatientHeaderBar({
   const [nextStep, setNextStep] = useState<WorklistItemBackend | null>(null);
   const [checklistOpen, setChecklistOpen] = useState(false);
   const [completeness, setCompleteness] = useState<{
+    patientId: string;
+    allergy?: { day: string; status: string; detail?: string };
     score: number;
     /** Kötelező klinikai hiányok száma (az ajánlott nem számít ide). */
     clinicalMissing: number;
@@ -103,6 +105,8 @@ export function PatientHeaderBar({
         const data = await res.json();
         if (!cancelled && typeof data.score === 'number') {
           setCompleteness({
+            patientId: patient.id!,
+            allergy: data.allergy,
             score: data.score,
             clinicalMissing: data.clinicalMissing ?? 0,
             recommendedMissing: data.recommendedMissing ?? 0,
@@ -167,6 +171,15 @@ export function PatientHeaderBar({
         <span aria-hidden className="hidden sm:grid place-items-center w-14 h-14 rounded-full bg-[#ddf3ee] text-medical-primary dark:bg-teal-950 text-lg font-bold">{getInitials(patient.nev)}</span>
         <div className="min-w-0 flex-1 basis-44">
           <h2 className="font-bold text-lg sm:text-2xl">{patient.nev || 'Névtelen beteg'}</h2>
+          {completeness?.patientId === patient.id && completeness?.allergy && (
+            <p className="my-1 break-words rounded-lg border border-rose-300 bg-rose-50 px-2 py-1 text-sm text-rose-950">
+              <strong>Allergia vagy gyanú</strong> · {completeness.allergy.detail || completeness.allergy.status}
+              {completeness.allergy.detail && !completeness.allergy.detail.includes(completeness.allergy.status) && (
+                <> · {completeness.allergy.status}</>
+              )}
+              <span className="ml-2 text-xs">Lelet · {completeness.allergy.day}</span>
+            </p>
+          )}
           <div className="text-sm text-slate-600 dark:text-slate-300 flex flex-wrap gap-x-3">
             <PatientDemographics patient={patient} className="flex gap-x-3 flex-wrap" />
             {patient.taj && <span>TAJ ••• ••• {patient.taj.slice(-3)}</span>}

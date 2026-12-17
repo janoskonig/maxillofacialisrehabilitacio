@@ -7,7 +7,7 @@ import { canonical, clinicalCommandSchema } from '@/lib/prosthesis-lifecycle/mod
 import { loadEpisodeTreatmentPlan, persistEpisodeTreatmentPlan } from '@/lib/prosthesis-lifecycle/plans';
 import { clinicalTemplate, reviewCommandSchema, type EpisodeClinicalReview } from './model';
 import { loadEpisodeClinical, writeReview, SELECT, reviewRow, PATIENT_REVIEW_FIELDS } from './service';
-import { activeReviews, facts, issues, parseTNM } from './guide';
+import { activeReviews, effectiveTNM, facts, issues } from './guide';
 import {
   normalizeGuide,
   asContent,
@@ -285,11 +285,16 @@ export async function saveGuided(patientId: string, episodeId: string, actor: st
       const reason = g.reason || ep.reason;
       if (!reason) throw invalid('Válaszd ki a kezelés indokát.');
       if (
-        (g.reason === REASON_VALUES[2] || g.fields.site || g.fields.irradiation || g.rows.tnm?.length) &&
-        !g.tumourId
+        !g.tumourId &&
+        (g.reason === REASON_VALUES[2] ||
+          g.fields.site || g.fields.tumourSide || g.fields.histology || g.fields.diagnosed ||
+          g.fields.irradiation || g.fields.newRadiation || g.fields.chemo ||
+          g.fields.operation || g.fields.newOperation || g.fields.relapse ||
+          g.rows.tnm?.length || g.rows.relapses?.length || g.rows.radiation?.length ||
+          g.rows.medication?.length || g.rows.surgeries?.some((r) => r.category === 'oncology'))
       )
         g.tumourId = randomUUID();
-      for (const r of g.rows.tnm ?? []) r.components = JSON.stringify(parseTNM(r.original ?? ''));
+      for (const r of g.rows.tnm ?? []) r.components = JSON.stringify(effectiveTNM(r));
       const parsed = reviewCommandSchema.safeParse({
         requestKey: c.requestKey,
         expectedVersion: max,

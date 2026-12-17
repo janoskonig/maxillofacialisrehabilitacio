@@ -6,6 +6,7 @@ const hidden =
 const numeric =
   /^(daily|years|amount|dose|gy|fractions|pack_years|weight|height|age|duration|qty|quantity|smoking_years|dose_gy|dohanyzas_szam_ertek|radioterapia_dozis_gy)$/;
 const serial = (n: number) => String(n + 1).padStart(2, '0');
+const drinkCell = /_drinks\d+_(?:ml|abv|count)$/;
 
 function flatten(row: FlatRow, header: string, value: unknown, key = '', put = addCell): void {
   if (Array.isArray(value)) {
@@ -31,7 +32,15 @@ function flatten(row: FlatRow, header: string, value: unknown, key = '', put = a
     ) {
       flatten(row, header, priorValue(value), '', put);
     } else if (
-      (key === 'defects' || key === 'reconstruction' || (key === 'type' && header.includes('_medication'))) &&
+      (key === 'alcohol_litres' || drinkCell.test(header)) &&
+      /^(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:e-\d+)?$/.test(value.trim()) &&
+      Number.isFinite(Number(value.replace(',', '.')))
+    ) {
+      put(row, header, Number(value.replace(',', '.')));
+    } else if (key === 'comorbidities' && value.includes('; ')) {
+      flatten(row, header, value.split('; '), '', put);
+    } else if (
+      (key === 'defects' || key === 'reconstruction' || key === 'region' || (key === 'type' && header.includes('_medication'))) &&
       value.includes(' · ')
     ) {
       flatten(row, header, value.split(' · '), '', put);

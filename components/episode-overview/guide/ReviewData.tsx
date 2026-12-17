@@ -1,6 +1,9 @@
 'use client';
 import { useState } from 'react';
-import { labels, statuses, fdi, transferable, type Guide, type Review } from '@/lib/episode-clinical/guide';
+import {
+  effectiveTNMText, labels, statuses, fdi, transferable, type FieldMap, type Guide, type Review,
+} from '@/lib/episode-clinical/guide';
+import { allergySummary } from '@/lib/episode-clinical/history';
 import {
   eligibleCopyTarget,
   copyItem,
@@ -32,13 +35,49 @@ const drugValue = (row?: Record<string, string>) =>
     .filter(([k, v]) => v && k !== 'id' && k !== 'components')
     .map(([, v]) => v)
     .join(' · ');
-function display(g: Guide, k: string) {
+const drinkTypes = new Map([['beer', 'Sör'], ['wine', 'Bor'], ['spirit', 'Tömény ital'], ['other', 'Egyéb']]);
+const periods = new Map([['day', 'Nap'], ['week', 'Hét'], ['month', 'Hónap'], ['year', 'Év']]);
+function rowTitle(key: string, row: FieldMap) {
+  return key === 'surgeries' && row.category === 'oncology' ? labels.operation : rowLabels[key] ?? key;
+}
+function rowSummary(key: string, row: FieldMap) {
+  const entries = Object.entries(row)
+    .filter(([name, value]) => {
+      if (!value || name === 'id' || name === 'components') return false;
+      if (key === 'surgeries' && name === 'category' && value === 'oncology') return false;
+      return key !== 'tnm' || !/^[TNM](Prefix)?$/.test(name);
+    })
+    .map(([name, raw]) => {
+      const label = columns[key]?.find((c) => c[0] === name)?.[1] ?? name;
+      const value = key === 'drinks' && name === 'kind' ? drinkTypes.get(raw) :
+        key === 'drinks' && name === 'period' ? periods.get(raw) : raw;
+      return label + ' – ' + (value ?? raw);
+    });
+  if (key === 'tnm') {
+    const text = effectiveTNMText(row);
+    if (text !== (row.original ?? '').trim()) entries.push('Szerkesztett jelölés – ' + (text || '—'));
+  }
+  return entries.join(' · ');
+}
+function display(g: Guide, k: string, transfer = true) {
   const drug = drugRow(k);
   if (drug) return drugValue(g.rows[drug.key]?.find((r) => r.id === drug.id));
   if (k.startsWith('tooth')) return statuses[g.teeth[k.slice(5)]?.status];
   if (k === 'plan') return narrative(g);
   if (k === 'smoker')
     return [g.fields.smoker, ...g.smoking.map((s) => s.daily + ' szál/nap × ' + s.years + ' év')].join(' · ');
+  if (transfer) {
+    if (k === 'comorbidities') return [g.fields[k], g.fields.comorbidityOther].filter(Boolean).join(' · ');
+    if (k === 'allergy' && g.rows.allergies?.length) return allergySummary(g) || g.fields.allergy;
+    if (k === 'drug' && g.rows.bloodThinners?.length)
+      return g.rows.bloodThinners.map((r) => rowSummary('bloodThinners', r)).join(' / ');
+    if (k === 'alcohol' && g.rows.drinks?.length)
+      return [
+        g.fields.alcohol,
+        g.fields.alcoholLitres && g.fields.alcoholLitres + ' liter tiszta szesz/év',
+        ...g.rows.drinks.map((r) => rowSummary('drinks', r)),
+      ].filter(Boolean).join(' · ');
+  }
   return g.fields[k];
 }
 export function Findings({ g }: { g: Guide }) {
@@ -46,12 +85,14 @@ export function Findings({ g }: { g: Guide }) {
     <div className="space-y-3 text-sm [overflow-wrap:anywhere]">
       <dl className="grid gap-3 sm:grid-cols-2">
         {Object.keys(g.fields)
-          .filter((k) => g.fields[k])
+          .filter((k) => g.fields[k] &&
+            !(k === 'drug' && g.rows.bloodThinners?.length) &&
+            !(['allergy', 'allergen'].includes(k) && g.rows.allergies?.some((r) => r.name?.trim())))
           .map((k) => (
             <div key={k}>
               <dt className="text-xs text-slate-500">{title(k)}</dt>
               <dd>
-                {display(g, k)}
+                {display(g, k, false)}
                 {k === 'smoker' && g.packYears != null ? ' · ' + g.packYears + ' csomagév' : ''}
               </dd>
             </div>
@@ -69,14 +110,9 @@ export function Findings({ g }: { g: Guide }) {
         rs.map((r, i) => (
           <div className="rounded-lg border p-3" key={r.id}>
             <strong>
-              {rowLabels[k]} · {i + 1}
+              {rowTitle(k, r)} · {i + 1}
             </strong>
-            <div>
-              {Object.entries(r)
-                .filter(([n, v]) => v && !['id', 'components'].includes(n))
-                .map(([n, v]) => (columns[k]?.find((c) => c[0] === n)?.[1] ?? n) + ' – ' + v)
-                .join(' · ')}
-            </div>
+            <div>{rowSummary(k, r)}</div>
           </div>
         )),
       )}
@@ -134,23 +170,18 @@ export function EventHistory({ reviews }: { reviews: Review[] }) {
     const g = r.content.guided;
     const list: string[] = [];
     if (g) {
-      for (const k of ['injury', 'accident', 'defects', 'syndromeName', 'site', 'histology'])
+      for (const k of ['injury', 'accident', 'defects', 'syndromeName', 'site', 'tumourSide', 'histology', 'diagnosed', 'relapseDay', 'relapseSite'])
         if (g.fields[k]) list.push(title(k) + ' · ' + g.fields[k]);
+      if (g.fields.relapse === 'Igen' && !g.rows.relapses?.length) list.push('Recidíva történt');
       if (g.fields.irradiation === 'Igen' || g.fields.newRadiation === 'Igen')
         list.push('Kapott sugárkezelést');
       if (g.fields.operation === 'Igen' || g.fields.newOperation === 'Igen')
         list.push('Daganatsebészeti műtét történt');
-      for (const k of ['tnm', 'radiation', 'accidents', 'surgeries'])
+      for (const k of ['tnm', 'relapses', 'radiation', 'accidents', 'surgeries'])
         for (const row of g.rows[k] ?? []) {
           if (seen.has(row.id)) continue;
           seen.add(row.id);
-          list.push(
-            rowLabels[k] +
-              ' · ' +
-              (k === 'radiation' && row.dose
-                ? drugValue({ ...row, dose: row.dose + ' Gy' })
-                : drugValue(row)),
-          );
+          list.push(rowTitle(k, row) + ' · ' + rowSummary(k, row));
         }
       const teeth = Object.keys(g.teeth).filter((n) => g.teeth[n].status === 'absent');
       if (teeth.length) list.push('Fogcsírahiány · ' + teeth.join(', '));
@@ -207,6 +238,7 @@ export function Transfer({
   const available = prev
     ? keys.filter(
         (k) =>
+          !(k === 'allergen' && prev.rows.allergies?.length) &&
           hasValue(prev, k) &&
           eligibleCopyTarget(g, k) &&
           !hasValue(g, k) &&

@@ -8,6 +8,7 @@ import { clinicalCommandSchema } from '@/lib/prosthesis-lifecycle/model';
 import { copyItem, decide } from '@/lib/episode-clinical/guide-data';
 import { GET, POST } from '@/app/api/patients/[id]/episodes/[episodeId]/clinical/route';
 import { authedRequest } from './helpers/auth';
+import { GET as completeness } from '@/app/api/patients/[id]/completeness/route';
 import { fdi } from '@/lib/episode-clinical/guide';
 
 async function setup() {
@@ -25,6 +26,45 @@ async function setup() {
   return { load, command, save, db, p, e, payload, u };
 }
 describe('Guided clinical transaction', () => {
+  it('retains the original oncology record, derives totals, and exposes only finalized allergies to clinicians', async () => {
+    const { p, u, save, command, payload, load } = await setup();
+    const header = async (role: 'admin' | 'technikus', restrictedView = false) => {
+      const req = await authedRequest('http://test.local/api/patients/' + p.id + '/completeness', {
+        method: 'GET', user: { id: u.id, email: u.email, role, restrictedView },
+      });
+      const res = await completeness(req, { params: { id: p.id } });
+      expect(res.status).toBe(200);
+      return (await res.json()).allergy;
+    };
+    const g = payload.guide;
+    g.reason = 'onkológiai kezelés utáni állapot';
+    g.fields = {
+      complaint: 'Pótlás', diagnosis: 'Hiány', anticoagulant: 'Igen', site: 'Szájfenék',
+      operation: 'Igen', irradiation: 'Nem', alcohol: 'Hetente', alcoholLitres: '999',
+    };
+    g.rows.drinks = [{ id: crypto.randomUUID(), kind: 'beer', count: '2', ml: '500', abv: '5', period: 'week' }];
+    g.rows.allergies = [
+      { id: crypto.randomUUID(), name: 'Penicillin', reaction: 'Urticaria', status: 'Igazolt' },
+      { id: crypto.randomUUID(), name: 'Nikkel', reaction: '', status: 'Gyanú' },
+    ];
+    g.rows.bloodThinners = [{ id: crypto.randomUUID(), name: 'Minta', route: 'Per os' }];
+    g.rows.tnm = [{ id: crypto.randomUUID(), original: 'pT2 pN2b cM0', T: 'T3', TPrefix: 'p' }];
+    g.rows.surgeries = [{ id: crypto.randomUUID(), category: 'oncology', procedure: 'Minta műtét', day: '2021' }];
+    g.plan = 'Közös terv';
+    for (const n of fdi) g.teeth[n] = { status: 'sound', reason: '' };
+    await save(command('draft'));
+    expect(await header('admin')).toBeUndefined();
+    await save(command('final', 1));
+    const { content } = (await load()).current!;
+    expect(content.guided!.fields).toMatchObject({ allergy: 'Igazolt', alcoholLitres: '2.6', drug: 'Minta (Per os)' });
+    expect(content.guided!.rows.tnm[0]).toMatchObject({ original: 'pT2 pN2b cM0', T: 'T3' });
+    expect(content.surgeries).toHaveLength(1);
+    const warning = await header('admin');
+    expect(warning.detail).toContain('Nikkel');
+    expect(warning.detail).toContain('Urticaria');
+    expect(await header('technikus')).toBeUndefined();
+    expect(await header('admin', true)).toBeUndefined();
+  });
   it('requires a refreshed closure after a concurrent draft and leaves the reviewed draft readable', async () => {
     const { command, save, load, e, p, payload, u } = await setup();
     const preview = async () => (await loadClinicalWorkspace(p.id)).closurePreviews[e.id];

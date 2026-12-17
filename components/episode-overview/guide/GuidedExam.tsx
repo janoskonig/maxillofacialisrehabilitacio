@@ -28,6 +28,7 @@ import {
 } from '@/lib/episode-clinical/guide-data';
 import { EpisodeBasicsFields } from '../EpisodeBasicsFields';
 import { LegacyDentalChart } from '../LegacyDentalChart';
+import { allergySummary, normalizeHistory } from '@/lib/episode-clinical/history';
 import { HistoryFields } from './HistoryFields';
 import { DentalStep } from './DentalStep';
 import { Transfer, Findings, EventHistory } from './ReviewData';
@@ -121,6 +122,7 @@ export function GuidedExam({
   const dirty = p !== base && !finalId;
   const current = w.history.find((r) => r.id === selected) ?? w.current;
   const prior = ctx.reviews.filter((r) => r.effectiveOn <= p.day && r.content.guided?.examId !== g.examId);
+  const draftAllergy = editing ? allergySummary(g) : '';
   const problems = issues(g, prior),
     recommended = warnings(g);
   if (!p.source.trim() || p.source.length > 1000)
@@ -224,7 +226,7 @@ export function GuidedExam({
   }, [editing, busy, error, dirty, conflict, writable, save]);
   function change(next: Packet) {
     if (!writable || busy === 'final') return;
-    const guide = structuredClone(next.guide);
+    const guide = normalizeHistory(next.guide);
     for (const [k, c] of Object.entries(guide.copies)) {
       const src = prior.find((r) => r.id === c.source)?.content.guided;
       if (!hasValue(guide, k)) c.decision = 'skipped';
@@ -403,6 +405,11 @@ export function GuidedExam({
           </div>
         )}
       </header>
+      {draftAllergy && (
+        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+          <strong>Allergia a piszkozatban</strong> · {draftAllergy}
+        </div>
+      )}
       {!!ctx.portalHabits?.length && (
         <details className="rounded-lg border border-teal-300 p-3 text-sm">
           <summary className="cursor-pointer font-medium">
@@ -679,19 +686,29 @@ export function GuidedExam({
                       </label>
                     )}
                   </div>
-                  <EpisodeBasicsFields
-                    autoCompleteInstitution={false}
-                    value={p.basics}
-                    effectiveOn={p.day}
-                    onChange={(basics) => change({ ...p, basics })}
-                  />
-                  <p className="text-xs text-slate-500">
-                    A fenti adatok ehhez a vizithez tartoznak. A közös elérhetőségek a törzsadatoknál
-                    szerkeszthetők.
-                  </p>
+                  <details className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
+                    <summary className="cursor-pointer rounded font-semibold focus-visible:ring-2 focus-visible:ring-teal-600">
+                      Személyes alapadatok
+                      <span className="ml-2 text-sm font-normal text-slate-600 dark:text-slate-300">
+                        {[p.basics.nev, p.basics.szuletesiDatum].filter(Boolean).join(' · ')}
+                      </span>
+                    </summary>
+                    <div className="mt-4 space-y-3">
+                      <EpisodeBasicsFields
+                        autoCompleteInstitution={false}
+                        value={p.basics}
+                        effectiveOn={p.day}
+                        onChange={(basics) => change({ ...p, basics })}
+                      />
+                      <p className="text-xs text-slate-500">
+                        A fenti adatok ehhez a vizithez tartoznak. A közös elérhetőségek a törzsadatoknál
+                        szerkeszthetők.
+                      </p>
+                    </div>
+                  </details>
                 </>
               )}
-              {step === 1 && <HistoryFields g={g} update={update} reviews={prior} focus={focus} />}
+              {step === 1 && <HistoryFields g={g} update={update} reviews={prior} portalHabits={ctx.portalHabits} focus={focus} />}
               {step === 2 && <DentalStep patientId={patientId} p={p} reviews={prior} onChange={change} />}
               {step === 3 && (
                 <>
