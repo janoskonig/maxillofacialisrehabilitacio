@@ -5,9 +5,10 @@ import { HttpError } from '../auth-server';
 import { collectSources, RULE, type Source } from './catalog';
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const key = (s: Source) => JSON.stringify([s.source_table, s.source_key, s.field_path]);
+type SourceSignature = Pick<Source, 'source_table' | 'source_key' | 'field_path' | 'classification' | 'fingerprint'>;
+const key = (s: SourceSignature) => JSON.stringify([s.source_table, s.source_key, s.field_path]);
 
-export function summarize(rows: Source[]) {
+export function summarize(rows: SourceSignature[]) {
   const counts = { proven: 0, retained: 0, review: 0, invalid: 0 };
   const groups = new Map<string, string[]>();
   const seen = new Set<string>();

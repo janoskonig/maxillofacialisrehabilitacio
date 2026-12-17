@@ -1,8 +1,7 @@
-import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { PoolClient } from 'pg';
-import { inventoryPatient } from '../lib/episode-source-ledger/service';
+import { releaseInventory } from './release-inventory';
 
 const base = '128_appointment_notification_retries.sql';
 const migrations = [
@@ -130,22 +129,7 @@ export async function release(db: PoolClient, backup: Backup, log: Report) {
       await db.query('INSERT INTO public.node_migrations(name) VALUES($1)', [step.name]);
     }
     await db.query("SET LOCAL TIME ZONE 'UTC'");
-    log('inventory');
-    const patients = (await db.query<{ id: string }>('SELECT id FROM patients ORDER BY id')).rows;
-    const first = randomUUID();
-    const second = randomUUID();
-    for (const { id } of patients) {
-      inTime();
-      const expected = await inventoryPatient(db, id);
-      check(expected.invalid === 0, 'invalid');
-      const added = await inventoryPatient(db, id, first);
-      check(added.fingerprint === expected.fingerprint && added.created === expected.total, 'inventory');
-    }
-    for (const { id } of patients) {
-      inTime();
-      const repeat = await inventoryPatient(db, id, second);
-      check(repeat.invalid === 0 && repeat.created === 0, 'duplicate');
-    }
+    await releaseInventory(db, inTime, log);
     log('validating');
     await db.query('SET CONSTRAINTS ALL IMMEDIATE');
     check(await state(db) === 'ready', 'migration');

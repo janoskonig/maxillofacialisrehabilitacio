@@ -168,6 +168,14 @@ const catalog = `WITH RECURSIVE own AS (
     END AS review_episode_id
   FROM classified ORDER BY source_table COLLATE "C",source_key COLLATE "C",field_path COLLATE "C"`;
 
+// Use the very same per-patient classifier inside the release transaction.
+// Only an internal SQL identifier is substituted here. No user input is interpolated.
+export const releaseCatalog = `SELECT release_owner.id AS patient_id, src.source_table, src.source_key,
+    src.field_path, src.source_version, src.source_time, src.document_id, src.original_episode_id,
+    src.classification, src.issue, src.fingerprint
+  FROM public.patients AS release_owner
+  CROSS JOIN LATERAL (${catalog.replace(/\$1\b/g, 'release_owner.id')}) AS src`;
+
 export async function collectSources(db: PoolClient, patientId: string): Promise<Source[]> {
   await db.query("SET LOCAL TIME ZONE 'UTC'");
   return (await db.query<Source>(catalog, [patientId])).rows;

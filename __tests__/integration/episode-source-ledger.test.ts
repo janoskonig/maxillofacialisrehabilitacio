@@ -10,8 +10,31 @@ import {
   createTestWorkPhase,
 } from './helpers/factories';
 import { withRollback } from './helpers/db';
-import { collectSources } from '@/lib/episode-source-ledger/catalog';
+import { collectSources, releaseCatalog } from '@/lib/episode-source-ledger/catalog';
 import { inventoryPatient, listSourceReviews, recordSourceChoice } from '@/lib/episode-source-ledger/service';
+
+it('matches individual classification and fingerprints across owners in a release batch', async () => {
+  await withRollback(async db => {
+    const a = await createTestPatient(db);
+    const b = await createTestPatient(db);
+    await createTestEpisode(db, a.id);
+    await createTestEpisode(db, b.id, { status: 'closed' });
+    const actor = await createTestUser(db, { role: 'admin' });
+    const slot = await createTestSlot(db, actor.id);
+    await createTestAppointment(db, { patientId: a.id, timeSlotId: slot.id });
+    await db.query("SET LOCAL TIME ZONE 'UTC'; SET LOCAL jit = off");
+    const batch = await db.query(releaseCatalog + ' WHERE release_owner.id = ANY($1::uuid[])', [[a.id, b.id]]);
+    for (const owner of [a, b]) {
+      const expected = (await collectSources(db, owner.id)).map(({ preview, review_episode_id, ...row }) => ({
+        patient_id: owner.id, ...row,
+      }));
+      expect(expected.length).toBeGreaterThan(0);
+      const actual = batch.rows.filter(x => x.patient_id === owner.id);
+      expect(actual.length).toBe(expected.length);
+      expect(actual).toEqual(expect.arrayContaining(expected));
+    }
+  });
+});
 
 it('keeps an unassigned appointment separate when a reciprocal phase identifies a candidate', async () => {
   await withRollback(async (db) => {
