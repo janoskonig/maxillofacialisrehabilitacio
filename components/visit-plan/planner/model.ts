@@ -38,6 +38,8 @@ export type SlotSearch = {
   from: string;
   includeShorter: boolean;
   readOnly?: boolean;
+  /** Resolve a linked opening outside the ordinary paginated results. */
+  slotId?: string;
 };
 
 const zone = 'Europe/Budapest';

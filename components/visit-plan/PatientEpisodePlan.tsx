@@ -53,20 +53,24 @@ function PatientFlow({ patientId, patient, episode, workPhaseId, appointmentId, 
       if (!signal.aborted) setUnresolved(true);
       throw new Error('A kiválasztott munkafázis nem található egyértelműen.');
     }
+    const selected = ignoreTarget ? undefined : matches[0] ??
+      (slotId && !appointmentId ? visits.find(v => v.status === 'open') : undefined);
+    const linkedOpening = slotId && selected?.status === 'open' ? { slotId, visitId: selected.id } : undefined;
     const result = await loadFlowSnapshot({
       visits, treatment: caseTitle || chiefComplaint || 'Aktív kezelés', patientName: patient.nev || 'Beteg',
       provider: assignedProviderName, providerId: assignedProviderId,
+      linkedOpening,
       loadSlots: fetchPlannerSlots, loadMoreSlots: fetchMorePlannerSlots,
     }, signal);
-    return { ...result, visits, planRevisions, initialVisitId: ignoreTarget ? undefined : matches[0]?.id };
-  }, [patientId, id, patient.nev, caseTitle, chiefComplaint, assignedProviderId, assignedProviderName, code, pool, workPhaseId, appointmentId, ignoreTarget]);
+    return { ...result, visits, planRevisions, initialVisitId: selected?.id, slotId: linkedOpening?.slotId };
+  }, [patientId, id, patient.nev, caseTitle, chiefComplaint, assignedProviderId, assignedProviderName, code, pool, workPhaseId, appointmentId, slotId, ignoreTarget]);
 
   if (unresolved) return <div role="alert" className="tf-note">
     A kiválasztott munkafázis nem található egyértelműen a kezelés alkalmai között.{' '}
     <button className="underline" type="button" onClick={() => { setIgnoreTarget(true); setUnresolved(false); }}>Teljes terv megnyitása</button>
   </div>;
   return <>
-    <FlowLoader load={load} targets={[{ patientId, episodeId: id }]} slotId={slotId}
+    <FlowLoader load={load} targets={[{ patientId, episodeId: id }]}
       onManage={onManageAppointments} dentalStatus={{
       patientId,
       ...(!latest && plan && {

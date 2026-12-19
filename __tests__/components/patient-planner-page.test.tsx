@@ -80,6 +80,9 @@ async function setup({ role = 'admin', episodes = [upper], deceased = false, sea
     if (url.includes('wip-next-appointments')) return Response.json({ items });
     if (url.includes('slots-for-booking')) {
       const query = new URL(url, 'https://test.local').searchParams;
+      if (query.has('slotId')) return Response.json({ slots: query.get('slotId') === 'far' ? [
+        { ...slots[0], id: 'far', startTime: '2027-07-12T10:00:00Z', durationMinutes: 10 },
+      ] : [] });
       return Response.json({ slots: slots.filter(s => s.durationMinutes >= Number(query.get('durationMinutes'))
         && Date.parse(s.startTime) >= Date.parse(query.get('windowStart')!)) });
     }
@@ -261,6 +264,20 @@ describe('Patient planner page', () => {
         providerId, startTime: slots[1].startTime, durationMinutes: 60,
       },
     });
+  });
+
+  it('offers the exact linked phase and short slot outside the usual page, with no silent substitution on stale links', async () => {
+    const search = { episodeId: 'upper', workPhaseId: 'w2', slotId: 'far' };
+    const { navigate, calls } = await setup({ search, writable: true });
+    expect(selectedVisit()).toHaveTextContent('60 perc');
+    fireEvent.click(screen.getByRole('button', { name: 'Időpont foglalása' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('12:00 · 10 perc');
+    expect(screen.getByRole('dialog')).toHaveTextContent('60 percből csak 10 percet');
+    fireEvent.click(screen.getByRole('button', { name: 'Mégse' }));
+    await navigate({ ...search, slotId: 'gone' });
+    expect(await screen.findByText(/A megadott idősáv nem érhető el/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Időpont foglalása' })).toBeNull();
+    expect(calls.every(call => call.method === 'GET')).toBe(true);
   });
 
   it('confirms a real proposal and never posts a trial opening', async () => {

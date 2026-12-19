@@ -13,6 +13,7 @@ type Input = SlotSource & {
   treatment: string;
   provider?: string | null;
   providerId?: string | null;
+  linkedOpening?: { slotId: string; visitId: string };
   demo?: boolean;
 };
 
@@ -84,6 +85,7 @@ export async function loadFlowSnapshot(input: Input, signal: AbortSignal): Promi
   const now = new Date();
   const today = dayKey(now.toISOString());
   const visits = input.visits.filter(v => v.status !== 'skipped');
+  const linked = input.linkedOpening;
   const warnings = new Set<string>();
   const assigned = input.providerId || visits.find(v => v.item?.assignedProviderId)?.item?.assignedProviderId;
   if (visits.some(v => v.item?.assignedProviderId && v.item.assignedProviderId !== assigned)) {
@@ -146,8 +148,10 @@ export async function loadFlowSnapshot(input: Input, signal: AbortSignal): Promi
       continue;
     }
     if (searches.length >= MAX_SEARCHES) {
-      warnings.add(`Csak az első ${MAX_SEARCHES} foglalható alkalomhoz kerestünk időpontot.`);
-      continue;
+      warnings.add(`Legfeljebb ${MAX_SEARCHES} foglalható alkalomhoz kerestünk időpontot.`);
+      // Reserve a search for the selected visit even in a long treatment.
+      if (id !== linked?.visitId) continue;
+      searches.pop();
     }
     // Discard slots which cannot fit before a later fixed visit. The end
     // of the suggested window itself is advisory, as in the manual planner.
@@ -173,9 +177,10 @@ export async function loadFlowSnapshot(input: Input, signal: AbortSignal): Promi
       const visit = assigned && v.item && !v.item.assignedProviderId
         ? { ...v, item: { ...v.item, assignedProviderId: assigned } } : v;
       const pool = visit.item?.pool ?? visit.phase?.pool;
+      const search = { from, includeShorter: true, readOnly: true };
       let page;
       try {
-        page = await openings(input, visit, { from, includeShorter: true, readOnly: true }, signal);
+        page = await openings(input, visit, search, signal);
       } catch {
         signal.throwIfAborted();
         // A failed availability search must not hide a saved plan or imply zero capacity.
@@ -183,6 +188,19 @@ export async function loadFlowSnapshot(input: Input, signal: AbortSignal): Promi
         steps[index].blocked = true;
         warnings.add(`${visit.title} – A szabad időpontok nem tölthetők be. Frissítsd a tervet.`);
         return;
+      }
+      // A far-future slot can fall outside both pages. Fetch only that ID
+      // with the same constraints, then apply the same local guards below.
+      if (linked?.visitId === visit.id && !page.slots.some(s => s.id === linked.slotId)) {
+        try {
+          const extra = await input.loadSlots(visit, signal, { ...search, slotId: linked.slotId });
+          signal.throwIfAborted();
+          const exact = extra.find(s => s.id === linked.slotId);
+          if (exact) page.slots.push(exact);
+        } catch {
+          signal.throwIfAborted();
+          warnings.add(`${visit.title} – A kiválasztott időpontot nem sikerült ellenőrizni. Frissítsd a tervet.`);
+        }
       }
       if (page.truncated) truncated = true;
       const seen = new Set<string>();
@@ -203,16 +221,22 @@ export async function loadFlowSnapshot(input: Input, signal: AbortSignal): Promi
     }));
   }
   signal.throwIfAborted();
-  const doctor = assigned || bestProvider(searches) || 'unassigned';
+  const preferred = linked && searches.find(s => visits[s.index].id === linked.visitId)
+    ?.matches.find(m => m.slot.id === linked.slotId);
+  const doctor = assigned || preferred?.doctor || bestProvider(searches) || 'unassigned';
   const selected = searches.map(q => q.matches.filter(m => m.doctor === doctor));
-  const name = input.provider || selected.flat().find(m => m.slot.dentistName)?.slot.dentistName || 'Kezelőorvos';
+  const name = (assigned && input.provider) || preferred?.slot.dentistName ||
+    selected.flat().find(m => m.slot.dentistName)?.slot.dentistName || input.provider || 'Kezelőorvos';
   if (!assigned && !input.demo && doctor !== 'unassigned') {
-    warnings.add(`Nincs kijelölt orvos. A legtöbb alkalomhoz ${name} naptárában találtunk helyet, így csak ezt vizsgáltuk.`);
+    warnings.add(preferred
+      ? `Nincs kijelölt orvos. A választott időpont miatt ${name} naptárát mutatjuk.`
+      : `Nincs kijelölt orvos. A legtöbb alkalomhoz ${name} naptárában találtunk helyet, így csak ezt vizsgáltuk.`);
   }
   appointments.forEach(appointment => { appointment.doctor = doctor; });
 
   // Take turns between visits instead of spending the budget on early dates.
   const retained = new Set<string>();
+  if (preferred) retained.add(preferred.slot.id);
   for (let n = 0; n < PAGE_SIZE * 2; n++) {
     for (const matches of selected) {
       if (!matches[n]) continue;

@@ -81,7 +81,12 @@ export default function KezelesiUtUtmutatoPage() {
 
             <section>
               <h2>5. Szabad időpontok</h2>
-              <p>Az <Link href="/time-slots" className="underline">Időablakok</Link> oldalon ellenőrizheted az orvosok szabad idősávjait. Az <strong>Új időablak</strong> gombbal hozhatsz létre szabad idősávot. A <strong>Lehetséges vizitek</strong> bekapcsolásával láthatod az időpontra váró alkalmakat.</p>
+              <p>Az <Link href="/time-slots" className="underline">Időablakok</Link> oldalon ellenőrizheted az orvosok szabad idősávjait. Az <strong>Új időablak</strong> gombbal hozhatsz létre szabad idősávot. A <Link href="/calendar" className="underline">Naptár</Link> szabad idősávjára kattintva is megnyithatod a megfelelő időablakot.</p>
+              <ol className="list-decimal pl-6 space-y-2">
+                <li>Válassz szabad időpontot. A <strong>Lehetséges vizitek</strong> lista automatikusan megkeresi az összes nyitott kezelésből a következő foglalható munkafázisokat. A keresés ellenőrzi az orvost, az idősáv célját, a sorrendet, a szükséges szüneteket és az ütközéseket.</li>
+                <li>Az <strong>Első javaslat</strong> a legkorábbi tervezett határidejű alkalom. Azonos határidőnél a hosszabb várakozás dönt. A lista a lejárt határidejű viziteket is tartalmazza. A hosszabb kezeléseknél a különbséget percben láthatod.</li>
+                <li>A beteg nevére kattintva ellenőrizd a kiválasztott munkafázist és időpontot. A foglaláshoz válaszd az <strong>Időpont foglalása</strong>, majd a <strong>Lefoglalom</strong> gombot. A naptár csak a kiválasztott idősávot tartja fenn.</li>
+              </ol>
               <ul className="mt-3 list-disc pl-6 space-y-1">
                 <li><strong>Konzultáció</strong> – például első vizsgálat.</li>
                 <li><strong>Munkafázis</strong> – például lenyomatvétel, próba vagy átadás.</li>

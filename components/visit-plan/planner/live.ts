@@ -101,6 +101,7 @@ async function fetchSlotPage({ item, unavailable, status }: PlannerVisit, signal
     windowStart: search?.from ?? dayKey(item.windowStart),
   });
   if (search?.readOnly) query.set('readOnly', '1');
+  if (search?.slotId) query.set('slotId', search.slotId);
   if (item.assignedProviderId) query.set('providerId', item.assignedProviderId);
   if (after) {
     query.set('afterStart', after.startTime);

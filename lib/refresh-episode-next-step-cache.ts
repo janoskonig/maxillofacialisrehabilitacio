@@ -31,7 +31,11 @@ export async function getProviderIdForEpisode(
 export async function refreshEpisodeNextStepCache(episodeId: string): Promise<void> {
   const pool = getDbPool();
   const providerId = await getProviderIdForEpisode(pool, episodeId);
-  if (!providerId) return;
+  if (!providerId) {
+    // Drop a previous provider's assignment when the team is cleared.
+    await pool.query('DELETE FROM episode_next_step_cache WHERE episode_id = $1', [episodeId]);
+    return;
+  }
 
   const result = await nextRequiredStep(episodeId);
 
@@ -41,7 +45,6 @@ export async function refreshEpisodeNextStepCache(episodeId: string): Promise<vo
       'work',
       result.earliest_date,
       result.latest_date,
-      result.duration_minutes,
       providerId
     );
     if (!hasSlot) {
@@ -133,7 +136,11 @@ export async function resolveEpisodeIdFromEvent(
   entityType: string,
   entityId: string
 ): Promise<string | null> {
-  if (entityType === 'episode') return entityId;
+  if (entityType === 'episode') {
+    // An event can outlive its episode. Avoid retrying a deleted target forever.
+    const r = await pool.query('SELECT id FROM patient_episodes WHERE id = $1', [entityId]);
+    return r.rows[0]?.id ?? null;
+  }
 
   if (entityType === 'appointment') {
     const r = await pool.query('SELECT episode_id FROM appointments WHERE id = $1', [entityId]);

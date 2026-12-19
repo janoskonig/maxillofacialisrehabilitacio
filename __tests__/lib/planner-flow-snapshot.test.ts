@@ -149,6 +149,65 @@ describe('Planner treatment flow snapshot', () => {
     await expect(loadFlowSnapshot({ ...patient, visits, loadSlots }, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
   });
 
+  it('reserves one of the 80 openings for an exact match beyond the pagination limit and advisory window', async () => {
+    const linkedOpening = { visitId: 'target', slotId: 'far' };
+    const rows = Array.from({ length: 100 }, (_, i) => slot(String(i), addDays('2027-01-05', i) + 'T09:00:00Z'));
+    const linked = slot('far', '2027-12-01T10:00:00Z', { durationMinutes: 10 });
+    const { snapshot, today } = await loadFlowSnapshot({
+      ...patient, visits: [visit('target', { end: '2027-01-07' })], linkedOpening,
+      loadSlots: async (_, __, search) => search.slotId === linked.id ? [linked] : rows.slice(0, 50),
+      loadMoreSlots: async () => rows.slice(50),
+    }, signal);
+    expect(snapshot.appointments).toHaveLength(80);
+    expect(snapshot.steps[0].eligibleSlots).toContain('far');
+    expect(snapshot.appointments.at(-1)).toMatchObject({ id: 'far', minutes: 10 });
+    expect(() => validateSnapshot(snapshot, today)).not.toThrow();
+  });
+
+  it('prefers the requested opening’s doctor over higher visit coverage when no doctor is assigned', async () => {
+    const linkedOpening = { visitId: 'first', slotId: 'chosen' };
+    const linked = slot('chosen', '2027-01-05T07:00:00Z', { dentistUserId: 'chosen-doctor', dentistName: 'Dr. Kiválasztott' });
+    const { snapshot, warnings } = await loadFlowSnapshot({
+      ...patient, visits: [visit('first'), visit('second')], linkedOpening,
+      loadSlots: async (_, __, search) => search.slotId ? [linked] : [slot('later', '2027-02-01T11:00:00Z')],
+    }, signal);
+    expect(snapshot.doctors).toEqual([{ id: 'chosen-doctor', name: 'Dr. Kiválasztott' }]);
+    expect(snapshot.patients[0].doctor).toBe('chosen-doctor');
+    expect(snapshot.steps.map(s => s.eligibleSlots)).toEqual([['chosen'], []]);
+    expect(warnings.join(' ')).toContain('választott időpont');
+  });
+
+  it('never bypasses phase and slot guards on exact lookup', async () => {
+    const linkedOpening = { visitId: 'target', slotId: 'chosen' };
+    for (const invalid of [
+      slot('other-id', '2027-01-09T08:00:00Z'),
+      slot('chosen', '2027-01-09T08:00:00Z', { slotPurpose: 'control' }),
+      slot('chosen', '2027-01-09T08:00:00Z', { dentistUserId: 'other-doctor' }),
+      slot('chosen', '2027-01-07T08:00:00Z'),
+      slot('chosen', '2027-01-15T08:00:00Z'),
+    ]) {
+      const { snapshot } = await loadFlowSnapshot({
+        ...patient, visits: [visit('target', { start: '2027-01-09' }), visit('fixed', {
+          actual: '2027-01-20T08:00:00Z', status: 'booked',
+        })], providerId: 'doctor', linkedOpening,
+        loadSlots: async (_, __, search) => search.slotId ? [invalid] : [],
+      }, signal);
+      expect(snapshot.steps[0].eligibleSlots).toEqual([]);
+    }
+  });
+
+  it('keeps other openings usable if a linked opening cannot be verified', async () => {
+    const { snapshot, warnings } = await loadFlowSnapshot({
+      ...patient, visits: [visit('one')], linkedOpening: { visitId: 'one', slotId: 'missing' },
+      loadSlots: async (_, __, search) => {
+        if (search.slotId) throw new Error('invalid link');
+        return [slot('other', '2027-01-10T12:00:00Z')];
+      },
+    }, signal);
+    expect(snapshot.steps[0].eligibleSlots).toEqual(['other']);
+    expect(warnings.join(' ')).toContain('nem sikerült ellenőrizni');
+  });
+
   it('distinguishes blocked steps from a lack of capacity and validates missing durations in the engine', async () => {
     const visits = [
       visit('done', { status: 'done', actual: '2026-12-01', minutes: null }),

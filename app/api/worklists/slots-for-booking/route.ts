@@ -19,11 +19,15 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
   const searchParams = req.nextUrl.searchParams;
   const pool = searchParams.get('pool') || 'work';
   const readOnly = searchParams.get('readOnly') === '1' || searchParams.get('simulation') === '1';
-  // Simulation accepts any positive slot length. Booking still enforces the requested minutes.
+  // Flow uses the opening's actual length, even for a longer planned visit.
   const durationMinutes = readOnly ? 1 : parseInt(searchParams.get('durationMinutes') || '30', 10);
   const windowStart = searchParams.get('windowStart');
   const windowEnd = searchParams.get('windowEnd');
   const providerId = searchParams.get('providerId');
+  const slotId = searchParams.get('slotId');
+  if (slotId !== null && !z.string().uuid().safeParse(slotId).success) {
+    return NextResponse.json({ error: 'Érvénytelen idősáv.' }, { status: 400 });
+  }
   /** When set, list earliest free slots from max(now, windowStart) with no upper window bound (manual / one-by-one booking). */
   const nearestFree = searchParams.get('nearestFree') === '1';
   const limit = Math.min(50, parseInt(searchParams.get('limit') || '20', 10));
@@ -64,8 +68,13 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
     paramIndex++;
   }
 
-  if (readOnly) {
-    whereClause += ` AND ${clinicianAvailableSql()}`;
+  if (readOnly || slotId) {
+    whereClause += ` AND ats.status = 'available' AND ${clinicianAvailableSql()}`;
+  }
+  if (slotId) {
+    whereClause += ` AND ats.id = $${paramIndex}::uuid`;
+    params.push(slotId);
+    paramIndex++;
   }
 
   // Calendar dates cover whole clinic days. Convert the bounds (never the

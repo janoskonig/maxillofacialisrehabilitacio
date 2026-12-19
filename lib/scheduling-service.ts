@@ -7,6 +7,7 @@ import { PoolClient } from 'pg';
 import { getDbPool } from './db';
 import { budapestHour } from './datetime';
 import { getMergedFilterFragment } from './schema-probe';
+import { clinicianAvailableSql } from './queries/calendar-openings';
 
 /** Slot state precedence (highest first). Rebalance only touches state='free'. */
 export const SLOT_STATE_PRECEDENCE = ['blocked', 'booked', 'held', 'offered', 'free'] as const;
@@ -28,26 +29,25 @@ export function isRebalanceEligible(state: string | null): boolean {
 
 /**
  * Check if there is at least one free slot in the window for the given pool.
- * Shared by slots-for-booking and BLOCKED_CAPACITY check.
+ * Treatment Flow permits a shorter slot. Use the actual slot bounds for conflicts.
  * When providerId is set, only that user's slots count (aligned with assigned-provider booking).
  */
 export async function hasFreeSlotInWindow(
   pool: 'consult' | 'work' | 'control',
   windowStart: Date,
   windowEnd: Date,
-  durationMinutes: number,
   providerId?: string | null
 ): Promise<boolean> {
   const db = getDbPool();
   const r = await db.query(
     `SELECT 1 FROM available_time_slots ats
-     WHERE ats.state = 'free' AND ats.start_time > CURRENT_TIMESTAMP
+     WHERE ats.state = 'free' AND ats.status = 'available' AND ats.start_time > CURRENT_TIMESTAMP
        AND ats.start_time >= $1 AND ats.start_time <= $2
        AND (ats.slot_purpose = $3 OR ats.slot_purpose IS NULL OR ats.slot_purpose = 'flexible')
-       AND (ats.duration_minutes >= $4 OR ats.duration_minutes IS NULL)
-       AND ($5::text IS NULL OR ats.user_id = $5)
+       AND ($4::uuid IS NULL OR ats.user_id = $4)
+       AND ${clinicianAvailableSql()}
      LIMIT 1`,
-    [windowStart.toISOString(), windowEnd.toISOString(), pool, durationMinutes, providerId ?? null]
+    [windowStart.toISOString(), windowEnd.toISOString(), pool, providerId ?? null]
   );
   return (r.rowCount ?? 0) > 0;
 }

@@ -24,6 +24,28 @@ const visit: PlannerVisit = {
 
 afterEach(() => { query.mockReset(); vi.unstubAllGlobals(); });
 
+it('resolves a linked opening by ID with the ordinary pool, doctor, date and overlap guards', async () => {
+  vi.stubGlobal('fetch', (url: string) => GET(new NextRequest('http://localhost' + url)));
+  const slotId = 'c0d0e58c-63da-466e-a014-50c7b5c405e3';
+  const slot = { id: slotId, state: 'free', startTime, durationMinutes: 10 };
+  query.mockResolvedValueOnce({ rows: [slot] });
+  const search = { from: '2027-01-09', readOnly: true, includeShorter: true, slotId };
+  expect(await fetchPlannerSlots(visit, new AbortController().signal, search)).toEqual([slot]);
+  const [sql, params] = query.mock.calls[0];
+  expect(sql).toContain("ats.state = 'free' AND ats.start_time > CURRENT_TIMESTAMP");
+  expect(sql).toContain("ats.status = 'available'");
+  expect(sql).toContain('reserved.user_id = ats.user_id');
+  expect(sql).toContain('ats.id = $3::uuid');
+  expect(sql).toContain('ats.user_id = $5');
+  expect(params).toEqual(['work', 1, slotId, search.from, id, 50]);
+});
+
+it('rejects a malformed slot link without falling back to a general search', async () => {
+  const res = await GET(new NextRequest('http://localhost/api/worklists/slots-for-booking?slotId=bad'));
+  expect(res.status).toBe(400);
+  expect(query).not.toHaveBeenCalled();
+});
+
 it('passes the precise timestamp and tie-breaking ID through the planner without changing visit filters', async () => {
   const request = vi.fn((url: string, _init: RequestInit) => GET(new NextRequest('http://localhost' + url)));
   vi.stubGlobal('fetch', request);

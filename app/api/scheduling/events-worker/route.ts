@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
 import { verifyAuth } from '@/lib/auth-server';
 import { refreshEpisodeNextStepCache, resolveEpisodeIdFromEvent } from '@/lib/refresh-episode-next-step-cache';
@@ -29,7 +29,7 @@ export const POST = apiHandler(async (req) => {
   );
 
   const events = result.rows;
-  let processed = 0;
+  const processed: string[] = [];
 
   for (const ev of events) {
     try {
@@ -38,21 +38,23 @@ export const POST = apiHandler(async (req) => {
         await refreshEpisodeNextStepCache(episodeId);
         await refreshEpisodeForecastCache(episodeId);
       }
+      // Acknowledge deleted targets too, but keep failed refreshes queued for retry.
+      processed.push(ev.id);
     } catch (err) {
       logger.error(`[events-worker] Error processing event ${ev.id}:`, err);
     }
-    processed++;
   }
 
-  if (processed > 0) {
+  if (processed.length > 0) {
     await pool.query(
       `UPDATE scheduling_events SET processed_at = CURRENT_TIMESTAMP WHERE id = ANY($1)`,
-      [events.map((e: { id: string }) => e.id)]
+      [processed]
     );
   }
 
   return NextResponse.json({
-    processed,
+    processed: processed.length,
+    failed: events.length - processed.length,
     timestamp: new Date().toISOString(),
   });
 });

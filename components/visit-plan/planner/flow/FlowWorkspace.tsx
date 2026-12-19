@@ -49,7 +49,7 @@ export function FlowLoader({ load, ...context }: Context & { load: (signal: Abor
   if (!state || state.load !== load) return <>{feedback} <p role="status" className="tf-note">A kezelési terv és a szabad időpontok betöltése…</p></>;
   if (!state.value) return <>{feedback}<div role="alert" className="tf-note">{state.error} <button type="button" className="underline" onClick={() => retry(n => n + 1)}>Újrapróbálás</button></div></>;
   return <>{feedback}<FlowWorkspace key={revision} source={state.value} visits={state.value.visits} initialVisitId={state.value.initialVisitId}
-    loadedAt={state.loadedAt} {...context} onChanged={(target, message) => {
+    slotId={state.value.slotId} loadedAt={state.loadedAt} {...context} onChanged={(target, message) => {
       setNotice(message);
       window.dispatchEvent(new CustomEvent('treatment-flow:changed', { detail: target }));
     }} onRefresh={() => { setNotice(''); retry(n => n + 1); }} /></>;

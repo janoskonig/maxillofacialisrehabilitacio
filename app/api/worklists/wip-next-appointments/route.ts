@@ -6,7 +6,6 @@ import {
   allPendingStepsWithData,
   isBlockedAll,
   type EpisodeBatchData,
-  type EpisodeWorkPhaseRow,
   type PathwayWorkPhaseTemplate,
 } from '@/lib/next-step-engine';
 import { normalizePathwayWorkPhaseArray } from '@/lib/pathway-work-phases-for-episode';
@@ -23,6 +22,7 @@ import { chainBookingRequiredFromCounts } from '@/lib/chain-booking-status';
 import { enrichWorklistBookableWindows } from '@/lib/worklist-bookable-windows';
 import { enrichWorklistPriorAttempts } from '@/lib/worklist-prior-attempts';
 import { probeColumnExists } from '@/lib/schema-probe';
+import { rankSlot, readRankingSlot, slotEpisodeFilter, type RankingPhase } from '@/lib/treatment-flow/slot-ranking';
 import { z } from 'zod';
 
 export const dynamic = 'force-dynamic';
@@ -54,6 +54,13 @@ export const GET = authedHandler(async (req, { auth }) => {
     return NextResponse.json({ error: 'Legfeljebb 25 érvényes betegazonosító adható meg.' }, { status: 400 });
   }
 
+  const slotId = searchParams.get('slotId');
+  if (slotId !== null && (patientId !== null || patientIdsParam !== null || !z.string().uuid().safeParse(slotId).success)) {
+    return NextResponse.json({ error: 'Érvénytelen időablak.' }, { status: 400 });
+  }
+  const slot = slotId ? await readRankingSlot(pool, slotId, auth) : null;
+  const rankResponse = (result: ReturnType<typeof rankSlot>) =>
+    NextResponse.json(result, { headers: { 'Cache-Control': 'private, no-store' } });
   const serverNow = new Date();
   const serverNowISO = serverNow.toISOString();
 
@@ -70,6 +77,13 @@ export const GET = authedHandler(async (req, { auth }) => {
     queryParams.push(patientIds.data);
     paramIndex++;
   }
+  if (slot) {
+    queryParams.push(slot.id);
+    extraConditions.push(slotEpisodeFilter);
+  }
+  // An explicit treatment plan may exist before the first stage transition
+  // or during control. Use the same episode scope in the linked Flow planner.
+  const explicitPlans = (patientId || patientIds) && searchParams.get('readOnly') === '1';
   // All authenticated users can see all worklist items
   const extraWhere = extraConditions.length ? ' AND ' + extraConditions.join(' AND ') : '';
 
@@ -79,18 +93,20 @@ export const GET = authedHandler(async (req, { auth }) => {
             p.nev as "patientName", pe.opened_at as "openedAt"
      FROM patient_episodes pe
      JOIN patients p ON pe.patient_id = p.id
-     LEFT JOIN (
+     ${slot ? 'JOIN available_time_slots ats ON ats.id = $1::uuid' : `LEFT JOIN (
        SELECT DISTINCT ON (episode_id) episode_id, stage_code
        FROM stage_events ORDER BY episode_id, at DESC
-     ) se ON pe.id = se.episode_id
+     ) se ON pe.id = se.episode_id`}
      WHERE pe.status = 'open'
-     AND (se.stage_code IS NULL OR se.stage_code IN (${wipStageList}))
+     ${slot ? '' : `AND (se.stage_code IS NULL OR se.stage_code IN (${wipStageList})
+       ${explicitPlans ? 'OR EXISTS (SELECT 1 FROM episode_work_phases wp WHERE wp.episode_id = pe.id AND wp.visit_id IS NOT NULL)' : ''})`}
      ${extraWhere}
      ORDER BY pe.opened_at ASC`,
     queryParams
   );
 
   if (episodesResult.rows.length === 0) {
+    if (slot) return rankResponse({ slot, items: [] });
     return NextResponse.json({ items: [], serverNowISO, chainBookingRequiredByEpisodeId: {} });
   }
 
@@ -110,7 +126,7 @@ export const GET = authedHandler(async (req, { auth }) => {
       `SELECT column_name FROM information_schema.columns
        WHERE table_name = 'episode_work_phases' AND column_name IN (
          'merged_into_episode_work_phase_id', 'default_days_offset', 'custom_label',
-         'tooth_treatment_id', 'source_episode_pathway_id', 'visit_id'
+         'tooth_treatment_id', 'source_episode_pathway_id', 'visit_id', 'clinical_scope'
        )`
     );
     const names = new Set(epCols.rows.map((r: { column_name: string }) => r.column_name));
@@ -121,6 +137,11 @@ export const GET = authedHandler(async (req, { auth }) => {
     }
     if (names.has('default_days_offset')) ewpOptionalCols += ', ewp.default_days_offset';
     if (names.has('custom_label')) ewpOptionalCols += ', ewp.custom_label';
+    if ((slot || explicitPlans) && names.has('clinical_scope')) {
+      ewpOptionalCols += `, ewp.clinical_scope, ARRAY(
+        SELECT d.requires_phase_id FROM clinical_work_dependencies d WHERE d.work_phase_id=ewp.id
+      ) AS requires_phase_ids`;
+    }
     if (names.has('tooth_treatment_id')) {
       ewpSiteJoins += ' LEFT JOIN tooth_treatments ewp_tt ON ewp.tooth_treatment_id = ewp_tt.id';
       ewpSiteSelect += ', ewp_tt.tooth_number AS "siteToothNumber"';
@@ -138,7 +159,8 @@ export const GET = authedHandler(async (req, { auth }) => {
         ewp_v.planned_duration_minutes AS visit_planned_minutes,
         (SELECT SUM(x.duration_minutes) FROM episode_work_phases x
          WHERE x.visit_id = ewp.visit_id AND x.status IN ('pending', 'scheduled')) AS visit_block_minutes`;
-      ewpSiteJoins += ' LEFT JOIN episode_visits ewp_v ON ewp.visit_id = ewp_v.id';
+      ewpSiteJoins += ' LEFT JOIN episode_visits ewp_v ON ewp.visit_id = ewp_v.id AND ewp_v.episode_id = ewp.episode_id';
+      if (slot) ewpOptionalCols += ', ewp.appointment_id, ewp_v.seq AS visit_seq, ewp_v.appointment_id AS visit_appointment_id';
     }
   } catch {
     /* columns may not exist */
@@ -296,10 +318,10 @@ export const GET = authedHandler(async (req, { auth }) => {
     ])
   );
 
-  const episodeWorkPhasesMap = new Map<string, (EpisodeWorkPhaseRow & { id?: string })[]>();
+  const episodeWorkPhasesMap = new Map<string, RankingPhase[]>();
   for (const r of episodeWorkPhaseRows.rows) {
     const arr = episodeWorkPhasesMap.get(r.episode_id) ?? [];
-    arr.push(r as EpisodeWorkPhaseRow & { id?: string });
+    arr.push(r as RankingPhase);
     episodeWorkPhasesMap.set(r.episode_id, arr);
   }
 
@@ -772,7 +794,12 @@ export const GET = authedHandler(async (req, { auth }) => {
     }
   }
 
-  await enrichWorklistBookableWindows(pool, items, serverNow);
+  // Rank against this opening directly. Avoid the per-phase alternate-slot
+  // search, forecast refresh and cached next steps for clinic-wide lookup.
+  if (slot) return rankResponse(rankSlot(slot, items, episodeWorkPhasesMap));
+
+  // Flow fetches openings itself, including short ones and the exact slot from a deep link.
+  if (!explicitPlans) await enrichWorklistBookableWindows(pool, items, serverNow);
 
   // Migration 029: korábbi próbák (sikertelen / no_show / superseded completed)
   // hozzáfűzése `priorAttempts`-ként, plusz `currentAppointmentId` /

@@ -1,14 +1,21 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { Suspense, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { getCurrentUser, type AuthUser } from '@/lib/auth';
 import { OpeningWorkspace } from '@/components/treatment-flow/OpeningWorkspace';
 import { CapacityPoolConfigManager } from '@/components/CapacityPoolConfigManager';
 import { FlowNav } from '@/components/treatment-flow/FlowNav';
 import { AppShell } from '@/components/layout/AppShell';
 
-export default function TimeSlotsPage({ searchParams }: { searchParams: { slotId?: string; day?: string } }) {
+export default function TimeSlotsPage() {
+  return <Suspense fallback={<p role="status">Időablakok betöltése…</p>}><TimeSlots /></Suspense>;
+}
+
+function TimeSlots() {
+  const params = useSearchParams();
+  const day = params.get('day') ?? undefined;
+  const slotId = params.get('slotId') ?? undefined;
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
 
@@ -48,8 +55,8 @@ export default function TimeSlotsPage({ searchParams }: { searchParams: { slotId
       maxWidth="full"
     >
       <FlowNav active="slots" canManageSlots canPlan={!currentUser.restrictedView} />
-      <OpeningWorkspace key={JSON.stringify([searchParams.day, searchParams.slotId])}
-        user={currentUser} slotId={searchParams.slotId} day={searchParams.day} canPlan={!currentUser.restrictedView} />
+      <OpeningWorkspace key={JSON.stringify([day, slotId])}
+        user={currentUser} slotId={slotId} day={day} canPlan={!currentUser.restrictedView} />
       {currentUser.role === 'admin' && !currentUser.restrictedView && <details className="card mt-5">
         <summary className="cursor-pointer font-semibold">Kapacitás beállításai</summary>
         <CapacityPoolConfigManager />

@@ -200,13 +200,34 @@
 .cf-details { padding: 16px; }
 .cf-details p { margin-top: 12px; overflow-wrap: anywhere; }
 .cf-details svg { color: var(--cf-action); }
-.cf-details .cf-badge { margin-bottom: 10px; }
 .cf-details .cf-group { margin-top: 16px; }
-.cf-details label { flex: 1; min-width: 110px; color: var(--cf-muted); }
-.cf-details label select { margin-top: 5px; width: 100%; }
-.cf-details .cf-draft { margin-top: 10px; }
 .cf-candidates .cf-head:not(:first-child) { border-top: 1px solid var(--cf-line); }
-.cf-candidates .cf-list { padding-top: 12px; }
+.cf-ranking { padding-top: 12px; }
+.cf-ranking ol { margin: 0; padding: 0; list-style: none; }
+.cf-ranking .cf-row { align-items: flex-start; gap: 12px; }
+.cf-ranking .cf-phase { font-weight: 600; color: var(--cf-ink); }
+.cf-ranking .cf-control { width: 100%; }
+.cf-ranking .cf-rank {
+  min-width: 2em;
+  padding: 5px;
+  color: var(--cf-muted);
+  font-size: 13px;
+  font-weight: 650;
+  text-align: center;
+  background: var(--cf-base);
+  border-radius: 6px;
+}
+.cf-ranking li:first-child .cf-row { border-color: var(--cf-action); }
+.cf-ranking li:first-child .cf-rank { color: var(--cf-paper); background: var(--cf-action); }
+.cf-ranking .cf-overdue { color: var(--cf-gold); }
+.cf-ranking .cf-open-plan {
+  display: inline-flex;
+  align-self: center;
+  align-items: center;
+  color: var(--cf-action);
+  font-weight: 600;
+  font-size: 13px;
+}
 .cf-overlay {
   position: fixed;
   inset: 0;
@@ -241,6 +262,7 @@
   .cf-head h3, .cf-head h2 { font-size: 15px; }
   .cf-head input[type=date] { width: 126px; font-size: 13px; }
   .cf-openings .cf-list { max-height: 290px; }
+  .cf-openings .cf-ranking { max-height: 65dvh; }
   .cf-check { padding: 0; }
   .cf-list .cf-row { gap: 9px; padding: 10px; }
   .cf-calendar .grid-cols-7 .cf-badge { font-size: 10px; padding: 2px 3px; }

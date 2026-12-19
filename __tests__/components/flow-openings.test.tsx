@@ -36,6 +36,9 @@ function setup(user: AuthUser = admin, hasHistory = false, conflict = false) {
       { id: 'closed', patientId: 'patient', status: 'closed', caseTitle: 'Lezárt epizód' },
       { id: 'wrong', patientId: 'other', status: 'open', caseTitle: 'Másik beteg epizódja' },
     ] });
+    if (url === '/api/worklists/wip-next-appointments?slotId=opening') return Response.json({
+      slot: { ...original, pool: original.slotPurpose }, items: [],
+    });
     if (url.startsWith('/api/appointments/calendar?')) return Response.json({
       appointments: [], slotsByDate: { [day]: available ? [{ ...original, hasHistory }] : [] },
     });
@@ -114,5 +117,7 @@ it('does not offer write controls to restricted staff', async () => {
   const calls = setup({ ...admin, restrictedView: true });
   await screen.findByRole('button', { name: /Dr. Példa/ });
   expect(screen.queryByRole('button', { name: /Időablak módosítása|Törlés|Új időablak|Időpont foglalása/ })).toBeNull();
+  expect(screen.queryByText('Lehetséges vizitek')).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(1);
   expect(calls).toHaveLength(0);
 });
