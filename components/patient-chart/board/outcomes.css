@@ -1,0 +1,75 @@
+.mro-devices {
+  flex: 1;
+  list-style: none;
+  padding: 0;
+  margin: 4px 0 -7px;
+  display: flex;
+  flex-direction: column;
+}
+.mro-devices li {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  line-height: 1.28;
+  padding: 7px 0;
+}
+.mro-devices li + li { border-top: 1px solid #dce5e5; }
+.mro-devices strong { display: block; font-size: 15px; overflow-wrap: anywhere; }
+.mro-devices div span, .mro-empty { display: block; color: #566f7c; font-size: 13px; }
+.mro-empty { margin: auto 0; padding-block: 16px; }
+.mro-pill {
+  min-width: 90px;
+  flex-shrink: 0;
+  text-align: center;
+  font-size: 12px;
+  padding: 5px 10px;
+  font-weight: 700;
+  border-radius: 30px;
+}
+.mro-past { color: #536e7b; background: #ecf1f3; }
+.mro-wear { color: #355fb3; background: #e8effb; }
+.mro-review { color: #a44120; background: #fff0e5; }
+.mro-current { color: #00796e; background: #dcf4ed; }
+.mro-groups {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  gap: 12px 0;
+}
+.mro-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  color: #6b63ab;
+}
+.mro-group + .mro-group { border-left: 1px solid #dce5e5; padding-left: 8px; }
+.mro-group > a {
+  text-align: center;
+  line-height: 1.2;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 0 3px 4px;
+  margin-bottom: auto;
+  overflow-wrap: anywhere;
+}
+.mro-group:first-child > a { text-align: left; }
+.mro-group > a:hover { text-decoration: underline; }
+.mro-active { color: #007e73; }
+.mro-groups .mro-empty:not(:only-child) { display: none; }
+.mro-plot { padding-left: 23px; }
+.mro-plot svg { display: block; overflow: visible; }
+.mro-score { font-size: 15px; font-weight: 700; }
+.mro-tick { font-size: 11px; fill: #566f7c; }
+.mro-points {
+  display: flex;
+  font-size: 13px;
+  color: #142f39;
+  text-align: center;
+  line-height: 1.25;
+  padding-top: 2px;
+}
+.mro-points div { flex: 1; min-width: 0; }
+.mro-points span { display: block; color: #566f7c; font-size: 11px; overflow-wrap: anywhere; }

@@ -322,18 +322,9 @@ function PatientView() {
       : episodeOverviewHref(patientId, episodeId));
   } : undefined;
 
-  return (
-    <AppShell
-      title="Betegkarton"
-      beforeLeaveRef={beforeLeave}
-      authenticatedUser={authenticatedUser}
-      backTo="/patients"
-      maxWidth="xl"
-      actions={canPlan && <button type="button" className="btn-primary inline-flex items-center gap-2"
-        aria-label="Kezeléstervező" onClick={() => navigate(treatmentPlannerHref(patientId, episodeContextId))}>
-        <CalendarDays className="h-4 w-4" aria-hidden /><span className="hidden sm:inline">Kezeléstervező</span>
-      </button>}
-    >
+  const focusChart = dashboard && loadedTabs.has('attekintes') && isSchedulingRole && !authenticatedUser.restrictedView && !selectedAppointment;
+  const controls = (
+    <>
       {/* Állandó beteg-fejléc — minden fülön */}
       <PatientHeaderBar
         patient={patient}
@@ -374,11 +365,28 @@ function PatientView() {
         onTabChange={handleTabChange}
         showStadiumok={isSchedulingRole}
       />
+    </>
+  );
 
+  return (
+    <AppShell
+      title="Betegkarton"
+      beforeLeaveRef={beforeLeave}
+      authenticatedUser={authenticatedUser}
+      backTo="/patients"
+      maxWidth={focusChart ? "full" : "xl"}
+      focusChart={focusChart}
+      actions={canPlan && <button type="button" className="btn-primary inline-flex items-center gap-2"
+        aria-label="Kezeléstervező" onClick={() => navigate(treatmentPlannerHref(patientId, episodeContextId))}>
+        <CalendarDays className="h-4 w-4" aria-hidden /><span className="hidden sm:inline">Kezeléstervező</span>
+      </button>}
+    >
+      {!focusChart && controls}
       {/* Fültartalom */}
       <div ref={tabContent} className="space-y-4 sm:space-y-6">
         {activeTab === 'attekintes' && loadedTabs.has('attekintes') && (
           <PatientOverviewTab
+            boardControls={focusChart ? controls : undefined}
             selectedAppointment={selectedAppointment}
             canSeeTasks={canSeeTasks}
             patient={patient}
@@ -435,7 +443,7 @@ function PatientView() {
         )}
       </div>
       {dashboard && isSchedulingRole && !authenticatedUser.restrictedView &&
-        <div className="mt-4"><PatientExports patientId={patientId}/></div>}
+        <div className={focusChart ? "px-5 py-3" : "mt-4"}><PatientExports patientId={patientId}/></div>}
     </AppShell>
   );
 }

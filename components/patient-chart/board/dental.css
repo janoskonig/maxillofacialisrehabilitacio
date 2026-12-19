@@ -1,0 +1,122 @@
+.mrd-board {
+  container: dental / inline-size;
+  color: #142f39;
+}
+.mrd-board .mrd-head {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+.mrd-head h2 { margin-right: 5%; }
+.mrd-head time, .mrd-head .mr-arrow { margin-left: auto; }
+.mrd-head time { color: #54707d; font-size: 13px; white-space: nowrap; }
+.mrd-head time + .mr-arrow { margin-left: 6px; }
+.mrd-badge {
+  border-radius: 2em;
+  color: #bf4224;
+  background: #ffede6;
+  padding: 4px 21px;
+  font-size: 12px;
+  line-height: 17px;
+  font-weight: 700;
+}
+.mrd-arches {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  flex: 1;
+  align-items: center;
+  margin: 11px 0;
+}
+.mrd-jaw {
+  position: relative;
+  text-align: center;
+  margin: 0;
+  color: #57717f;
+}
+.mrd-jaw + .mrd-jaw::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  inset-block: 3% 1%;
+  width: 1px;
+  background: #dce5e5;
+}
+.mrd-jaw figcaption {
+  font-size: 11px;
+  letter-spacing: 1.4px;
+  line-height: 15px;
+  font-weight: 700;
+  text-transform: uppercase;
+  margin-bottom: 5px;
+}
+.mrd-jaw svg {
+  display: block;
+  width: 100%;
+  max-height: 235px;
+  text-anchor: middle;
+  font-size: 22px;
+  font-weight: 700;
+}
+.mrd-jaw text { fill: currentColor; }
+.mrd-jaw small { font-size: 12px; }
+.mrd-natural { --swatch: #91b1b5; --rim: #6d9395; --fill: white; }
+.mrd-missing { --swatch: #eb926f; --rim: #e77c59; --fill: #fff6f0; color: #cd4729; }
+.mrd-implant { --swatch: #007f75; --rim: #007f75; --fill: #abe5d9; color: #007f75; }
+.mrd-unknown { --swatch: #e1efec; --rim: #a4bfc1; --fill: #f2f8f6; }
+.mrd-blocked { --swatch: #daccef; --rim: #8376ad; --fill: #f4f0fa; color: #655592; }
+.mrd-stripe { --swatch: repeating-linear-gradient(125deg,#ffe2cf 0 5px,#f5916c 5px 6px); }
+.mrd-rim { fill: var(--fill); stroke: var(--rim); stroke-width: 2.8px; }
+.mrd-missing .mrd-rim, .mrd-unknown .mrd-rim { stroke-dasharray: 6 4; }
+.mrd-key {
+  display: flex;
+  justify-content: space-around;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  font-size: 13px;
+  line-height: 19px;
+  font-weight: 700;
+}
+.mrd-key span {
+  display: inline-flex;
+  align-items: center;
+  color: #536d79;
+  gap: 7px;
+}
+.mrd-key span::before {
+  content: '';
+  width: 1em;
+  height: 1em;
+  background: var(--swatch);
+  border-radius: 3px;
+}
+.mrd-notes dl {
+  margin: 10px 0 0;
+  display: grid;
+  column-gap: 24px;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px,100%), 1fr));
+}
+.mrd-notes dl div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 8px 0;
+  gap: 12px;
+  border-top: 1px solid #dce5e5;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.mrd-notes dt { color: #54707d; }
+.mrd-notes dd { margin: 0; text-align: right; font-weight: 600; }
+@container dental (max-width: 520px) {
+  .mrd-head h2 { margin-right: 0; }
+  .mrd-badge { padding: 3px 12px; }
+  .mrd-jaw svg { font-size: 25px; }
+  .mrd-key { font-size: 12px; }
+}
+@container dental (max-width: 425px) {
+  .mrd-arches { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .mrd-jaw + .mrd-jaw::before { display: none; }
+  .mrd-head .mr-arrow { order: 1; margin-left: auto; }
+  .mrd-head time, .mrd-badge { order: 2; }
+  .mrd-head::after { content: ''; order: 1; flex-basis: 100%; }
+  .mrd-head time { margin-left: auto; }
+}

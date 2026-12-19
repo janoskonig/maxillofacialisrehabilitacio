@@ -11,7 +11,7 @@ import { getAppointmentStatusDisplay } from '@/lib/appointment-status-display';
 import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import type { WorklistItemBackend as Phase, WorklistMergedPhasePart } from '@/lib/worklist-types';
 
-type Visit = Appointment & { dentistName?: string | null; durationMinutes?: number | null; typeLabel?: string | null };
+export type Visit = Appointment & { dentistName?: string | null; durationMinutes?: number | null; typeLabel?: string | null };
 interface Props {
   patientId: string;
   episodeId?: string | null;
@@ -46,7 +46,7 @@ async function appointments(patientId: string, signal: AbortSignal) {
   return Array.from(result.values()).sort((a, b) => Date.parse(a.startTime) - Date.parse(b.startTime));
 }
 
-function phaseLabel(item: Phase) {
+export function phaseLabel(item: Phase) {
   const parts: WorklistMergedPhasePart[] = item.mergedWorkPhaseParts?.length ? item.mergedWorkPhaseParts : [
     { label: item.stepLabel || item.nextStep, toothNumber: item.phaseToothNumber, jaw: item.phaseJaw },
   ];
@@ -204,7 +204,7 @@ export function CareSchedule(props: Props) {
   return <Schedule key={props.patientId} {...props} />;
 }
 
-function Schedule({ patientId, items, episodeId, episodeTitles, deceased, planStatus = 'success' }: Props) {
+export function usePatientAppointments(patientId: string) {
   const [rows, setRows] = useState<Visit[] | null>();
   const [revision, retry] = useState(0);
   useEffect(() => {
@@ -223,6 +223,16 @@ function Schedule({ patientId, items, episodeId, episodeTitles, deceased, planSt
     };
   }, [patientId, revision]);
 
+  return { rows, retry: () => retry(n => n + 1) };
+}
+
+function Schedule(props: Props) {
+  const appointments = usePatientAppointments(props.patientId);
+  return <ScheduleDetails {...props} {...appointments} />;
+}
+
+export function ScheduleDetails({ patientId, items, episodeId, episodeTitles, deceased, planStatus = 'success', rows, retry }:
+  Props & ReturnType<typeof usePatientAppointments>) {
   const own = items.filter(item => item.patientId === patientId && item.episodeId)
     .sort((a, b) => (a.episodeOrder ?? 0) - (b.episodeOrder ?? 0) || (a.stepSeq ?? 0) - (b.stepSeq ?? 0));
   const plans = new Map<string, Phase[]>();
@@ -243,7 +253,7 @@ function Schedule({ patientId, items, episodeId, episodeTitles, deceased, planSt
       </div>
       {rows === undefined ? <p className="mt-3" role="status">Időpontok betöltése…</p> :
         rows === null ? <p className="mt-3" role="alert">Az időpontok nem tölthetők be.{' '}
-          <button type="button" className={link} onClick={() => retry(n => n + 1)}>Időpontok újratöltése</button></p> :
+          <button type="button" className={link} onClick={retry}>Időpontok újratöltése</button></p> :
         <Visits rows={rows} deceased={closed} items={own} episodeTitles={episodeTitles} />}
     </section>
     <section aria-label="Kezelési terv" className={card}>

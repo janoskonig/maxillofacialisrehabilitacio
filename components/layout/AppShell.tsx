@@ -10,6 +10,7 @@ import { useFeedback } from '@/components/FeedbackContext';
 import { useStaffTaskSummary } from '@/hooks/useStaffTaskSummary';
 import { useStaffInboxSummary } from '@/hooks/useStaffInboxSummary';
 import { StaffSummaries } from '@/hooks/useStaffSummaries';
+import { Menu, X } from 'lucide-react';
 import { Sidebar } from './Sidebar';
 import { SkipLink } from './SkipLink';
 import { CommandPalette } from '@/components/CommandPalette';
@@ -34,6 +35,7 @@ interface AppShellProps {
   title: string;
   authenticatedUser?: AuthUser;
   chatViewport?: boolean;
+  focusChart?: boolean;
   backTo?: string;
   actions?: ReactNode;
   /** Tartalmi szélesség — a korábbi per-oldal max-w-* megőrzésére. */
@@ -46,8 +48,10 @@ interface AppShellProps {
  * mobilon a megszokott alsó navigáció. Kiváltja a ~30 oldalon duplikált
  * min-h-screen/header/main markupot és a per-oldal getCurrentUser-redirectet.
  */
-export function AppShell({ beforeLeaveRef, title, authenticatedUser, chatViewport = false, backTo, actions, maxWidth = 'lg', children }: AppShellProps) {
+export function AppShell({ beforeLeaveRef, title, authenticatedUser, chatViewport = false, focusChart = false, backTo, actions, maxWidth = 'lg', children }: AppShellProps) {
   const router = useRouter();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const chrome = !focusChart || menuOpen;
   const viewportRef = useChatViewport(chatViewport);
   const { openModal: openFeedback } = useFeedback();
   const [resolvedUser, setUser] = useState<AuthUser>();
@@ -87,7 +91,15 @@ export function AppShell({ beforeLeaveRef, title, authenticatedUser, chatViewpor
 
   const content = (
     <main id="main-content" tabIndex={-1} className={chatViewport ? 'flex-1 min-h-0 outline-none' : 'flex-1 pb-mobile-nav-staff md:pb-6 outline-none'}>
-      <div className={`${MAX_WIDTH_CLASS[maxWidth]} mx-auto w-full ${chatViewport ? 'chat-main flex flex-col h-full min-h-0' : 'px-3 sm:px-5 lg:px-7 py-4 lg:py-6'}`}>{children}</div>
+      <div className={`${MAX_WIDTH_CLASS[maxWidth]} mx-auto w-full ${chatViewport ? 'chat-main flex flex-col h-full min-h-0' : focusChart ? 'relative' : 'px-3 sm:px-5 lg:px-7 py-4 lg:py-6'}`}>
+        {focusChart && <button type="button" aria-label="Főmenü" aria-expanded={menuOpen}
+          onClick={() => setMenuOpen(open => !open)}
+          className="absolute right-3 top-5 z-10 inline-flex h-11 w-11 items-center justify-center rounded-full bg-[#264750] text-[#68e0c3] hover:bg-[#305b64] md:right-5">
+          {menuOpen ? <X size={21} /> : <Menu size={21} />}
+          {unread > 0 && <span className="absolute -right-1 -top-1 rounded-full bg-amber-100 px-1.5 text-xs font-semibold text-amber-900">{unread}</span>}
+        </button>}
+        {children}
+      </div>
     </main>
   );
 
@@ -100,13 +112,13 @@ export function AppShell({ beforeLeaveRef, title, authenticatedUser, chatViewpor
     >
       <SkipLink />
       {user && <CommandPalette role={user.role as Role} onNavigate={handleNavigate} />}
-      {user && <Sidebar
+      {user && chrome && <Sidebar
         user={user}
         taskSummary={taskSummary}
         inboxSummary={inboxSummary}
       />}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col">
-        <PageHeader title={title} backTo={backTo} actions={actions} user={user} onLogout={handleLogout} onFeedback={openFeedback} unread={unread} />
+        {chrome && <PageHeader title={title} backTo={backTo} actions={actions} user={user} onLogout={handleLogout} onFeedback={openFeedback} unread={unread} />}
         <StaffUserContext.Provider value={user ?? null}>
           <StaffSummaries.Provider value={{ tasks, inbox }}>{content}</StaffSummaries.Provider>
         </StaffUserContext.Provider>

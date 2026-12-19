@@ -4,7 +4,7 @@ import { FileText, FolderOpen } from 'lucide-react';
 import { RemoteDataState } from '@/components/ui/RemoteDataState';
 import { useRemoteData } from '@/hooks/useRemoteData';
 
-type DocumentRow = {
+export type DocumentRow = {
   patientId: string;
   id: string;
   filename: string;

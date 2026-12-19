@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowUpRight, CheckCircle, Pencil, Plus } from 'lucide-react';
 import { episodeAnamnesisHref, newReviewHref } from '@/lib/episode-overview';
-import type { ChartExam, ChartResult, ChartSource, PatientChart, Surgery } from '@/lib/patient-chart/model';
+import type { ChartExam, ChartResult, PatientChart, Surgery } from '@/lib/patient-chart/model';
 import type { Patient } from '@/lib/types';
 import { ChartEditor, type ChartEdit } from './ChartEditor';
 
@@ -17,18 +17,6 @@ const day = (date:string) => date.replace(/-/g,'. ')+'.';
 const time = (date:string) => new Date(date).toLocaleString('hu-HU',{timeZone:'Europe/Budapest',dateStyle:'medium',timeStyle:'short'});
 const examUrl = (patientId:string,exam:ChartExam) =>
   episodeAnamnesisHref(patientId,exam.episodeId,exam.id);
-
-function Sources({patientId,sources}:{patientId:string;sources:ChartSource[]}) {
-  return <ul className={'space-y-1 '+hint}>
-    {sources.map((s,i)=><li key={i}>
-      {s.exam ? <Link href={examUrl(patientId,s.exam)} className="inline-flex min-h-[44px] items-center gap-1 underline">
-        {day(s.exam.effectiveOn)} · {s.exam.version}. változat · {s.exam.source}<ArrowUpRight size={16} className="shrink-0"/>
-      </Link> : s.label}
-      {s.recorder && ' · '+s.recorder}
-      {s.recordedAt && ' · '+time(s.recordedAt)}
-    </li>)}
-  </ul>;
-}
 
 function SurgeryText({surgery}:{surgery:Surgery}) {
   return <div className="space-y-1 whitespace-pre-wrap">
@@ -124,19 +112,17 @@ export function ChartHistory({chart,patient,onSaved,episodeId}:{
       </p>}
       {!latest&&!visible.length&&<p className={hint}>Műtéti előzmény még nem ismert.</p>}
       <ul className="divide-y divide-slate-200 dark:divide-slate-700">
-        {visible.map(({surgery:s,sources,previous},index)=><li key={s.id} className="py-2">
+        {visible.map(({surgery:s,previous},index)=><li key={s.id} className="py-2">
           <div className="flex flex-wrap items-center justify-between gap-x-3">
-            <div className="min-w-0"><strong>{surgeryDate(s)}</strong> <span className={hint}>· {s.source}</span></div>
+            <div className="min-w-0"><strong>{surgeryDate(s)}</strong></div>
             {chart.editable&&<button type="button" className={action} aria-label={`${index+1}. műtéti leírás szerkesztése`} onClick={()=>open({kind:'surgery',surgery:s})}><Pencil size={16} aria-hidden/>Szerkesztés</button>}
           </div>
           <SurgeryText surgery={s}/>
           <section className="mt-1">
             {!!previous.length && <h3 className={sub}>Korábbi leírások · {previous.length} eltérő változat</h3>}
-            <Sources patientId={chart.patientId} sources={sources}/>
             {previous.map((old,i)=><div key={i} className="mt-3 rounded-lg bg-slate-50 p-3 dark:bg-slate-800">
-              <p className="font-medium">{surgeryDate(old.surgery)} · {old.surgery.source}</p>
+              <p className="font-medium">{surgeryDate(old.surgery)}</p>
               <SurgeryText surgery={old.surgery}/>
-              <Sources patientId={chart.patientId} sources={old.sources}/>
             </div>)}
           </section>
         </li>)}
@@ -149,7 +135,6 @@ export function ChartHistory({chart,patient,onSaved,episodeId}:{
       {chart.referrals.map((r,i)=><div key={i} className="border-t py-3 dark:border-slate-700">
         <p className="font-medium">{[r.day&&day(r.day),r.doctor,r.institution].filter(Boolean).join(' · ')}</p>
         <p className="whitespace-pre-wrap">{r.indication}</p>
-        <Sources patientId={chart.patientId} sources={[r.source]}/>
       </div>)}
       {chart.editable&&<button type="button" className={action} onClick={()=>open({kind:'referral'})}><Plus size={18}/>Új beutaló</button>}
     </section>

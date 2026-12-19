@@ -16,6 +16,7 @@ import { format } from "date-fns";
 import { hu } from "date-fns/locale";
 import { useRemoteData } from "@/hooks/useRemoteData";
 import { RemoteDataState } from "@/components/ui/RemoteDataState";
+import { PatientBoard } from '@/components/patient-chart/board/PatientBoard';
 import { CareSchedule } from '@/components/patient-chart/CareSchedule';
 import { ClinicalSnapshot } from '@/components/patient-chart/ClinicalSnapshot';
 import { ChartDocuments } from '@/components/patient-chart/ChartDocuments';
@@ -38,7 +39,7 @@ const COMM_TYPE_LABELS: Record<CommType, string> = {
   other: "Egyéb",
 };
 
-interface CommLogRow {
+export interface CommLogRow {
   id: string;
   communicationType: CommType;
   direction?: string;
@@ -57,6 +58,7 @@ interface TaskRow {
 }
 
 interface PatientOverviewTabProps {
+  boardControls?: React.ReactNode;
   episodeId?:string|null;
   selectedAppointment?:SelectedAppointment|null;
   patient: Patient;
@@ -158,6 +160,7 @@ function LegacyHistory({chart,onGoToTab}:{chart:PatientChart;onGoToTab:(tab:stri
 }
 
 export function PatientOverviewTab({
+  boardControls,
   episodeId: requestedEpisode,
   selectedAppointment,
   patient,
@@ -195,11 +198,22 @@ export function PatientOverviewTab({
   const tasks = taskData.data?.tasks ?? [];
   const logs = (logData.data?.logs ?? []).filter(l => !l.patientId || l.patientId === patientId);
 
+  const board = !!(boardControls && patientId && canSeeClinical && !selectedAppointment);
   const contextValid = !episodeId || !!selected;
   return (
     <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
+      {board && chart && <PatientBoard key={chart.patientId} chart={chart} patient={patient}
+        episode={selected} requested={episodeId} plan={nextSteps} messages={logData}
+        onGoToTab={onGoToTab}>{boardControls}</PatientBoard>}
+      {board && !chart && <div className="space-y-3 px-3 sm:px-5">
+        <div className="-mx-3 flex min-h-[87px] items-center bg-[#132e38] pl-5 pr-16 text-xl font-bold text-white sm:-mx-5">
+          {patient.nev || 'Betegkarton'}
+        </div>
+        {clinical.status !== 'loading' && boardControls}
+      </div>}
+      <div className={board ? "space-y-4 px-3 sm:px-5" : "space-y-4"}>
       {canSeeClinical && patientId && <>
-            <section aria-label={selectedAppointment?'Kiválasztott időpont':'Következő teendő'} className="rounded-xl border border-teal-200 bg-teal-50/80 p-4 dark:border-teal-900 dark:bg-teal-950/40 md:grid md:grid-cols-[minmax(12rem,1fr)_minmax(0,2fr)] md:gap-5">
+        {!board && <section aria-label={selectedAppointment?'Kiválasztott időpont':'Következő teendő'} className="rounded-xl border border-teal-200 bg-teal-50/80 p-4 dark:border-teal-900 dark:bg-teal-950/40 md:grid md:grid-cols-[minmax(12rem,1fr)_minmax(0,2fr)] md:gap-5">
               <div><h2 className="mb-1 text-sm font-semibold text-teal-900 dark:text-teal-100">
                 {selectedAppointment?'Kiválasztott időpont':selected?.status==='closed'?'Lezárt kezelés':active.length>1&&!selected?'Jelenlegi kezelések':'Következő teendő'}
               </h2>
@@ -228,15 +242,15 @@ export function PatientOverviewTab({
                   onGoToScheduling={!patient.halalDatum && selected?.status!=='closed' && onGoToScheduling ? (() => onGoToScheduling(nextStep?.episodeId, nextStep?.workPhaseId)) : undefined}
                   compact={false}/>}
               </RemoteDataState>}</div>
-            </section>
+            </section>}
         {!chart && <div className="card space-y-3 [overflow-wrap:anywhere]">
               <RemoteDataState status={clinical.status} label="A kórelőzmény" onRetry={clinical.retry}>{null}</RemoteDataState>
               {clinical.status==='error' && <p className="text-sm text-amber-900 dark:text-amber-200">A teljes előzmény jelenleg nem elérhető. Csak a korábbi karton adatai láthatók.</p>}
               {patient.kezelesreErkezesIndoka && <p><strong>Kezelésre érkezés indoka</strong><br/>{patient.kezelesreErkezesIndoka}</p>}
               {(patient.primerMutetLeirasa || patient.veleszuletettMutetekLeirasa) && <p className="whitespace-pre-wrap"><strong>Korábbi műtéti leírás</strong><br/>{[patient.primerMutetLeirasa,patient.veleszuletettMutetekLeirasa].filter(Boolean).join('\n')}</p>}
             </div>}
-        {contextValid && (chart || clinical.status === "error") && <ClinicalSnapshot key={patientId} patient={patient} chart={chart} episodeId={episodeId}/>}
-        {(chart || clinical.status === "error") && contextValid && !selectedAppointment && <CareSchedule
+        {(!board || !chart) && contextValid && (chart || clinical.status === "error") && <ClinicalSnapshot key={patientId} patient={patient} chart={chart} episodeId={episodeId}/>}
+        {(!board || !chart) && (chart || clinical.status === "error") && contextValid && !selectedAppointment && <CareSchedule
           patientId={patientId} episodeId={episodeId} items={items} deceased={!!patient.halalDatum}
           episodeTitles={Object.fromEntries((chart?.episodes ?? []).map(ep=>[ep.id,ep.title]))}
           planStatus={nextSteps.status}
@@ -258,7 +272,7 @@ export function PatientOverviewTab({
           </div>
 
         </div>}
-        <ChartDocuments patientId={patientId} onDocuments={()=>onGoToTab("adminisztracio")}/>
+        {(!board || !chart) && <ChartDocuments patientId={patientId} onDocuments={()=>onGoToTab("adminisztracio")}/>}
       </>}
       {!canSeeClinical && <div className="card">
         <h2 className="mb-3 text-lg font-semibold">Betegadatok</h2>
@@ -267,7 +281,7 @@ export function PatientOverviewTab({
           <button type="button" className="btn-primary min-h-[44px]" onClick={()=>onGoToTab('adminisztracio')}>Dokumentumok</button>
         </div>
       </div>}
-      {canSeeClinical && <div className={canSeeTasks?'grid grid-cols-1 gap-4 sm:grid-cols-2':'min-w-0'}>
+      {canSeeClinical && <div className={canSeeTasks && (!board || !chart)?'grid grid-cols-1 gap-4 sm:grid-cols-2':'min-w-0'}>
         {/* Nyitott feladatok */}
         {canSeeTasks && <CardShell
           icon={<CheckSquare className="w-4 h-4" />}
@@ -313,8 +327,7 @@ export function PatientOverviewTab({
           </RemoteDataState>
         </CardShell>}
 
-        {/* Friss kommunikáció */}
-        <CardShell
+        {(!board || !chart) && <CardShell
           icon={<MessageSquare className="w-4 h-4" />}
           title="Friss kommunikáció"
           action={{
@@ -352,8 +365,9 @@ export function PatientOverviewTab({
               </p>
             )}
           </RemoteDataState>
-        </CardShell>
+        </CardShell>}
       </div>}
+      </div>
     </div>
   );
 }

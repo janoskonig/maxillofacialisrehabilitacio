@@ -1,0 +1,116 @@
+.mrtl-panel {
+  --mrtl-muted: #57717e;
+  --mrtl-rule: #a4b9bd;
+  --mrtl-future: #dce5e4;
+}
+
+.mrtl-panel .mr-card-head {
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.mrtl-panel .mr-card-head > span,
+.mrtl-detail {
+  font-size: 13px;
+  line-height: 1.3;
+  color: var(--mrtl-muted);
+}
+
+.mrtl-blue {
+  --mrtl-ink: #3461ac;
+  --mrtl-tint: #edf3fd;
+}
+
+.mrtl-violet {
+  --mrtl-ink: #6d62ac;
+  --mrtl-tint: #f2effa;
+}
+
+.mrtl-teal {
+  --mrtl-ink: #00796e;
+  --mrtl-tint: #dff4ee;
+}
+
+.mrtl-row {
+  display: grid;
+  gap: 12px 8px;
+  overflow-wrap: anywhere;
+}
+
+.mrtl-row + .mrtl-row {
+  margin-top: 18px;
+}
+
+.mrtl-band {
+  display: flex;
+  align-items: center;
+  background: var(--mrtl-tint);
+  color: var(--mrtl-ink);
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 16px;
+  font-weight: 700;
+}
+
+.mrtl-event {
+  min-width: 0;
+  padding-inline: 6px;
+}
+
+.mrtl-date {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--mrtl-ink);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+
+.mrtl-date::before {
+  content: '';
+  border-radius: 50%;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  border: 2px solid currentColor;
+}
+
+.mrtl-pending .mrtl-date::before {
+  background: transparent;
+}
+
+.mrtl-date::after {
+  content: '';
+  flex: 1;
+  height: 2px;
+  background: var(--mrtl-rule);
+}
+
+.mrtl-event:not(:last-child) .mrtl-date::after {
+  margin-right: -20px;
+}
+
+.mrtl-pending .mrtl-date::after {
+  background: var(--mrtl-future);
+}
+
+.mrtl-event strong {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 15px;
+  line-height: 1.25;
+}
+
+.mrtl-date::before { align-self: flex-start; margin-top: 2px; }
+.mrtl-date::after { align-self: flex-start; margin-top: 8px; }
+@container board (min-width: 1160px) {
+  .mrtl-band { font-size: 12px; }
+  .mrtl-detail { font-size: 12px; }
+}
+@container board (min-width: 1160px) and (max-width: 1390px) {
+  .mrtl-date { font-size: 12px; gap: 4px; }
+}

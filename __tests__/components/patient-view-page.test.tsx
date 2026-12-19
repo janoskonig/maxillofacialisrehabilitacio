@@ -26,7 +26,7 @@ vi.mock('@/components/PatientHeaderBar', () => ({
 }));
 vi.mock('@/components/PatientTabsNav', () => ({ PatientTabsNav: () => null }));
 vi.mock('@/components/PatientOverviewTab', () => ({
-  PatientOverviewTab: () => { page.overview(); return <p>Kartonadatok</p>; },
+  PatientOverviewTab: ({ boardControls }: { boardControls?: ReactNode }) => { page.overview(); return <>{boardControls}<p>Kartonadatok</p></>; },
 }));
 vi.mock('@/components/PatientForm', () => ({
   PatientForm: () => <input aria-label="Próbaűrlap" />,

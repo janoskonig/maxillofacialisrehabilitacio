@@ -61,7 +61,7 @@ function toothAt(dental: Partial<EpisodeDentalStatus>, guide: Guide | undefined,
     ...roles.map(role => positionLabel(role, true)), fixture?.present === false && 'Nincs implantátum',
     implant != null && 'Implantátum', implant, observation?.reason, c.description);
   const draw = !blocked && (status || value != null || implant != null);
-  return { fdi, label, c, blocked, draw };
+  return { fdi, label, c, blocked, draw, implant: implant != null || c.base === 'implant' };
 }
 
 function prostheses(dental: Partial<EpisodeDentalStatus>, legacy: boolean) {
@@ -99,11 +99,11 @@ function useReferencedStatus(patientId: string | undefined, review?: Review) {
     // through that event, excluding all later observations and proposed work.
     const result = replayStates(states, id);
     if (result.conflicts.length) return { message: 'A kapcsolt fogstátusz ellentmondásos, felülvizsgálat szükséges.' };
-    return { layers: result.layers, source: join(state.occurred_on, state.source, state.recorder) };
+    return { layers: result.layers, day: state.occurred_on, source: join(state.occurred_on, state.source, state.recorder) };
   }, [day, id, patientId, remote.data, remote.status]);
 }
 
-function DentalSnapshot({ patient, reviews }: {patient: Patient; reviews: Review[]}) {
+export function useDentalSnapshot(patient: Patient, reviews: Review[]) {
   // A partial examination is still one observation. Never fill gaps on its
   // diagram with teeth or implants from a different day.
   const review = reviews.find(item => {
@@ -123,6 +123,11 @@ function DentalSnapshot({ patient, reviews }: {patient: Patient; reviews: Review
   if (dental.nemIsmertPoziciokbanImplantatum || dental.nemIsmertPoziciokbanImplantatumRészletek) {
     details.push(['Ismeretlen helyű implantátum', dental.nemIsmertPoziciokbanImplantatumRészletek || 'Van']);
   }
+  return { review, arches, details, groups, referenced };
+}
+
+function DentalSnapshot({ patient, reviews }: {patient: Patient; reviews: Review[]}) {
+  const { review, arches, details, groups, referenced } = useDentalSnapshot(patient, reviews);
   return <section className={panel} aria-label="Fogászati státusz">
     <div className={header}>
       <h3 className={heading}><ScanLine size={18} aria-hidden />Fogászati státusz</h3>
