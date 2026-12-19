@@ -12,7 +12,7 @@ import {
   type EpisodeClinicalReview,
   type EpisodeClinicalWorkspace,
 } from './model';
-import { draftSchema, facts, fdi, newGuide, packYears, planSummary, transferable, type Guide } from './guide';
+import { draftSchema, facts, fdi, newGuide, packYears, transferable, type Guide } from './guide';
 import { REASON_VALUES } from '@/lib/types/episode';
 import { budapestToday } from '@/lib/aftercare/model';
 import { normalizeToothData } from '@/lib/tooth-data';
@@ -38,8 +38,8 @@ export type GuidedContext = {
   patientBasics: Packet['basics'];
   legacy: EpisodeClinicalContent;
   devices: { id: string; label: string; jaw: string; role: string }[];
-  planVersion: number;
-  plan: string;
+  planVersion?: number; // Legacy workspace payloads
+  plan?: string;
   hasOP: boolean;
   appointments: { id: string; day: string }[];
 };
@@ -50,7 +50,6 @@ export function initialPacket(w: Workspace, kind: Guide['kind'] = 'full'): Packe
   g.kind = kind;
   g.baselineReviewId = kind === 'control' ? (w.current?.id ?? null) : null;
   if (kind !== 'full') g.reason = w.episode.reason ?? '';
-  g.plan = ctx.plan;
   const empty = clinicalTemplate({}, REASON_VALUES[0]);
   return {
     guide: g,
@@ -59,7 +58,6 @@ export function initialPacket(w: Workspace, kind: Guide['kind'] = 'full'): Packe
     note: '',
     source: 'Saját vizsgálat és a beteg kikérdezése',
     expectedVersion: w.latestVersion,
-    planVersion: ctx.planVersion,
     basics: ctx.patientBasics,
     dental: empty.dental!,
     ancillary: empty.anamnesis,
@@ -93,8 +91,6 @@ function detailKey(k: string) {
 export function copyValue(g: Guide, k: string) {
   const drug = drugRow(k);
   if (drug) return g.rows[drug.key]?.find((r) => r.id === drug.id);
-  if (k === 'plan')
-    return { plan: g.plan, steps: g.steps.map(({ label, tooth, wait }) => ({ label, tooth, wait })) };
   const group = detailKey(k);
   if (group && g.rows[group]?.length) return { value: g.fields[k], rows: g.rows[group] };
   if (k === 'comorbidities' && g.fields.comorbidityOther)
@@ -107,13 +103,12 @@ export function copyAllowed(k: string) {
   return (
     !!drugRow(k) ||
     transferable.includes(k) ||
-    k === 'plan' ||
     (k.startsWith('tooth') && fdi.includes(k.slice(5)))
   );
 }
 export function hasValue(g: Guide, k: string) {
   if (drugRow(k)) return !!copyValue(g, k);
-  if (k === 'plan') return !!(g.plan.trim() || g.steps.length);
+  if (k === 'plan') return false;
   if (k.startsWith('tooth')) return !!g.teeth[k.slice(5)];
   const group = detailKey(k);
   if (group && g.rows[group]?.length) return true;
@@ -121,6 +116,7 @@ export function hasValue(g: Guide, k: string) {
   return !!g.fields[k]?.trim() || (k === 'smoker' && !!g.smoking.length);
 }
 export function eligibleCopyTarget(g: Guide, k: string) {
+  if (k === 'plan') return false;
   if (k === 'drug') return g.fields.anticoagulant === 'Igen';
   if (k === 'amount') return ['Alkalmanként', 'Hetente', 'Naponta'].includes(g.fields.alcohol);
   if (k === 'quit') return g.fields.smoker === 'Leszokott';
@@ -139,10 +135,6 @@ export function copyItem(current: Guide, previous: Guide, source: string, k: str
       ...(next.rows[drug.key] ?? []),
       { ...previous.rows[drug.key].find((x) => x.id === drug.id)! },
     ];
-  } else if (k === 'plan') {
-    next.plan = previous.plan;
-    next.steps = previous.steps.map((s) => ({ ...s, id: crypto.randomUUID(), prosthesisId: null }));
-    next.planAccepted = false;
   } else if (k.startsWith('tooth')) {
     const n = k.slice(5),
       t = previous.teeth[n];
@@ -162,16 +154,12 @@ export function copyItem(current: Guide, previous: Guide, source: string, k: str
 }
 export function decide(g: Guide, k: string, decision: Guide['copies'][string]['decision']) {
   const next = structuredClone(g);
-  if (!next.copies[k]) return next;
+  if (k === 'plan' || !next.copies[k]) return next;
   next.copies[k].decision = decision;
   if (decision === 'skipped') {
     const drug = drugRow(k);
     if (drug) next.rows[drug.key] = next.rows[drug.key]?.filter((x) => x.id !== drug.id) ?? [];
-    else if (k === 'plan') {
-      next.steps = [];
-      next.plan = '';
-      next.planAccepted = false;
-    } else if (k.startsWith('tooth')) delete next.teeth[k.slice(5)];
+    else if (k.startsWith('tooth')) delete next.teeth[k.slice(5)];
     else {
       delete next.fields[k];
       const group = detailKey(k);
@@ -262,7 +250,4 @@ export function asContent(
   if (g.kind !== 'full' && !hasDentalData(dental)) delete result.dental;
   else result.dental = dental;
   return result;
-}
-export function narrative(g: Guide) {
-  return g.plan.trim() || planSummary(g);
 }

@@ -27,24 +27,27 @@ beforeEach(() => vi.setSystemTime(new Date('2027-01-10T00:00:00Z')));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('Chart appointment history', () => {
-  it('uses the patient form episode selector without submitting edits or loading a booking workflow', async () => {
-    const read = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({
-      users: [], institutions: [], quoteRequests: [], treatmentTypes: [], matches: [], episodes,
-      appointments: [future, { ...future, id: 'later', episodeId: 'lower', stepLabel: 'Átadás' }],
+  it('links from the old chart section to the selected episode without mounting a second appointment editor', async () => {
+    const read = vi.fn(async (_url: string) => Response.json({
+      users: [], institutions: [], quoteRequests: [], matches: [],
     }));
     vi.stubGlobal('fetch', read);
     const onSave = vi.fn();
     const patient = patientSchema.parse({ id: 'patient', nev: 'Minta' });
-    render(<PatientForm patient={patient} episodeId="upper" onSave={onSave} onCancel={vi.fn()} showOnlySections={['idopont']} />);
+    const form = (episodeId: string | null) => (
+      <PatientForm patient={patient} episodeId={episodeId} onSave={onSave} onCancel={vi.fn()} showOnlySections={['idopont']} />
+    );
+    const { rerender } = render(form('upper'));
+    const planner = () => screen.getByRole('link', { name: 'Kezeléstervező' });
     expect(await screen.findByRole('link', { name: 'Kezeléstervező' })).toHaveAttribute('href', '/patients/patient/planner?episodeId=upper');
-    fireEvent.click(await screen.findByRole('button', { name: /Vázpróba/ }));
-    expect(screen.queryByText('Átadás')).toBeNull();
-    fireEvent.change(screen.getByLabelText('Ellátási epizód kiválasztása'), { target: { value: 'lower' } });
-    expect(await screen.findByText('Átadás')).toBeInTheDocument();
-    expect(screen.queryByText('Vázpróba')).toBeNull();
+    rerender(form('lower'));
+    expect(planner()).toHaveAttribute('href', '/patients/patient/planner?episodeId=lower');
+    rerender(form(null));
+    expect(planner()).toHaveAttribute('href', '/patients/patient/planner');
+    expect(screen.queryByLabelText('Ellátási epizód kiválasztása')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Beteg frissítése' })).toBeNull();
     expect(onSave).not.toHaveBeenCalled();
-    expect(read.mock.calls.some(([url]) => url.includes('time-slots') || url.includes('slots-for-booking'))).toBe(false);
-    expect(read.mock.calls.filter(([url]) => url.startsWith('/api/appointments')).every(([, init]) => (init?.method ?? 'GET') === 'GET')).toBe(true);
+    expect(read.mock.calls.some(([url]) => /appointments|episodes|time-slots|slots-for-booking|treatment-types/.test(url))).toBe(false);
   });
 
   it('filters by episode and status, shows day-only history and offers only the selected planner', async () => {

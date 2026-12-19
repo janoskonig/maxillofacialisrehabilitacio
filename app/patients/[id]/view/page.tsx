@@ -60,8 +60,7 @@ const LEGACY_TAB_MAP: Record<string, TabType> = {
 };
 
 /**
- * A régi „Kezelési terv & időpont" fül tartalma a /patients/[id]/stages hub-ra
- * költözött — az ide mutató deep-linkeket oda irányítjuk át.
+ * A régi hivatkozások is a kijelölt kezeléshez tartozó felületre visznek.
  */
 const STAGES_REDIRECT_TABS = new Set(['idopont', 'terv_idopont', 'stadiumok', 'aftercare']);
 const STAGES_REDIRECT_SECTIONS = new Set(['section-idopont', 'section-stadium']);
@@ -191,8 +190,10 @@ function PatientView() {
       if (searchParams.get('rebookEpisode')) {
         const rebook = new URLSearchParams({episodeId: searchParams.get('rebookEpisode')!});
         const step = searchParams.get('rebookStep');
-        if (step) rebook.set('rebookStep', step);
-        router.replace(`/patients/${patientId}/episodes?${rebook}#kezelesi-alkalmak`);
+        const phase = searchParams.get('rebookPhase');
+        if (phase) rebook.set('workPhaseId', phase);
+        else if (step) rebook.set('stepCode', step);
+        router.replace(`/patients/${patientId}/planner?${rebook}`);
       } else router.replace(treatmentHref);
       return;
     }
@@ -203,8 +204,15 @@ function PatientView() {
       const canOpenHub =
         userRole === 'admin' || userRole === 'beutalo_orvos' || userRole === 'fogpótlástanász';
       if (canOpenHub) {
-        const target = treatmentWorkspaceHref(patientId, episodeContextId);
-        router.replace(tabParam === 'aftercare' ? target + '#gondozas' : target);
+        if (tabParam === 'aftercare' || tabParam === 'stadiumok' || hash === 'section-stadium') {
+          const target = treatmentWorkspaceHref(patientId, episodeContextId);
+          router.replace(tabParam === 'aftercare' ? target + '#gondozas' : target);
+        } else {
+          const query = new URLSearchParams({ appointments: '1' });
+          if (episodeContextId) query.set('episodeId', episodeContextId);
+          if (appointmentId) query.set('statusAppointmentId', appointmentId);
+          router.replace('/patients/' + encodeURIComponent(patientId) + '/planner?' + query);
+        }
         return;
       }
     }
@@ -327,9 +335,8 @@ function PatientView() {
   const dashboard = activeTab === 'attekintes';
   const canPlan = isSchedulingRole && !patient.halalDatum && !selectedAppointment;
   const openScheduling = isSchedulingRole ? (episodeId?: string, workPhaseId?: string | null) => {
-    if (!canPlan || !episodeId) return navigate(treatmentHref);
-    return navigate(workPhaseId ? treatmentPlannerHref(patientId, episodeId, workPhaseId)
-      : episodeOverviewHref(patientId, episodeId));
+    if (patient.halalDatum) return navigate(treatmentHref);
+    return navigate(treatmentPlannerHref(patientId, episodeId || episodeContextId, workPhaseId));
   } : undefined;
 
   const focusChart = dashboard && loadedTabs.has('attekintes') && isSchedulingRole && !authenticatedUser.restrictedView && !selectedAppointment;
@@ -348,7 +355,7 @@ function PatientView() {
         episodeId={episodeContextId}
         onImpersonate={userRole === 'admin' ? handleImpersonate : undefined}
         onEditDetails={userRole === 'technikus' && activeTab === 'attekintes' ? undefined : () => handleTabChange('torzsadatok')}
-        onOpenPlan={isSchedulingRole ? () => navigate(treatmentHref + '#kezelesi-terv') : undefined}
+        onOpenPlan={isSchedulingRole ? () => navigate(episodeOverviewHref(patientId, episodeContextId, 'plan')) : undefined}
         canAssignDoctor={!authenticatedUser.restrictedView && (userRole === 'admin' || userRole === 'fogpótlástanász')}
         onGoToScheduling={openScheduling}
       />

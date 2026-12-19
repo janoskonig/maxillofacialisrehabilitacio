@@ -14,7 +14,7 @@ const data: AftercareWorkspace = { patientName: 'Test', deceased: false, episode
 it('links to the selected episode in Treatment Flow without offering to book or change appointment status', () => {
   const workspace = { ...data, appointments: [], prostheses: [{ ...p, deliveryDate: null, deliveryAppointmentId: null }] };
   render(<PatientAftercare patientId="patient" selectedEpisodeId="episode" embedded workspace={workspace} />);
-  const planner = '/patients/patient/planner?episodeId=episode';
+  const planner = '/patients/patient/planner?episodeId=episode&appointments=1';
   expect(screen.getByRole('link', { name: 'Treatment Flow · Időpontok' }).getAttribute('href')).toBe(planner);
   fireEvent.click(screen.getByRole('button', { name: 'Felső obturátor · Átadás rögzítése' }));
   expect(screen.getByRole('link', { name: 'Időpontok megtekintése a Treatment Flow-ban' }).getAttribute('href')).toBe(planner);

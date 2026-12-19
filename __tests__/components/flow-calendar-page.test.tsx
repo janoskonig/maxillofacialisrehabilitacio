@@ -43,7 +43,7 @@ it('opens a saved calendar link on the correct visit, preserves chart context an
   expect(detail.getByRole('link', { name: 'Betegkarton megnyitása' })).toHaveAttribute('href', '/patients/patient/view?appointmentId=visit&episodeId=ep');
   expect(detail.getByRole('link', { name: 'Kezelési terv' })).toHaveAttribute('href', '/patients/patient/planner?episodeId=ep&workPhaseId=phase');
   expect(screen.getByRole('button', { name: 'Új időpont' })).toBeInTheDocument();
-  expect(detail.getByRole('link', { name: 'Időpont kezelése' })).toHaveAttribute('href', '/patients/patient/stages?episodeId=ep&statusAppointmentId=visit#gyors-foglalas');
+  expect(detail.getByRole('link', { name: 'Időpont kezelése' })).toHaveAttribute('href', '/patients/patient/planner?episodeId=ep&appointments=1&statusAppointmentId=visit');
   expect(read.mock.calls.some(([url]) => url.includes('startDate=2027-01-15&endDate=2027-01-16'))).toBe(true);
   expect(read.mock.calls.every(([, options]) => (options.method ?? 'GET') === 'GET')).toBe(true);
   fireEvent.click(detail.getByRole('button', { name: 'Bezárás' }));

@@ -6,7 +6,8 @@ import type { ClinicalWorkspace } from '@/lib/prosthesis-lifecycle/service';
 export const EPISODE_TRIGGER_LABELS:Record<string,string>={recidiva:'Recidíva',fogelvesztes:'Fogelvesztés',potlasvesztes:'Pótlásvesztés',kontrollbol_uj_panasz:'Kontroll során észlelt új panasz',egyeb:'Egyéb'};
 export function episodeOverviewHref(patientId:string,episodeId?:string|null,section?:'plan'|'financing'){
   const query=new URLSearchParams();if(episodeId)query.set('episodeId',episodeId);
-  return `/patients/${patientId}/episodes${query.size?`?${query}`:''}${section==='financing'?'#finanszirozas':section==='plan'?'#kezelesi-terv':''}`;
+  if (section) query.set('section', section === 'plan' ? 'clinical' : 'financing');
+  return `/patients/${encodeURIComponent(patientId)}/${section ? 'planner' : 'episodes'}${query.size ? '?' + query : ''}`;
 }
 export function episodeAnamnesisHref(patientId:string,episodeId?:string|null,clinicalReviewId?:string|null){
   const query=new URLSearchParams();if(episodeId)query.set('episodeId',episodeId);

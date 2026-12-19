@@ -1,4 +1,5 @@
 import { closureGoals, closureOutcome } from './closure';
+import { editablePhase } from './flow';
 import { canAddDevice } from '@/lib/prosthesis-types';
 import { createHash, randomUUID } from 'crypto';
 import type { PoolClient } from 'pg';
@@ -75,7 +76,8 @@ async function append(db:Db, patientId:string, actor:string, c:ClinicalCommand, 
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14)`,
   [id,patientId,context.episodeId??null,context.prosthesisId??null,kind,c.occurredOn,c.occurredAt,c.precision,c.source,c.note,
     JSON.stringify({ command:c, entityId, ...context.extra }),actor,c.requestKey,c.supersedesId??null]);
-  return { id:entityId, eventId:id };
+  return { id:entityId, eventId:id,
+    ...((c.action === 'repair' || c.action === 'remake') && { episodeId: context.episodeId }) };
 }
 async function insertDevice(db:Db, patientId:string, actor:string, c:Extract<ClinicalCommand,{action:'register'|'review_mapping'}>) {
   if (c.episodeId) await episode(db,patientId,c.episodeId);
@@ -197,12 +199,15 @@ export async function executeClinicalCommand(patientId:string, actor:string, c:C
     const patient=await one(db,'SELECT id,halal_datum FROM patients WHERE id=$1 FOR UPDATE',[patientId]);
     if (patient.halal_datum && c.occurredOn>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Budapest'}).format(new Date(patient.halal_datum))) fail('A klinikai esemény nem lehet a halálozás után');
     await db.query("SELECT set_config('app.aftercare_actor',$1,true)",[actor]);
-    const retry=await db.query('SELECT id,payload FROM prosthesis_clinical_events WHERE patient_id=$1 AND request_key=$2',[patientId,c.requestKey]);
+    const retry=await db.query('SELECT id,payload,episode_id FROM prosthesis_clinical_events WHERE patient_id=$1 AND request_key=$2',[patientId,c.requestKey]);
     if (retry.rows.length) {
       if (canonical(retry.rows[0].payload.command)!==canonical(c)) fail('Az ismétlési kulcs más tartalomhoz tartozik');
       await db.query('COMMIT');
-      return { id:retry.rows[0].payload.entityId, eventId:retry.rows[0].id };
+      return { id:retry.rows[0].payload.entityId, eventId:retry.rows[0].id,
+        ...((c.action === 'repair' || c.action === 'remake') && { episodeId: retry.rows[0].episode_id }) };
     }
+    if (patient.halal_datum && ((c.action === 'register' && c.origin === 'local') || c.action === 'work' || c.action === 'set_goal'))
+      fail('Lezárt ellátáshoz nem készíthető új terv.');
     const result=await perform(db,patientId,actor,c);
     await db.query('COMMIT');
     return result;
@@ -406,6 +411,17 @@ async function assertRepairOpen(db:Db, repair:any, day:string,closing=false) {
   const done=await db.query(`SELECT id,occurred_on::text AS day FROM prosthesis_active_events WHERE patient_id=$1 AND kind IN ('repair_completed','remake_decided') AND payload->'command'->>'repairCaseId'=$2`,[repair.patient_id,repair.id]);
   if (done.rows.some(e=>closing||e.day<day)) fail('A javítási ügy ezen a klinikai napon már lezárt');
 }
+// A visit can be booked once for several phases. A sibling may hold the
+// appointment reference, including records that predate episode_visits.
+const visitBooked = `EXISTS (
+  SELECT 1 FROM episode_visits v WHERE v.id=w.visit_id AND (
+    to_jsonb(v)->>'appointment_id' IS NOT NULL OR EXISTS (
+      SELECT 1 FROM episode_work_phases sibling WHERE sibling.visit_id=v.id AND
+        (sibling.appointment_id IS NOT NULL OR sibling.status IN ('scheduled','completed'))
+    )
+  )
+)`;
+
 async function saveWork(db:PoolClient,patientId:string,actor:string,c:Extract<ClinicalCommand,{action:'work'}>) {
   if(c.repairCaseId)return saveRepairWork(db,patientId,actor,c);
   const episodeId=c.episodeId??fail('Elkészítési epizód szükséges');
@@ -416,8 +432,10 @@ async function saveWork(db:PoolClient,patientId:string,actor:string,c:Extract<Cl
   }
   let id=c.workPhaseId;
   if (id) {
-    const w=await one(db,'SELECT * FROM episode_work_phases WHERE id=$1 AND episode_id=$2',[id,c.episodeId]);
+    const w=await one(db,`SELECT w.*, ${visitBooked} AS visit_booked FROM episode_work_phases w
+      WHERE w.id=$1 AND w.episode_id=$2 FOR UPDATE OF w`,[id,c.episodeId]);
     if (w.status==='completed') fail('Teljesített munka kapcsolatai nem írhatók át');
+    if (!editablePhase(w)) fail('Foglalt vagy lezárt munkafázis kapcsolatai nem írhatók át.');
     await db.query('UPDATE episode_work_phases SET clinical_scope=$2,repair_case_id=$3 WHERE id=$1',[id,c.scope,c.repairCaseId??null]);
     await db.query('DELETE FROM work_phase_prostheses WHERE work_phase_id=$1',[id]);
     await db.query('DELETE FROM clinical_work_dependencies WHERE work_phase_id=$1',[id]);
@@ -437,6 +455,9 @@ async function saveWork(db:PoolClient,patientId:string,actor:string,c:Extract<Cl
   if (c.pathwayId) {
     if (c.prosthesisIds.length!==1) fail('Sablonhoz egy konkrét fogpótlást válasszon');
     await one(db,'SELECT id FROM episode_pathways WHERE id=$1 AND episode_id=$2',[c.pathwayId,c.episodeId]);
+    const linked = await db.query(`SELECT w.*, ${visitBooked} AS visit_booked FROM episode_work_phases w
+      WHERE w.source_episode_pathway_id=$1 FOR UPDATE OF w`,[c.pathwayId]);
+    if (linked.rows.some(w => !editablePhase(w))) fail('Foglalt vagy lezárt munkafázist tartalmazó sablon nem módosítható.');
     await db.query(`UPDATE episode_pathways SET prosthesis_id=$2,prosthesis_goal_id=(SELECT goal_id FROM work_phase_prostheses WHERE work_phase_id=$3 AND prosthesis_id=$2) WHERE id=$1`,[c.pathwayId,c.prosthesisIds[0],id]);
     await db.query(`INSERT INTO work_phase_prostheses(work_phase_id,prosthesis_id,goal_id)
       SELECT w.id,$2,(SELECT goal_id FROM work_phase_prostheses WHERE work_phase_id=$3 AND prosthesis_id=$2)
@@ -479,7 +500,7 @@ export async function loadClinicalWorkspace(patientId:string, db:Db=getDbPool())
     db.query(`SELECT p.*,e.occurred_on::text,e.recorded_at FROM prosthesis_plan_versions p JOIN prosthesis_active_events e ON e.id=p.event_id
       WHERE p.patient_id=$1 ORDER BY e.recorded_at DESC,p.version DESC`,[patientId]),
     db.query('SELECT * FROM prosthesis_repair_cases WHERE patient_id=$1',[patientId]),
-    db.query(`SELECT w.*,COALESCE((SELECT jsonb_agg(prosthesis_id) FROM work_phase_prostheses WHERE work_phase_id=w.id),'[]') AS prosthesis_ids,
+    db.query(`SELECT w.*,${visitBooked} AS visit_booked,COALESCE((SELECT jsonb_agg(prosthesis_id) FROM work_phase_prostheses WHERE work_phase_id=w.id),'[]') AS prosthesis_ids,
       COALESCE((SELECT jsonb_agg(requires_phase_id) FROM clinical_work_dependencies WHERE work_phase_id=w.id),'[]') AS requires_phase_ids
       FROM episode_work_phases w JOIN patient_episodes e ON e.id=w.episode_id WHERE e.patient_id=$1 ORDER BY w.episode_id,w.seq,w.id`,[patientId]),
     db.query(`SELECT t.*,t.due_on::text,a.appointment_status,e.occurred_on::text AS source_day,

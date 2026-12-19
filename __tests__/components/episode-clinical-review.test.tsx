@@ -4,7 +4,7 @@ import { EpisodeClinicalReviewPanel } from '@/components/episode-overview/Episod
 import { clinicalTemplate,type EpisodeClinicalReview,type EpisodeClinicalWorkspace } from '@/lib/episode-clinical/model';
 const mocks=vi.hoisted(()=>({saved:vi.fn(),state:vi.fn(),confirm:vi.fn(async()=>true)}));
 vi.mock('@/contexts/ToastContext',()=>({useToast:()=>({confirm:mocks.confirm,showToast:vi.fn()})}));
-vi.mock('next/link',()=>({default:({children,...props}:any)=><a {...props}>{children}</a>}));
+vi.mock('next/link',()=>({default:({children,prefetch:_prefetch,...props}:any)=><a {...props}>{children}</a>}));
 vi.mock('@/components/patient-form/DefectRaster',()=>({DefectRaster:()=>null}));
 const patientId=crypto.randomUUID(),episodeId=crypto.randomUUID();
 const content=clinicalTemplate({nev:'Előzményből származó név'},'traumás sérülés');
@@ -28,6 +28,9 @@ describe('Episode clinical review workflow',()=>{
     for(const procedure of ['Reszekció','Újabb rekonstrukció']){fireEvent.click(screen.getByRole('button',{name:'Újabb műtét megadása'}));const group=screen.getAllByRole('group',{name:/^\d\. műtét$/}).at(-1)!;fireEvent.change(within(group).getByLabelText('Műtét megnevezése / leírása'),{target:{value:procedure}});fireEvent.change(within(group).getByLabelText('Műtéti adat forrása'),{target:{value:'Zárójelentés'}});}
     fireEvent.change(screen.getByLabelText('Adatfelvétel tényleges napja'),{target:{value:'2026-09-10'}});fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByRole('button',{name:'Vizsgálat mentése'}));
     await waitFor(()=>expect(mocks.saved).toHaveBeenCalledOnce());const call=fetch.mock.calls.find(c=>c[1]?.method==='POST')!;const command=JSON.parse(call[1]!.body as string);
+    expect(screen.getByText('Tovább a Treatment Flow-ba').getAttribute('href')).toBe(
+      '/patients/' + patientId + '/planner?episodeId=' + episodeId,
+    );
     expect(command.effectiveOn).toBe('2026-09-10');expect(command.content.surgeries).toHaveLength(2);expect(new Set(command.content.surgeries.map((s:any)=>s.id)).size).toBe(2);expect(command.content.surgeries.every((s:any)=>s.occurredOn===null)).toBe(true);expect(command.reviewed).toBe(true);
   });
   it('shows the selected historical observation and carries its exact identity into the document link',async()=>{

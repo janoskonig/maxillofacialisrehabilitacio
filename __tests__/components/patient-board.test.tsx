@@ -52,7 +52,7 @@ describe('Betegkarton nyitóoldal', () => {
   it('csak a beteg adatait és a kiválasztott kezelés érvényes foglalását emeli ki', async () => {
     show();
     const card = within(screen.getByRole('region', {name: 'Kezelési terv és következő vizit'}));
-    expect((await card.findByRole('link', {name: /Visszaigazolva/})).getAttribute('href')).toBe('/patients/patient/stages?episodeId=e1&statusAppointmentId=visit#gyors-foglalas');
+    expect((await card.findByRole('link', {name: /Visszaigazolva/})).getAttribute('href')).toBe('/patients/patient/planner?episodeId=e1&appointments=1&statusAppointmentId=visit');
     expect(card.getByText('1 / 2 kész')).toBeTruthy();
     expect(card.getByText('Kihagyva')).toBeTruthy();
     expect(card.getByText('2. fázis').closest('a')?.getAttribute('href')).toBe('/patients/patient/planner?episodeId=e1&workPhaseId=phase-2');

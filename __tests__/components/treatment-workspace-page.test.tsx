@@ -10,7 +10,13 @@ import PatientStagesPage from '@/app/patients/[id]/stages/page';
 const mocks = vi.hoisted(() => ({ router: { push: vi.fn(),replace:vi.fn() }, toast: vi.fn(), confirm: vi.fn(), user: vi.fn(), timeline: [] as TimelineEpisode[] }));
 vi.mock('next/navigation', () => ({ useRouter: () => mocks.router, useParams: () => ({ id: 'patient' }),useSearchParams:()=>new URLSearchParams(window.location.search) }));
 vi.mock('@/components/TreatmentPlanGantt/useTimelineData', () => ({ useTimelineData: () => ({ episodes: mocks.timeline, meta: null, error: null }) }));
-vi.mock('@/components/PatientTreatmentJourney', () => ({ PatientTreatmentJourney: ({ episode }: { episode: TimelineEpisode }) => <div data-testid="journey">{episode.episodeId}</div> }));
+vi.mock('@/components/PatientTreatmentJourney', () => ({
+  PatientTreatmentJourney: ({episode,onOpenStep}: {episode:TimelineEpisode; onOpenStep:(step:object)=>void}) => <div data-testid="journey">{episode.episodeId}
+    <button onClick={()=>onOpenStep({workPhaseId:'phase',status:'planned'})}>Tervezett lépés</button>
+    <button onClick={()=>onOpenStep({appointmentId:'visit',stepCode:'care:visit',status:'booked'})}>Foglalt kontroll</button>
+    <button onClick={()=>onOpenStep({appointmentId:'visit',stepCode:'care:visit',status:'completed'})}>Lezajlott kontroll</button>
+  </div>
+}));
 vi.mock('@/components/aftercare/PatientAftercare', () => ({ PatientAftercare: ({ selectedEpisodeId, initialAppointmentId }: { selectedEpisodeId: string; initialAppointmentId?: string }) => <div data-testid="aftercare">{selectedEpisodeId}:{initialAppointmentId}</div> }));
 vi.mock('@/components/prosthesis-lifecycle/ProsthesisLifecycle',()=>({ProsthesisLifecycle:({selectedEpisodeId,initialAppointmentId,onStateChange,onOpenLegacyVisit}:any)=><div data-testid="prostheses">{selectedEpisodeId}:{initialAppointmentId}<button onClick={()=>onStateChange({dirty:true,saving:false})}>Nem mentett fogpótlás</button><button onClick={()=>onOpenLegacyVisit('legacy-visit')}>Korábbi vizit megnyitása</button></div>}));
 vi.mock('@/lib/auth', () => ({ getCurrentUser: mocks.user }));
@@ -62,18 +68,19 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); window.h
 
 describe('Treatment plan and appointments page', () => {
   it('opens appliances within the treatment workspace and preserves the episode in the URL',async()=>{
-    await setup();await screen.findByTestId('plan');
+    await setup();await screen.findByTestId('journey');
     await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Fogpótlások'}));});
     expect(screen.getByTestId('prostheses')).toHaveTextContent('upper:');expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
     expect(new URLSearchParams(window.location.search).get('episodeId')).toBe('upper');expect(new URLSearchParams(window.location.search).get('view')).toBe('prostheses');
     fireEvent.click(screen.getByRole('button',{name:'Nem mentett fogpótlás'}));mocks.confirm.mockResolvedValue(false);
-    await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Kezelési alkalmak'}));});
+    await act(async()=>{fireEvent.click(screen.getByRole('link',{name:'Kezeléstervező'}));});
     expect(screen.getByTestId('prostheses')).toBeInTheDocument();expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
+    expect(mocks.router.push).not.toHaveBeenCalled();
     await act(async()=>{fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'),{target:{value:'lower'}});});
     expect(screen.getByTestId('prostheses')).toHaveTextContent('upper:');
     mocks.confirm.mockResolvedValue(true);
     await act(async()=>{fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'),{target:{value:'lower'}});});
-    expect(screen.getByTestId('plan')).toHaveTextContent('lower:workspace');
+    expect(screen.getByTestId('journey')).toHaveTextContent('lower');
   });
   it('preserves a prosthesis visit link without switching to the legacy care form',async()=>{
     window.history.replaceState(null,'','/?episodeId=lower&view=prostheses&appointmentId=clinical-visit');
@@ -88,27 +95,38 @@ describe('Treatment plan and appointments page', () => {
   });
   it('loads the daily overview without mounting secondary workflows', async () => {
     await setup();
-    expect(await screen.findByTestId('plan')).toHaveTextContent('upper:workspace');
+    expect(await screen.findByTestId('journey')).toHaveTextContent('upper');
     for (const id of ['appointments', 'recall', 'stage', 'tasks', 'timeline']) expect(screen.queryByTestId(id)).not.toBeInTheDocument();
     expect(screen.queryByText(/Fogalomtár/)).not.toBeInTheDocument();
   });
 
   it('keeps plan, booking and follow-up on the selected active episode', async () => {
     await setup();
-    await screen.findByTestId('plan');
+    await screen.findByTestId('journey');
     await act(async () => { fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'), { target: { value: 'lower' } }); });
-    expect(screen.getByTestId('plan')).toHaveTextContent('lower:workspace');
+    expect(screen.getByTestId('journey')).toHaveTextContent('lower');
     expect(screen.getByTestId('obstacles')).toHaveTextContent('lower');
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Státusz megnyitása' })); });
-    expect(screen.getByTestId('appointments')).toHaveTextContent('lower');
+    expect(screen.getByRole('link',{name:/Időpontok és előzmények/})).toHaveAttribute('href','/patients/patient/planner?episodeId=lower&appointments=1');
+    expect(screen.queryByTestId('appointments')).toBeNull();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Kontroll és visszarendelés' })); });
     expect(screen.getByTestId('recall')).toHaveTextContent('lower');
+  });
+
+  it('opens planned work and future visits in Treatment Flow but completed controls in aftercare', async () => {
+    await setup({ appointments:[{id:'visit',episodeId:'upper',startTime:'2026-10-01T10:00:00Z',occurredOn:'2026-10-01',appointmentStatus:'completed',clinician:'Doctor'}] });
+    await act(async()=>fireEvent.click(screen.getByText('Tervezett lépés')));
+    expect(mocks.router.push).toHaveBeenLastCalledWith('/patients/patient/planner?episodeId=upper&workPhaseId=phase');
+    await act(async()=>fireEvent.click(screen.getByText('Foglalt kontroll')));
+    expect(mocks.router.push).toHaveBeenLastCalledWith('/patients/patient/planner?episodeId=upper&appointments=1&statusAppointmentId=visit');
+    await act(async()=>fireEvent.click(screen.getByText('Lezajlott kontroll')));
+    expect(screen.getByTestId('aftercare')).toHaveTextContent('upper:visit');
+    expect(mocks.router.push).toHaveBeenCalledTimes(2);
   });
 
   it('opens booking for existing profile deep links', async () => {
     window.history.replaceState(null, '', '/#gyors-foglalas');
     await setup();
-    expect(await screen.findByTestId('appointments')).toBeInTheDocument();
+    expect(mocks.router.replace).toHaveBeenCalledWith('/patients/patient/planner?episodeId=upper&appointments=1');
   });
 
   it.each([0, 1, 2])('keeps a standalone calendar link in full history with %i episodes after an edit', async count => {
@@ -117,27 +135,24 @@ describe('Treatment plan and appointments page', () => {
       episodes: ['upper', 'lower'].slice(0, count).map(id => ({ id, caseTitle: id, status: 'open' })),
       appointments: [{ id: 'standalone', episodeId: null, startTime: '2027-01-21T10:00:00Z', occurredOn: '2027-01-21', appointmentStatus: null, clinician: 'Doctor' }],
     });
-    const panel = await screen.findByTestId('appointments');
-    expect(panel).toHaveAttribute('data-can-plan', 'true');
-    fireEvent.click(screen.getByRole('button', { name: 'standalone' }));
+    expect(mocks.router.replace).toHaveBeenCalledWith('/patients/patient/planner?appointments=1&statusAppointmentId=standalone');
     vi.mocked(fetch).mockClear();
     await act(async () => { window.dispatchEvent(new CustomEvent('treatment-flow:changed', { detail: { patientId: 'patient', episodeId: null } })); });
     expect(fetch).toHaveBeenCalledWith('/api/patients/patient/aftercare', expect.anything());
     expect(fetch).toHaveBeenCalledWith('/api/patients/patient/episodes', expect.anything());
-    expect(screen.getByTestId('appointments')).toBe(panel);
-    expect(panel).toHaveAttribute('data-episode', '');
+    expect(screen.queryByTestId('appointments')).toBeNull();
     expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
     if (count) {
       fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'), { target: { value: 'upper' } });
-      expect(screen.getByTestId('plan')).toHaveTextContent('upper');
+      expect(screen.getByTestId('journey')).toHaveTextContent('upper');
     }
   });
 
   it.each([0, 2])('allows patient history with %i episodes without auto-selecting a plan', async count => {
     window.history.replaceState(null, '', '/?view=plan#gyors-foglalas');
     await setup({ episodes: ['upper', 'lower'].slice(0, count).map(id => ({ id, caseTitle: id, status: 'open' })) });
-    expect(await screen.findByTestId('appointments')).toHaveAttribute('data-episode', '');
-    expect(screen.getByTestId('appointments')).toHaveAttribute('data-can-plan', 'true');
+    expect(mocks.router.replace).toHaveBeenCalledWith('/patients/patient/planner?appointments=1');
+    expect(screen.queryByTestId('appointments')).toBeNull();
     expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
   });
 
@@ -152,15 +167,15 @@ describe('Treatment plan and appointments page', () => {
     window.history.replaceState(null, '', '/?episodeId=lower#akadalyok');
     await setup();
     expect(await screen.findByTestId('obstacles')).toHaveTextContent('lower');
-    expect(screen.getByTestId('plan')).toHaveTextContent('lower:workspace');
+    expect(screen.getByTestId('journey')).toHaveTextContent('lower');
   });
 
   it('opens stage changes for an assigned patient group and keeps the selected episode', async () => {
     await setup();
-    await screen.findByTestId('plan');
+    await screen.findByTestId('journey');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stádium módosítása' })); });
     expect(screen.getByTestId('stage')).toHaveTextContent('upper');
-    expect(screen.getByRole('link',{name:'Kezelési terv megnyitása'}).getAttribute('href')).toBe('/patients/patient/episodes?episodeId=upper');
+    expect(screen.getByRole('link',{name:'Kezelés összefoglalója'}).getAttribute('href')).toBe('/patients/patient/episodes?episodeId=upper');
     expect(screen.queryByTestId('new-episode')).not.toBeInTheDocument();
   });
 
@@ -186,8 +201,7 @@ describe('Stage-aware daily view', () => {
     expect(screen.getByTestId('aftercare')).toHaveTextContent('upper');
     expect(screen.getByTestId('journey')).toHaveTextContent('upper');
     expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Kezelési alkalmak' })); });
-    expect(screen.getByTestId('plan')).toBeInTheDocument();
+    expect(screen.getByRole('link',{name:'Kezeléstervező'})).toHaveAttribute('href','/patients/patient/planner?episodeId=upper');
   });
   it('switches after actual delivery even before the stage is updated', async () => {
     await setup({ prostheses: [prosthesis()] });
@@ -195,7 +209,7 @@ describe('Stage-aware daily view', () => {
   });
   it('keeps both workflows available when one prosthesis is still being constructed', async () => {
     await setup({ prostheses: [prosthesis(), prosthesis({ id: 'p2', deliveryDate: null })], pendingWork: true });
-    expect(screen.getByTestId('plan')).toBeInTheDocument();
+    expect(screen.getByRole('link',{name:'Kezeléstervező'})).toHaveAttribute('href','/patients/patient/planner?episodeId=upper');
     expect(screen.getByText('Készítés és gondozás párhuzamosan')).toBeInTheDocument();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Gondozás / igazítás' })); });
     expect(screen.getByTestId('aftercare')).toHaveTextContent('upper');
@@ -218,9 +232,9 @@ describe('Stage-aware daily view', () => {
     window.history.replaceState(null, '', '/?episodeId=closed&view=aftercare');
     await setup({ stage: 'STAGE_7', episodes: [{ id: 'closed', caseTitle: 'Korábbi fogpótlás', status: 'closed' }] });
     expect(screen.getByTestId('aftercare')).toHaveTextContent('closed');
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Kezelési alkalmak' })); });
+    expect(screen.queryByRole('link',{name:'Kezeléstervező'})).toBeNull();
     expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
-    expect(screen.getByText(/Lezárt kezelés ·/)).toBeInTheDocument();
+    expect(screen.getByRole('link',{name:'Kezelés összefoglalója'})).toHaveAttribute('href','/patients/patient/episodes?episodeId=closed');
   });
 });
 
@@ -241,21 +255,23 @@ it('allows switching between closed episodes for subsequent care', async () => {
   await act(async () => { fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'), { target: { value: 'older' } }); });
   expect(screen.getByTestId('aftercare')).toHaveTextContent('older');
   expect(screen.getByTestId('journey')).toHaveTextContent('older');
-  expect(screen.getByRole('link', { name: 'Kezelési terv megnyitása' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Kezelés összefoglalója' })).toBeInTheDocument();
 });
 
 
-it('keeps the clinical goal editor on the episode page and the work plan on Treatment',async()=>{
+it('shows only the episode summary link and routes all work planning to Treatment Flow',async()=>{
   await setup({stage:'STAGE_2'});
   expect(screen.queryByTestId('clinical-plan')).not.toBeInTheDocument();
-  expect(screen.getByTestId('plan')).toHaveTextContent('upper:workspace');
-  expect(screen.getByRole('link',{name:'Kezelési terv megnyitása'}).getAttribute('href')).toBe('/patients/patient/episodes?episodeId=upper');
+  expect(screen.queryByTestId('plan')).toBeNull();
+  expect(screen.getByRole('link',{name:'Kezeléstervező'})).toHaveAttribute('href','/patients/patient/planner?episodeId=upper');
+  expect(screen.getByTestId('journey')).toHaveTextContent('upper');
+  expect(screen.getByRole('link',{name:'Kezelés összefoglalója'}).getAttribute('href')).toBe('/patients/patient/episodes?episodeId=upper');
 });
 
 it('redirects an old clinical plan link with its exact episode and financing section',async()=>{
   window.history.replaceState(null,'','/?episodeId=lower&plan=1#finanszirozas');
   await setup();
-  expect(mocks.router.replace).toHaveBeenCalledWith('/patients/patient/episodes?episodeId=lower#finanszirozas');
+  expect(mocks.router.replace).toHaveBeenCalledWith('/patients/patient/planner?episodeId=lower&section=financing');
   expect(screen.queryByTestId('clinical-plan')).not.toBeInTheDocument();
 });
 
@@ -264,7 +280,8 @@ it('requires a choice for multiple open treatments and refuses invalid direct li
   await setup();
   expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
   await act(async()=>fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'),{target:{value:'lower'}}));
-  expect(screen.getByTestId('plan')).toHaveTextContent('lower:workspace');
+  expect(screen.getByTestId('journey')).toHaveTextContent('lower');
+  expect(mocks.router.replace).toHaveBeenCalledWith('/patients/patient/planner?episodeId=lower');
   cleanup();
   window.history.replaceState(null,'','/?episodeId=missing');
   await setup();
@@ -279,7 +296,7 @@ it('waits for an explicit choice on a stale episode link even when only one trea
   expect(screen.queryByTestId('appointments')).not.toBeInTheDocument();
   expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
   fireEvent.change(screen.getByRole('combobox', { name: /Kezelés kiválasztása/ }), { target: { value: 'upper' } });
-  expect(screen.getByTestId('plan')).toHaveTextContent('upper');
+  expect(screen.getByTestId('journey')).toHaveTextContent('upper');
   expect(new URLSearchParams(location.search).get('episodeId')).toBe('upper');
 });
 

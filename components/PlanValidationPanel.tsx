@@ -186,7 +186,7 @@ export function PlanValidationPanel({ episodeId, patientId, signature, canEdit =
             </span>
             {patientId && (
               <a
-                href={`/patients/${patientId}/stages?episodeId=${episodeId}#gyors-foglalas`}
+                href={`/patients/${patientId}/planner?episodeId=${episodeId}&appointments=1`}
                 className="shrink-0 inline-flex items-center gap-1 text-sm font-medium text-amber-800 dark:text-amber-300 underline hover:text-amber-900 dark:hover:text-amber-200"
               >
                 Időpontok kezelése →

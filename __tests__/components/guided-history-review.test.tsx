@@ -98,6 +98,25 @@ describe('Vezetett anamnézis összesítése és exportja', () => {
     expect(text()).toContain('Nikkel (Gyanú · Kontakt dermatitis)');
     expect(text()).toContain('2.34 liter tiszta szesz/év');
   });
+  it('a régi terv a mentett leletben megmarad, de nem ajánlja fel átemelésre', () => {
+    const { review } = sample();
+    const archived = newGuide();
+    archived.plan = 'Az akkori terv';
+    archived.steps = [{ id: crypto.randomUUID(), label: 'Fogpróba', tooth: '', wait: '', prosthesisId: null }];
+    const view = render(<Findings historical g={archived} />);
+    expect(view.container.textContent).toContain(archived.plan);
+    expect(view.container.textContent).toContain('Fogpróba');
+    const prior = { ...review, content: { ...review.content, guided: archived } };
+    const guide = newGuide();
+    guide.copies.plan = { source: review.id, decision: 'pending' };
+    for (const step of [1, 2, 3]) {
+      view.rerender(<Transfer p={{ step, guide } as Packet} reviews={[prior]} onChange={() => {}} />);
+      expect(view.container.textContent).toBe('');
+    }
+    view.rerender(<Transfer p={{ step: 1, guide } as Packet} reviews={[prior, { ...review, id: 'r2' }]} onChange={() => {}} />);
+    expect(view.container.textContent).toContain('Penicillin');
+    expect(view.container.textContent).not.toContain(archived.plan);
+  });
   it('az egysoros Excelbe számként kerül az éves mennyiség, minden esemény és az eredeti TNM megmarad', () => {
     const { chart } = sample();
     const book = XLSX.read(patientWorkbook(chart, 'https://test.local'), { type: 'buffer' });

@@ -94,7 +94,14 @@ it.each([
 });
 
 it('opens all profile and referral fields directly and scopes a manual save', async () => {
-  const { leave } = open({ ...original, primerMutetLeirasa: 'Megőrzendő műtét' });
+  // Exercise the real request serializer against the mocked fetch. The schema
+  // re-applies default arrays after validation, before storage narrows the body.
+  const storage = await vi.importActual<typeof import('@/lib/storage')>('@/lib/storage');
+  vi.mocked(savePatient).mockImplementationOnce(storage.savePatient);
+  const { leave } = open({
+    ...original, primerMutetLeirasa: 'Megőrzendő műtét',
+    kezelesiTervFelso: [{ treatmentTypeCode: 'zarolemez', elkeszult: false }],
+  });
   expect(screen.queryByRole('button', {name:'Szerkesztés'})).toBeNull();
   expect(screen.getByLabelText('Név')).toHaveValue('Teszt');
   expect(screen.getByLabelText('Város')).toBeEnabled();
@@ -106,6 +113,14 @@ it('opens all profile and referral fields directly and scopes a manual save', as
   expect(options).toMatchObject({ scope: 'profile-referral', source: 'manual' });
   expect(saved).toMatchObject({ beutaloOrvos: 'Minta Orvos', beutaloIntezmeny: 'Minta Klinika', beutaloIndokolas: 'Korábbi indoklás' });
   expect(saved).not.toHaveProperty('primerMutetLeirasa');
+  const request = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === 'PUT')?.[1];
+  expect(request?.headers).toMatchObject({ 'x-patient-section': 'profile-referral' });
+  const body = JSON.parse(String(request?.body));
+  expect(body).toMatchObject({ beutaloOrvos: 'Minta Orvos', beutaloIndokolas: 'Korábbi indoklás' });
+  for (const field of ['kezelesiTervFelso', 'kezelesiTervAlso', 'kezelesiTervArcotErinto']) {
+    expect(body).not.toHaveProperty(field);
+  }
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/api/treatment-types'))).toBe(false);
   expect(await leave()).toBe(true);
 });
 

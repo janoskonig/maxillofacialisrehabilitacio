@@ -10,8 +10,9 @@ export function appointmentChartHref(visit: { id: string; patientId: string; epi
 export function appointmentManagementHref(visit: { id: string; patientId: string; episodeId?: string | null }) {
   const search = new URLSearchParams();
   if (visit.episodeId) search.set('episodeId', visit.episodeId);
+  search.set('appointments', '1');
   search.set('statusAppointmentId', visit.id);
-  return `/patients/${encodeURIComponent(visit.patientId)}/stages?${search}#gyors-foglalas`;
+  return `/patients/${encodeURIComponent(visit.patientId)}/planner?${search}`;
 }
 
 /** An unsuccessful attempt keeps its history. Start the new booking from the
@@ -22,9 +23,9 @@ export function rebookAppointmentHref(visit: {
 }) {
   if (!visit.episodeId) return appointmentChartHref(visit);
   const search = new URLSearchParams({ episodeId: visit.episodeId });
-  if (visit.workPhaseId) search.set('rebookPhase', visit.workPhaseId);
-  else if (visit.stepCode) search.set('rebookStep', visit.stepCode);
-  return `/patients/${encodeURIComponent(visit.patientId)}/episodes?${search}#kezelesi-alkalmak`;
+  if (visit.workPhaseId) search.set('workPhaseId', visit.workPhaseId);
+  else if (visit.stepCode) search.set('stepCode', visit.stepCode);
+  return `/patients/${encodeURIComponent(visit.patientId)}/planner?${search}`;
 }
 
 export function clinicDay(date: Date) {

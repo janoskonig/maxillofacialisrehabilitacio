@@ -36,6 +36,9 @@ export interface EpisodeStep {
   /** WP-4.2: állcsont-hatókör. */
   jaw: 'felso' | 'also' | 'mindketto' | null;
   /** WP-4.2: fog-hatókör (episode_work_phase_teeth) — fogszámok listája. */
+  clinicalScope?: string;
+  prosthesisIds?: string[];
+  repairCaseId?: string | null;
   teeth: string[];
   /**
    * WP-1.2: az integritás-javítás során elveszett a sor foglalása (a
@@ -191,6 +194,9 @@ export function mapWorkPhaseApiToEpisodeStep(row: Record<string, unknown>): Epis
       row.jaw === 'felso' || row.jaw === 'also' || row.jaw === 'mindketto'
         ? row.jaw
         : null,
+    clinicalScope: typeof row.clinicalScope === 'string' ? row.clinicalScope : undefined,
+    prosthesisIds: Array.isArray(row.prosthesisIds) ? row.prosthesisIds.map(String) : undefined,
+    repairCaseId: typeof row.repairCaseId === 'string' ? row.repairCaseId : null,
     teeth: rawTeeth.map((t) => String(t)),
   };
 }

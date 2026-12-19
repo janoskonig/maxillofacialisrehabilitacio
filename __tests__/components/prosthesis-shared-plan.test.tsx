@@ -13,7 +13,7 @@ it('routes episode planning to its dedicated page without duplicating the plan i
   vi.stubGlobal('fetch',vi.fn().mockResolvedValue(new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}})));
   render(<ProsthesisLifecycle patientId="patient"/>);
   const link=await screen.findByRole('link',{name:'Kezelési terv megnyitása'});
-  expect(link.getAttribute('href')).toBe('/patients/patient/episodes?episodeId=ep');
+  expect(link.getAttribute('href')).toBe('/patients/patient/planner?episodeId=ep&section=clinical');
   expect(screen.queryByRole('button',{name:'Új tervverzió'})).toBeNull();
   expect(screen.queryByRole('button',{name:/^Kezelési tervek$/})).toBeNull();
   expect(screen.queryByText('Korábban mentett klinikai terv')).toBeNull();

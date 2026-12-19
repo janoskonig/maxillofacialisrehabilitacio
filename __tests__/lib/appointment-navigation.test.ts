@@ -10,11 +10,11 @@ describe('daily schedule', () => {
     expect(calendarVisitHref(base)).toBe('/calendar?view=day&date=2026-03-29&appointmentId=a');
   });
 
-  it('opens the visit board with the exact reopened phase, using a step code only for old records', () => {
+  it('opens Treatment Flow with the exact reopened phase, using a step code only for old records', () => {
     expect(rebookAppointmentHref({...base, workPhaseId: 'w', stepCode: 'próba'}))
-      .toBe('/patients/p/episodes?episodeId=e&rebookPhase=w#kezelesi-alkalmak');
+      .toBe('/patients/p/planner?episodeId=e&workPhaseId=w');
     expect(rebookAppointmentHref({...base, stepCode: 'A & B'}))
-      .toBe('/patients/p/episodes?episodeId=e&rebookStep=A+%26+B#kezelesi-alkalmak');
+      .toBe('/patients/p/planner?episodeId=e&stepCode=A+%26+B');
     expect(rebookAppointmentHref({...base, episodeId: null})).toBe('/patients/p/view?appointmentId=a');
   });
 

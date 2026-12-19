@@ -21,7 +21,8 @@ export const EPISODE_PLAN_SELECT=`SELECT pe.id AS "episodeId",pe.patient_id AS "
   FROM patient_episodes pe
   LEFT JOIN treatment_types tt ON tt.id=pe.treatment_type_id
   LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('id',p.id,'jaw',p.jaw,'label',p.label,
-    'positions',p.positions,'role',p.role) ORDER BY CASE p.jaw WHEN 'felso' THEN 0 ELSE 1 END,p.id) AS devices
+    'positions',p.positions,'role',p.role,
+    'assignable',l.purpose='construction' AND p.origin='local' AND NOT p.mapping_review_required AND p.episode_id=pe.id) ORDER BY CASE p.jaw WHEN 'felso' THEN 0 ELSE 1 END,p.id) AS devices
     FROM prosthesis_episode_links l JOIN prostheses p ON p.id=l.prosthesis_id WHERE l.episode_id=pe.id) d ON true
   LEFT JOIN LATERAL (SELECT * FROM prosthesis_plan_versions pv WHERE pv.episode_id=pe.id ORDER BY pv.version DESC LIMIT 1) v ON true
   LEFT JOIN prosthesis_active_events e ON e.id=v.event_id`;

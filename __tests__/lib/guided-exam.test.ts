@@ -22,7 +22,6 @@ function ready() {
   const g = newGuide();
   g.reason = REASON_VALUES[0];
   g.fields = { complaint: 'Pótlás', diagnosis: 'Hiány', anticoagulant: 'Nem ismert', allergy: 'Gyanú' };
-  g.plan = 'Közös terv';
   for (const n of fdi) g.teeth[n] = { status: 'missing', reason: '' };
   return g;
 }
@@ -135,15 +134,26 @@ describe('Ötlépéses vizsgálat', () => {
     g.appointmentId = uid();
     expect(issues(g, [prev])[0].key).toBe('interventions');
   });
-  it('átvett tervhez új lépések és kifejezett jóváhagyás tartozik', () => {
-    const prev = ready();
-    prev.steps.push({ id: uid(), label: 'Lenyomat', wait: '5', prosthesisId: uid(), tooth: '' });
+  it('a klinikai adatfelvételhez sem terv, sem verzió nem kell, és terv nem emelhető át', () => {
     const g = ready();
-    g.plan = '';
-    const next = copyItem(g, prev, uid(), 'plan');
-    expect(next.steps[0].id).not.toBe(prev.steps[0].id);
-    expect(next.steps[0].prosthesisId).toBeNull();
-    expect(issues(next, []).length).toBeGreaterThan(0);
-    expect(issues({ ...decide(next, 'plan', 'confirmed'), planAccepted: true }, [])).toHaveLength(0);
+    const previous = ready();
+    previous.plan = 'Korábbi terv';
+    previous.steps.push({ id: uid(), label: 'Lenyomat', wait: '5', prosthesisId: uid(), tooth: '' });
+    expect(copyItem(g, previous, uid(), 'plan')).toBe(g);
+    const parsed = packetSchema.shape.guide.parse({ ...g, plan: undefined, steps: undefined, planAccepted: undefined });
+    expect(parsed).toMatchObject({ plan: '', steps: [], planAccepted: false });
+    expect(issues(parsed, [])).toEqual([]);
+  });
+
+  it.each(['full', 'control', 'treatment'] as const)('a régi piszkozat tervadatai nem akadályozzák a vizsgálatot · %s', kind => {
+    const g = ready();
+    g.kind = kind;
+    g.fields.changes = 'Javult';
+    g.interventions = [{ id: uid(), procedure: 'Igazítás', result: '', note: '', prosthesisId: null }];
+    g.steps = [{ id: uid(), label: '', wait: '?', prosthesisId: uid(), tooth: '' }];
+    g.copies.plan = { source: uid(), decision: 'pending' };
+    expect(issues(g, [])).toEqual([]);
+    g.copies.allergy = { source: uid(), decision: 'pending' };
+    expect(issues(g, []).map(issue => issue.key)).toEqual(['allergy']);
   });
 });

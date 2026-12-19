@@ -41,7 +41,7 @@ const slots = [
   { id: 'later', startTime: '2027-01-25T13:00:00Z', durationMinutes: 60 },
 ].map(slot => ({ ...slot, dentistUserId: providerId, dentistName: upper.assignedProviderName, slotPurpose: 'work' }));
 
-type Search = { slotId?: string; episodeId?: string; appointmentId?: string; workPhaseId?: string; stepCode?: string; pool?: string };
+type Search = { section?: string; appointments?: string; statusAppointmentId?: string; slotId?: string; episodeId?: string; appointmentId?: string; workPhaseId?: string; stepCode?: string; pool?: string };
 const plan = () => within(screen.getByRole('region', { name: 'Kezelési terv' }));
 const selectedVisit = () => plan().getByRole('button', { name: /Vázpróba/, pressed: true });
 const openDentition = () => act(async () => {
@@ -56,13 +56,14 @@ const page = (searchParams: Search) => <ToastProvider>
   <PatientPlannerPage params={{ id: 'patient' }} searchParams={searchParams} />
 </ToastProvider>;
 
-async function setup({ role = 'admin', episodes = [upper], deceased = false, search = {}, dentition = {}, states = [], writable = false }: {
-  role?: string | null; episodes?: typeof upper[]; deceased?: boolean; search?: Search; dentition?: Record<string, unknown>; states?: unknown[]; writable?: boolean;
+async function setup({ restrictedView = false, role = 'admin', episodes = [upper], deceased = false, search = {}, dentition = {}, states = [], writable = false, board }: {
+  board?: { visits: unknown[]; workPhases: unknown[]; unattachedAppointments?: unknown[] };
+  restrictedView?: boolean; role?: string | null; episodes?: typeof upper[]; deceased?: boolean; search?: Search; dentition?: Record<string, unknown>; states?: unknown[]; writable?: boolean;
 } = {}) {
   vi.setSystemTime(new Date('2027-01-03T08:00:00Z'));
   // Run the same engine locally instead of relying on a browser worker.
   vi.stubGlobal('Worker', undefined);
-  mocks.user.mockResolvedValue(role ? { role } : null);
+  mocks.user.mockResolvedValue(role ? { role, restrictedView } : null);
   const calls: { url: string; method: string; headers: Headers }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, method: init?.method ?? 'GET', headers: new Headers(init?.headers) });
@@ -70,12 +71,13 @@ async function setup({ role = 'admin', episodes = [upper], deceased = false, sea
     if (url === '/api/patients/patient') return Response.json({
       patient: { id: 'patient', nev: 'Teszt Anna', halalDatum: deceased ? '2026-12-02' : null, ...dentition },
     });
+    if (url === '/api/patients/patient/prosthesis-lifecycle') return Response.json({ episodes, prostheses: [], repairs: [] });
     if (url === '/api/patients/patient/episodes') return Response.json({ episodes });
     if (url === '/api/appointments?patientId=patient&appointmentId=linked') {
       return Response.json({ appointments: [{ patientId: 'patient', episodeId: 'upper', id: 'linked' }] });
     }
     if (url.startsWith('/api/appointments?patientId=patient&')) return Response.json({ appointments: [] });
-    if (url === '/api/episodes/upper/work-phases') return Response.json({ visits, workPhases: phases, planRevision: writable ? 'a'.repeat(64) : undefined });
+    if (url === '/api/episodes/upper/work-phases') return Response.json({ visits, workPhases: phases, ...board, planRevision: writable ? 'a'.repeat(64) : undefined });
     if (url.endsWith('/treatment-plan')) return Response.json({ plan: { episodeId: 'upper', patientId: 'patient', states } });
     if (url.includes('wip-next-appointments')) return Response.json({ items });
     if (url.includes('slots-for-booking')) {
@@ -99,8 +101,68 @@ async function setup({ role = 'admin', episodes = [upper], deceased = false, sea
 }
 
 describe('Patient planner page', () => {
+  it('keeps legacy phases and their bookings visible without creating visits, even on a phase deep link', async () => {
+    const phase = { ...phases[0], visitId: null };
+    const { calls, slotRequests } = await setup({ writable: true, search: { episodeId: 'upper', workPhaseId: 'booked' },
+      board: { visits: [], workPhases: [
+        { ...phase, id: 'done', customLabel: 'Lenyomat', status: 'completed', appointmentId: 'old' },
+        { ...phase, id: 'booked', customLabel: 'Próba', status: 'scheduled', appointmentId: 'next' },
+        { ...phase, id: 'open', customLabel: 'Átadás' },
+      ], unattachedAppointments: [{ id: 'next', startTime: slots[0].startTime }, { id: 'extra', startTime: slots[1].startTime }] },
+    });
+    const legacy = within(await screen.findByRole('region', { name: 'Alkalomhoz nem rendelt adatok' }));
+    expect(legacy.getByText('Lenyomat').closest('li')).toHaveTextContent('Kész');
+    expect(legacy.getByText('Próba').closest('li')).toHaveTextContent('Időpont foglalva');
+    expect(legacy.getByText('Próba').closest('li')).toHaveAttribute('aria-current', 'true');
+    expect(legacy.getByText('Átadás').closest('li')).toHaveTextContent('Várakozik');
+    expect(legacy.getAllByRole('link').map(a => a.getAttribute('href'))).toEqual(['old', 'next', 'extra'].map(
+      id => '/patients/patient/planner?episodeId=upper&appointments=1&statusAppointmentId=' + id));
+    expect(legacy.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Új kezelési terv|még nincs rögzített alkalom/)).not.toBeInTheDocument();
+    expect(slotRequests()).toHaveLength(0);
+    fireEvent.click(legacy.getByRole('link', { name: /Időpont megnyitása · Próba/ }));
+    expect(await screen.findByRole('combobox', { name: 'Időpontok kezelései' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Vissza a tervhez' }));
+    expect(legacy.getByText('Próba')).toBeVisible();
+    expect(calls.every(call => call.method === 'GET')).toBe(true);
+  });
+
+  it('separates unattached bookings from normal visits without hiding the visit list', async () => {
+    await setup({ board: { visits, workPhases: phases, unattachedAppointments: [{ id: 'extra' }] } });
+    const legacy = within(await screen.findByRole('region', { name: 'Alkalomhoz nem rendelt adatok' }));
+    expect(legacy.getByRole('link')).toHaveAttribute('href', '/patients/patient/planner?episodeId=upper&appointments=1&statusAppointmentId=extra');
+    expect(legacy.queryByText(/munkafázisok/)).not.toBeInTheDocument();
+    expect(selectedVisit()).toBeVisible();
+  });
+
+  it('uses the selected episode for both clinical and finance tabs, separate from visit scheduling', async () => {
+    const { navigate, calls } = await setup({ search: {episodeId:'upper',section:'clinical'}, episodes:[upper, lower] });
+    expect(await screen.findByLabelText('Tervezett ellátás')).toBeEnabled();
+    expect(screen.getByRole('link',{name:'Fogpótlás felvétele'})).toHaveAttribute('href','/patients/patient/planner?episodeId=upper&action=register');
+    expect(screen.getByRole('link',{name:'Árajánlat és finanszírozás'})).toHaveAttribute('href','/patients/patient/planner?episodeId=upper&section=financing');
+    expect(calls.some(c=>c.url.includes('work-phases'))).toBe(false);
+    await navigate({episodeId:'upper',section:'financing'});
+    expect(screen.queryByLabelText('Tervezett ellátás')).toBeNull();
+    expect(screen.getByRole('link',{name:'Alkalmak és ütemezés'})).toHaveAttribute('href','/patients/patient/planner?episodeId=upper');
+    expect(calls.every(c=>c.method==='GET')).toBe(true);
+  });
+
+  it('loads appointment history directly without fetching the hidden plan, optimizer or slots', async () => {
+    const {calls} = await setup({search:{episodeId:'upper',appointments:'1'}});
+    expect(await screen.findByRole('combobox', { name: 'Időpontok kezelései' })).toHaveValue('current');
+    expect(calls.some(c=>/work-phases|treatment-plan|wip-next-appointments|slots-for-booking/.test(c.url))).toBe(false);
+  });
+
+  it('keeps restricted visits read-only even when a plan revision arrives', async () => {
+    await setup({restrictedView:true, writable:true, search:{episodeId:'upper',section:'clinical'}});
+    expect(await screen.findByText('Csak olvasható')).toBeInTheDocument();
+    expect(screen.queryByRole('link',{name:'Klinikai terv'})).toBeNull();
+    expect(screen.queryByRole('button',{name:'Szerkesztés'})).toBeNull();
+  });
+
   it('keeps the chart, active episode and selected visit when inspecting appointment history', async () => {
     const { calls } = await setup({ search: { episodeId: 'upper', workPhaseId: 'w2' } });
+    expect(screen.queryByRole('region', { name: 'Alkalomhoz nem rendelt adatok' })).not.toBeInTheDocument();
     expect(screen.getByRole('banner')).toHaveTextContent('Betegkarton · Teszt Anna');
     const tabs = within(screen.getByRole('navigation', { name: 'Betegkarton fülei' }));
     expect(tabs.getByRole('link', { current: 'page' })).toHaveAttribute('href', '/patients/patient/planner?episodeId=upper');
@@ -141,6 +203,9 @@ describe('Patient planner page', () => {
   it('retains a verified appointment when going back to the episode', async () => {
     await setup({ search: { episodeId: 'upper', appointmentId: 'linked' } });
     expect(screen.getByRole('link', { name: 'Kezelések' })).toHaveAttribute('href', '/patients/patient/episodes?episodeId=upper&appointmentId=linked');
+    await openDentition();
+    expect(screen.getByRole('link', {name:'Betegvizsgálat'})).toHaveAttribute('href','/patients/patient/episodes?episodeId=upper&appointmentId=linked&newReview=1#adatfelulvizsgalat');
+    fireEvent.click(screen.getByRole('button', { name: 'Vissza' }));
     expectReadOnly();
   });
 
@@ -189,7 +254,7 @@ describe('Patient planner page', () => {
     const chooser = screen.getByRole('combobox', { name: 'Aktív kezelés' });
     expect(chooser).toHaveValue('upper');
     fireEvent.change(chooser, { target: { value: 'lower' } });
-    expect(mocks.router.push).toHaveBeenCalledWith('/patients/patient/planner?episodeId=lower');
+    await waitFor(() => expect(mocks.router.push).toHaveBeenCalledWith('/patients/patient/planner?episodeId=lower'));
   });
 
   it('opens the patient chart to start a treatment when no episode is active', async () => {

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { episodeAnamnesisHref } from '@/lib/episode-overview';
-import { treatmentPlannerHref } from '@/lib/treatment-workspace';
+import { plannerTarget } from '@/lib/prosthesis-lifecycle/flow';
 import { Plus, ClipboardCheck, CalendarClock, AlertCircle } from 'lucide-react';
 import {
   CONSTRUCTION_ACTIVITIES, DELAY_REASONS, FOLLOWUP_STATUSES, INTERVENTIONS, JAWS, NEXT_ACTIONS, PROBLEMS, PROSTHESIS_TYPES, RESULTS,
@@ -83,7 +83,7 @@ export function PatientAftercare({ patientId, initialAppointmentId, selectedEpis
     {!data ? !error && <p role="status">Betöltés…</p> : <>
       <div className="flex flex-wrap items-end justify-between gap-3">
         {embedded ? <h2 className="text-base font-semibold">Gondozás / igazítás</h2> : <h1 className="text-xl font-semibold">{data.patientName}</h1>}
-        {hideScheduling ? null : onRequestScheduling ? <button type="button" onClick={onRequestScheduling} className="text-sm text-medical-primary hover:underline">Időpontok / visszarendelés</button> : <Link prefetch={false} href={treatmentPlannerHref(patientId, episodeId)} className="inline-flex items-center gap-2 text-sm text-gray-500 underline dark:text-gray-400"><CalendarClock className="h-4 w-4" />Treatment Flow · Időpontok</Link>}
+        {hideScheduling ? null : onRequestScheduling ? <button type="button" onClick={onRequestScheduling} className="text-sm text-medical-primary hover:underline">Időpontok / visszarendelés</button> : <Link prefetch={false} href={plannerTarget(patientId, episodeId, {appointments:'1'})} className="inline-flex items-center gap-2 text-sm text-gray-500 underline dark:text-gray-400"><CalendarClock className="h-4 w-4" />Treatment Flow · Időpontok</Link>}
       </div>
       {((!embedded && data.episodes.length > 1) || (!mode && prostheses.length > 0)) && <div className="flex flex-wrap items-end gap-3">
         {!embedded && data.episodes.length > 1 && <div className="min-w-64 flex-1"><Field label="Ellátási epizód"><select className={inputClass} value={episodeId} disabled={!!mode} onChange={(e) => setEpisodeId(e.target.value)}>
@@ -214,7 +214,7 @@ function DeliveryForm({ data, prosthesis, busy, onSave, onCancel }: { data: Afte
   return <form className="space-y-4" onSubmit={submit}><h2 className="text-lg font-semibold">Átadás · {prosthesis.label}</h2>
     <Field label="Teljesült átadási időpont"><select required className={inputClass} value={appointmentId} onChange={(e) => setAppointmentId(e.target.value)}><option value="">Válasszon időpontot</option>{appointments.map((a) => <option key={a.id} value={a.id}>{appointmentDate(a.startTime)} · {a.clinician}</option>)}</select></Field>
     <p className="text-sm text-gray-500 dark:text-gray-400">Az átadás dátumát az időpont adja. Automatikusan létrejön a háromhavi követés kérése.</p>
-    {!appointments.length && <Link prefetch={false} href={treatmentPlannerHref(prosthesis.patientId, prosthesis.episodeId)} className="block text-sm text-teal-700 underline">Időpontok megtekintése a Treatment Flow-ban</Link>}
+    {!appointments.length && <Link prefetch={false} href={plannerTarget(prosthesis.patientId, prosthesis.episodeId, {appointments:'1'})} className="block text-sm text-teal-700 underline">Időpontok megtekintése a Treatment Flow-ban</Link>}
     <div className="flex gap-2"><button className="btn-primary" disabled={busy || !appointmentId}>Átadás rögzítése</button><button type="button" className="btn-secondary" onClick={onCancel}>Mégse</button></div>
   </form>;
 }

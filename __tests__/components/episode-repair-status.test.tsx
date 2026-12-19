@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { FlowDeviceForm } from '@/components/treatment-flow/FlowDeviceForm';
 import { ProsthesisLifecycle } from '@/components/prosthesis-lifecycle/ProsthesisLifecycle';
 import { PatientEpisodeWorkspace } from '@/components/episode-overview/PatientEpisodeWorkspace';
 
@@ -8,6 +9,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => router }));
 vi.mock('next/link', () => ({
   default: ({ children, prefetch, ...props }: any) => <a {...props}>{children}</a>,
 }));
+vi.mock('@/contexts/StaffUserContext', () => ({ useStaffUser: () => ({role:'admin'}) }));
 vi.mock('@/lib/auth', () => ({ getCurrentUser: async () => ({ role: 'admin' }) }));
 vi.mock('@/contexts/ToastContext', () => ({ useToast: () => ({ confirm: vi.fn(), showToast: vi.fn() }) }));
 vi.mock('@/components/PatientHeaderBar', () => ({ PatientHeaderBar: () => null }));
@@ -95,9 +97,12 @@ describe('historical repair and later repair of the same device', () => {
       'fetch',
       vi.fn(async () => Response.json(body)),
     );
-    render(<ProsthesisLifecycle patientId={patientId} selectedEpisodeId={closed} embedded />);
+    render(<ProsthesisLifecycle patientId={patientId} selectedEpisodeId={closed} embedded canPlan onPlan={router.push} />);
     const tasks = within(await screen.findByRole('region', { name: 'Gyakori feladatok' }));
     fireEvent.click(tasks.getByRole('button', { name: /Javítás indítása/ }));
+    expect(router.push).toHaveBeenCalledWith(`/patients/${patientId}/planner?action=repair`);
+    expect(screen.queryByRole('form', { name: 'Javítás indítása' })).toBeNull();
+    render(<FlowDeviceForm patientId={patientId} episodeId={active?current:undefined} action="repair" searchParams={{}} onClose={vi.fn()} />);
     const form = await screen.findByRole('form', { name: 'Javítás indítása' });
     expect(form.textContent).toContain(message);
     expect(form.textContent).not.toContain('A javítás saját kezelést indít');
@@ -138,7 +143,7 @@ describe('historical repair and later repair of the same device', () => {
         return Response.json({ id: pending });
       }),
     );
-    render(<ProsthesisLifecycle patientId={patientId} selectedEpisodeId={parallel} embedded />);
+    render(<ProsthesisLifecycle patientId={patientId} selectedEpisodeId={parallel} embedded canPlan onPlan={router.push} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Ellátások' }));
     expect(screen.getByText('Régi munka')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Kapcsolatok szerkesztése' })).toBeNull();
@@ -148,6 +153,8 @@ describe('historical repair and later repair of the same device', () => {
     expect(history.getByRole('link').getAttribute('href')).toContain(closed);
     const active = within(screen.getByText('Javítás folyamatban').closest('article')!);
     expect(active.getAllByRole('button')).toHaveLength(3);
+    fireEvent.click(active.getByRole('button',{name:'Javítási munkafázis'}));
+    expect(router.push).toHaveBeenCalledWith(`/patients/${patientId}/planner?episodeId=${current}&action=work&repairCaseId=${pending}`);
     fireEvent.click(active.getByRole('button', { name: 'Lezárás eredménnyel' }));
     const form = within(await screen.findByRole('form', { name: 'Javítás lezárása' }));
     const episode = form.getByLabelText('Melyik aktív kezeléshez tartozik?') as HTMLSelectElement;

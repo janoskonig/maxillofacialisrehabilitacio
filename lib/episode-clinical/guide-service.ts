@@ -3,8 +3,8 @@ import { randomUUID } from 'crypto';
 import type { PoolClient } from 'pg';
 import { getDbPool } from '@/lib/db';
 import { HttpError } from '@/lib/auth-server';
-import { canonical, clinicalCommandSchema } from '@/lib/prosthesis-lifecycle/model';
-import { loadEpisodeTreatmentPlan, persistEpisodeTreatmentPlan } from '@/lib/prosthesis-lifecycle/plans';
+import { canonical } from '@/lib/prosthesis-lifecycle/model';
+import { prepareExamPacket, snapshotExamPlan } from './exam-plan';
 import { clinicalTemplate, reviewCommandSchema, type EpisodeClinicalReview } from './model';
 import { loadEpisodeClinical, writeReview, SELECT, reviewRow, PATIENT_REVIEW_FIELDS } from './service';
 import { activeReviews, effectiveTNM, facts, issues } from './guide';
@@ -16,7 +16,6 @@ import {
   copyEqual,
   copyValue,
   hasValue,
-  narrative,
   type Command,
   type Packet,
   type GuidedContext,
@@ -45,8 +44,12 @@ export async function loadGuided(patientId: string, episodeId: string) {
       await db.query('COMMIT');
       return w;
     }
-    const plan = await loadEpisodeTreatmentPlan(db, episodeId);
     const all = await reviews(db, patientId);
+    const draft: GuidedContext['draft'] = (await db.query(draftSQL, [patientId, episodeId])).rows[0] ?? null;
+    if (draft) {
+      const original = all.find(r => r.episodeId === episodeId && r.id === draft.payload.guide.supersedesReviewId);
+      draft.payload = prepareExamPacket(draft.payload, draft.payload, original?.content.guided);
+    }
     const legacy = clinicalTemplate(
       (await db.query(`SELECT ${PATIENT_REVIEW_FIELDS} FROM patients_full WHERE id=$1`, [patientId])).rows[0],
       w.episode.reason!,
@@ -62,7 +65,7 @@ export async function loadGuided(patientId: string, episodeId: string) {
       ).rows,
       patientBasics: legacy.basics,
       reviews: activeReviews(all),
-      draft: (await db.query(draftSQL, [patientId, episodeId])).rows[0] ?? null,
+      draft,
       devices: (
         await db.query(
           `SELECT p.id,p.label,p.jaw,p.role FROM prosthesis_episode_links l JOIN prostheses p ON p.id=l.prosthesis_id
@@ -83,8 +86,6 @@ export async function loadGuided(patientId: string, episodeId: string) {
           patientId,
         ])
       ).rowCount,
-      planVersion: plan?.version ?? 0,
-      plan: plan?.treatmentPlan ?? '',
     };
     await db.query('COMMIT');
     return { ...w, guidedContext: ctx };
@@ -147,14 +148,14 @@ function validateSources(p: Packet, all: EpisodeClinicalReview[], actor: string,
         : { by: unchanged ? prior?.by : actor, at: unchanged ? prior?.at : new Date().toISOString() }),
     };
   }
-  if (old && Object.keys(old.guide.copies).some((k) => !g.copies[k]))
+  if (old && Object.keys(old.guide.copies).some((k) => k !== 'plan' && !g.copies[k]))
     throw invalid('A forrásdöntés nem törölhető.');
   return applicable;
 }
 async function validateLinks(db: PoolClient, patientId: string, episodeId: string, p: Packet) {
   const g = p.guide;
   const ids = Array.from(
-    new Set([...g.steps, ...g.interventions].flatMap((x) => (x.prosthesisId ? [x.prosthesisId] : []))),
+    new Set(g.interventions.flatMap((x) => (x.prosthesisId ? [x.prosthesisId] : []))),
   );
   if (ids.length) {
     const found = await db.query(
@@ -234,8 +235,10 @@ export async function saveGuided(patientId: string, episodeId: string, actor: st
     const old = (await db.query(draftSQL + ' FOR UPDATE', [patientId, episodeId])).rows[0];
     if ((old?.version ?? 0) !== c.version || (old && old.id !== c.id))
       throw conflict('A piszkozatot időközben más módosította.');
-    const p = structuredClone(c.payload),
-      g = (p.guide = normalizeGuide(p.guide));
+    const all = await reviews(db, patientId);
+    const original = all.find(r => r.episodeId === episodeId && r.id === c.payload.guide.supersedesReviewId);
+    const p = prepareExamPacket(structuredClone(c.payload), old?.payload, original?.content.guided);
+    const g = (p.guide = normalizeGuide(p.guide));
     if (
       old &&
       (old.payload.guide.examId !== g.examId ||
@@ -243,7 +246,6 @@ export async function saveGuided(patientId: string, episodeId: string, actor: st
         old.payload.guide.supersedesReviewId !== g.supersedesReviewId)
     )
       throw conflict('Másik vizsgálat piszkozata.');
-    const all = await reviews(db, patientId);
     const max = Math.max(0, ...all.filter((r) => r.episodeId === episodeId).map((r) => r.version));
     if (p.expectedVersion !== max) throw conflict('Új lelet készült a szerkesztés közben.');
     const prior = validateSources(p, all, actor, old?.payload);
@@ -271,8 +273,6 @@ export async function saveGuided(patientId: string, episodeId: string, actor: st
       'teeth',
       'rows',
       'smoking',
-      'plan',
-      'steps',
       'interventions',
       'reason',
       'copies',
@@ -295,6 +295,7 @@ export async function saveGuided(patientId: string, episodeId: string, actor: st
       )
         g.tumourId = randomUUID();
       for (const r of g.rows.tnm ?? []) r.components = JSON.stringify(effectiveTNM(r));
+      const planId = await snapshotExamPlan(db, patientId, episodeId, p, original?.content.guided);
       const parsed = reviewCommandSchema.safeParse({
         requestKey: c.requestKey,
         expectedVersion: max,
@@ -308,35 +309,6 @@ export async function saveGuided(patientId: string, episodeId: string, actor: st
       });
       if (!parsed.success) throw invalid(parsed.error.issues.map((i) => i.message).join(' · '));
       const { review } = await writeReview(db, patientId, episodeId, actor, parsed.data);
-      const plan = await loadEpisodeTreatmentPlan(db, episodeId);
-      if (!plan || plan.version !== p.planVersion)
-        throw conflict('A terv közben változott. Ellenőrizd a friss változatot.');
-      let planId = plan.clinicalPlan?.id ?? null;
-      const text = narrative(g);
-      const retrospective = all.some((r) => r.episodeId === episodeId && r.effectiveOn > p.day);
-      if (retrospective || g.supersedesReviewId) {
-        planId = g.supersedesReviewId
-          ? ((
-              await db.query('SELECT plan_id FROM clinical_review_links WHERE review_id=$1', [
-                g.supersedesReviewId,
-              ])
-            ).rows[0]?.plan_id ?? null)
-          : null;
-      } else if (text && text !== plan.treatmentPlan?.trim()) {
-        const command = clinicalCommandSchema.parse({
-          action: 'plan',
-          episodeId,
-          requestKey: randomUUID(),
-          occurredOn: p.day,
-          source: 'Vezetett vizsgálat',
-          expectedVersion: p.planVersion,
-          approved: false,
-          narratives: { treatmentPlan: text },
-          baselineStateId: review.content.baselineStateId ?? undefined,
-        });
-        if (command.action === 'plan')
-          planId = (await persistEpisodeTreatmentPlan(db, patientId, actor, command)).id;
-      }
       if (!g.supersedesReviewId) {
         await db.query(
           'INSERT INTO clinical_visits(id,patient_id,episode_id,occurred_on,appointment_id,recorded_by) VALUES($1,$2,$3,$4,$5,$6)',

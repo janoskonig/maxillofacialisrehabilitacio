@@ -44,7 +44,7 @@ interface Props {
 export function TreatmentCard({ chart, episode, visits, items, deceased, status, retry }: Props) {
   const { patientId } = chart;
   const open = chart.episodes.filter(e => e.status === 'open');
-  const closed = deceased || episode?.status === 'closed';
+  const closed = deceased || (!!episode && episode.status !== 'open');
   const planner = treatmentPlannerHref(patientId, episode?.id);
   const target = closed ? episodeOverviewHref(patientId, episode?.id) : planner;
   const phases = items.filter(p => p.episodeId === episode?.id && (p.workPhaseId || p.status !== 'blocked'))
@@ -68,7 +68,7 @@ export function TreatmentCard({ chart, episode, visits, items, deceased, status,
       </Link>
     </div>
     <div className="mr-progress">
-      {closed ? <p>{deceased ? 'Az ellátás lezárult.' : 'A kiválasztott kezelés lezárult.'}</p> :
+      {closed ? <p>{deceased ? 'Az ellátás lezárult.' : episode?.status === 'closed' ? 'A kiválasztott kezelés lezárult.' : 'A kiválasztott kezelés szünetel.'}</p> :
         !episode ? open.length ? open.map(e => <Link key={e.id} className="mr-action" prefetch={false}
           href={'/patients/' + patientId + '/view?episodeId=' + encodeURIComponent(e.id)}>
           {e.title} <ArrowUpRight size={16} />

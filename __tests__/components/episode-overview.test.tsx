@@ -72,6 +72,11 @@ describe('Episode overview',()=>{
     window.history.replaceState(null,'','/#adatfelulvizsgalat');setup(lower);
     await waitFor(()=>expect(mocks.router.replace).toHaveBeenCalledWith(`/patients/${patientId}/anamnesis?episodeId=${lower}`));
   });
+  it.each([['#kezelesi-terv','clinical'],['#finanszirozas','financing']])('opens the exact episode in Treatment Flow for %s', async (hash,section)=>{
+    window.history.replaceState(null,'','/'+hash);setup(upper);
+    await waitFor(()=>expect(mocks.router.replace).toHaveBeenCalledWith(`/patients/${patientId}/planner?episodeId=${upper}&section=${section}`));
+    expect(screen.queryByTestId('visits')).toBeNull();
+  });
   it('shows the reason, appliance, clinical plan, funding and responsible doctor together without opening an editor',async()=>{
     setup(upper);await screen.findByRole('region',{name:'A kezelés áttekintése'});
     fireEvent.click(screen.getByRole('button',{name:'Kezeléstervező'}));
@@ -79,8 +84,9 @@ describe('Episode overview',()=>{
     expect(screen.getByText('Felső foghiány rehabilitációja')).toBeTruthy();expect(screen.getByText('Felső lemezes készülék')).toBeTruthy();
     expect(await screen.findByText('Felső fogpótlás elkészítése')).toBeTruthy();expect(screen.queryByText('Másik állcsont megőrzött régi szövege')).toBeNull();
     expect(screen.getByText('Dr. Felelős')).toBeTruthy();expect(within(screen.getByRole('region',{name:'A kezelés finanszírozásának összefoglalója'})).getByText(/Egyedi méltányosság/)).toBeTruthy();
-    expect(screen.getByRole('button',{name:'Klinikai terv szerkesztése'})).toBeTruthy();
-    expect(screen.queryByLabelText('Felső állcsont kezelési terve')).toBeNull();expect(screen.getByTestId('visits').textContent).toBe(upper);expect(screen.getByRole('region',{name:'Az epizód finanszírozása'})).toBeTruthy();expect(screen.getByRole('link',{name:'Idővonal és előzmények'}).getAttribute('href')).toBe(`/patients/${patientId}/stages?episodeId=${upper}`);
+    expect(screen.queryByRole('button',{name:'Klinikai terv szerkesztése'})).toBeNull();
+    expect(screen.queryByRole('form',{name:'Finanszírozási változás rögzítése'})).toBeNull();
+    expect(screen.queryByLabelText('Felső állcsont kezelési terve')).toBeNull();expect(screen.queryByTestId('visits')).toBeNull();expect(screen.queryByRole('button',{name:'Finanszírozás megadása'})).toBeNull();expect(screen.getByRole('region',{name:'Az epizód finanszírozása'})).toBeTruthy();expect(screen.getByRole('link',{name:'Idővonal és előzmények'}).getAttribute('href')).toBe(`/patients/${patientId}/stages?episodeId=${upper}`);
     expect(within(screen.getByRole('navigation',{name:'Betegkarton fülei'})).getByRole('link',{name:/^Kezelés/}).getAttribute('href')).toContain(`episodeId=${upper}`);
   });
   it('keeps an explicitly chosen closed episode in context and does not silently substitute another episode',async()=>{
@@ -104,12 +110,14 @@ describe('Episode overview',()=>{
   it('adds an appliance to the chosen empty episode using the explicit existing-episode command',async()=>{
     setup(upper,true);await screen.findByText('Még nincs ehhez a kezeléshez kapcsolt fogpótlás.');
     fireEvent.click(screen.getByRole('button',{name:'Fogpótlás megadása'}));
-    expect(mocks.registered).toHaveBeenLastCalledWith({action:'register',episodeId:upper,episodeMode:'existing',origin:'local'});
+    await waitFor(()=>expect(mocks.router.push).toHaveBeenCalledWith(`/patients/${patientId}/planner?episodeId=${upper}&action=register`));
+    expect(mocks.registered).not.toHaveBeenCalled();
   });
   it('allows either jaw for a second device, including a different role on the same jaw',async()=>{
     setup(upper);await screen.findByText('Felső lemezes készülék');
     fireEvent.click(screen.getByRole('button',{name:'Újabb fogpótlás megadása'}));
-    expect(mocks.registered).toHaveBeenLastCalledWith({action:'register',episodeId:upper,episodeMode:'existing',origin:'local'});
+    await waitFor(()=>expect(mocks.router.push).toHaveBeenCalledWith(`/patients/${patientId}/planner?episodeId=${upper}&action=register`));
+    expect(mocks.registered).not.toHaveBeenCalled();
   });
   it('shows both appliances and their independent acceptance progress and allows further fixed devices',async()=>{
     const lowerDevice=crypto.randomUUID();

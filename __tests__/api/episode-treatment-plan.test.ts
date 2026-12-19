@@ -57,8 +57,8 @@ describe('Episode treatment plan API', () => {
     expect((await PATCH(request(body), { params: { id } })).status).toBe(400);
     expect(m.execute).not.toHaveBeenCalled();
   });
-  it('rejects writes for a technician', async () => {
-    m.auth.role = 'technikus';
+  it.each(['technikus','beutalo_orvos'])('rejects clinical plan writes by %s', async role => {
+    m.auth.role = role;
     expect((await PATCH(request({ treatmentPlan: 'Terv', expectedVersion: 0 }), { params: { id } })).status).toBe(403);
     expect(m.execute).not.toHaveBeenCalled();
   });

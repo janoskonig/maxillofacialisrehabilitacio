@@ -103,6 +103,7 @@ export async function loadFlowSnapshot(input: Input, signal: AbortSignal): Promi
     const { id, title, gap, actual, status } = visit;
     const step: FlowStep = {
       id, patient: PATIENT, name: title, gap,
+      ...(visit.scope && { scope: visit.scope }),
       ...(visit.planLocked && { planLocked: true }),
       ...(visit.keepGroup && { keepGroup: true }),
       minutes: visit.minutes && visit.minutes > 0 && Number.isInteger(visit.minutes) ? visit.minutes : 0,

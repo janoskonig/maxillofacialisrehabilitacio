@@ -46,12 +46,12 @@ it('keeps the filtered stats, notes and episode links without mounting any edita
   expect(agenda.getByText('Kontroll megtörtént.')).toBeInTheDocument();
   expect(agenda.getByText('2 időpont')).toBeVisible();
   expect(screen.getAllByText('Minta Anna')).toHaveLength(1);
-  expect(await screen.findByRole('link', { name: /Ajánlatra vár/ })).toHaveAttribute('href', '/patients/patient-a/stages?episodeId=episode-a#gyors-foglalas');
+  expect(await screen.findByRole('link', { name: /Ajánlatra vár/ })).toHaveAttribute('href', '/patients/patient-a/planner?episodeId=episode-a&appointments=1');
   fireEvent.change(screen.getByLabelText('Szűrés orvosra'), { target: { value: 'a@example.test' } });
   expect(agenda.getByText('1 időpont')).toBeVisible();
   expect(agenda.queryByText('Minta Bálint')).toBeNull();
   expect(agenda.getByRole('link', { name: 'Minta Anna' })).toHaveAttribute('href', '/patients/patient-a/view?appointmentId=one&episodeId=episode-a');
-  expect(agenda.getByRole('link', { name: 'Időpont kezelése' })).toHaveAttribute('href', '/patients/patient-a/stages?episodeId=episode-a&statusAppointmentId=one#gyors-foglalas');
+  expect(agenda.getByRole('link', { name: 'Időpont kezelése' })).toHaveAttribute('href', '/patients/patient-a/planner?episodeId=episode-a&appointments=1&statusAppointmentId=one');
   expect(agenda.getByRole('link', { name: 'Újratervezés' })).toHaveAttribute('href', '/patients/patient-a/planner?episodeId=episode-a&workPhaseId=phase');
   expect(agenda.queryByRole('button')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Mai időpontok frissítése' }));

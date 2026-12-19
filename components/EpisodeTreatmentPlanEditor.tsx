@@ -17,6 +17,7 @@ interface Props {
   onRecordChange?: (plan: EpisodeTreatmentPlanRecord) => void;
   unified?: boolean;
   planVisible?: boolean;
+  flowSection?: 'clinical' | 'financing';
   onClose?: () => void;
   repair?: { plan: string; baseline_state_id?: string; prosthesis_id: string };
   children?: React.ReactNode;
@@ -31,7 +32,7 @@ function ConflictClinicalSummary({plan}:{plan:EpisodeTreatmentPlanRecord}){
   </div>;
 }
 
-export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, onRecordChange, unified=false, planVisible=true, onClose, repair, children }: Props) {
+export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, onRecordChange, unified=false, planVisible=true, flowSection, onClose, repair, children }: Props) {
   const { showToast, confirm } = useToast();
   const [plan, setPlan] = useState<EpisodeTreatmentPlanRecord | null>(null);
   const [draft, setDraft] = useState({ upper: '', lower: '', common: '' });
@@ -54,7 +55,9 @@ export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, 
   const editing = canEdit && planVisible;
   const dirty = plan !== null && (draft.common.trim() !== (plan.treatmentPlan ?? '').trim() || draft.upper.trim() !== (plan.treatmentPlanUpper ?? '').trim() || draft.lower.trim() !== (plan.treatmentPlanLower ?? '').trim() || JSON.stringify(details)!==JSON.stringify(detailsBase) || approved);
   const legacy = plan&&!plan.sharedPlan ? getUnassignedLegacyPlan(plan) : null;
-  const sharedEditable=unified&&!common&&(plan?.sharedPlan||!plan?.treatmentPlan);
+  // One jaw needs only one narrative unless there is already shared content.
+  const sharedEditable = unified && !common && (plan?.sharedPlan || !plan?.treatmentPlan) &&
+    (!flowSection || !plan?.jaw || !!plan?.treatmentPlan);
   const jaws=([{jaw:'upper',code:'felso',label:'Felső állcsont kezelési terve'},{jaw:'lower',code:'also',label:'Alsó állcsont kezelési terve'}] as const).filter(j=>!plan?.jaw||plan.jaw===j.code);
   const changed=()=>{setRequestKey(crypto.randomUUID());setApproved(false);};
   const repairText=repair?.plan, repairDevice=repair?.prosthesis_id, repairBaseline=repair?.baseline_state_id;
@@ -197,6 +200,12 @@ export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, 
     setConflict(false);setError(null);onClose?.();
   };
 
+  if (flowSection === 'financing') {
+    if (loading) return <p role="status">Finanszírozás betöltése…</p>;
+    if (!plan) return <p role="alert">{error} <button type="button" className="underline" onClick={()=>load()}>Újrapróbálás</button></p>;
+    return <section className="card">{finance}</section>;
+  }
+
   return (<>
     <section aria-label="Kezelési terv" className="min-w-0 break-words rounded-xl border border-slate-200 bg-white p-3 sm:p-5 dark:border-slate-700 dark:bg-slate-900">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -253,7 +262,7 @@ export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, 
       {plan?.legacyClinicalDescription&&<div className="mt-3 rounded border border-amber-300 p-3 text-sm"><p className="font-semibold">Korábbi külön tervváltozat · összevezetést igényel</p><p className="mt-1 whitespace-pre-wrap">{plan.legacyClinicalDescription}</p><p className="mt-1">A korábbi szöveg megmaradt. Mentés előtt ellenőrizze, mely részei tartoznak az aktuális tervhez.</p>{editing&&common&&<button type="button" className="min-h-11 underline" disabled={saving||draft.common.includes(plan.legacyClinicalDescription)} onClick={()=>{changed();setDraft(d=>({...d,common:[d.common,plan.legacyClinicalDescription].filter(Boolean).join('\n\n')}));}}>Korábbi leírás hozzáadása a piszkozathoz</button>}
         {editing&&!common&&jaws.map(j=><button key={j.jaw} type="button" className="mr-3 mt-2 underline" disabled={saving||draft[j.jaw].includes(plan.legacyClinicalDescription!)} onClick={()=>{changed();setDraft(d=>({...d,[j.jaw]:[d[j.jaw],plan.legacyClinicalDescription].filter(Boolean).join('\n\n')}));}}>{j.jaw==='upper'?'Korábbi leírás hozzáadása a felső tervhez':'Korábbi leírás hozzáadása az alsó tervhez'}</button>)}</div>}
 
-          <details className="mt-2 border-b border-slate-200 dark:border-slate-700" open={!unified}>
+          <details className="mt-2 border-b border-slate-200 dark:border-slate-700" open={!unified||!!flowSection}>
             <summary className="cursor-pointer py-3 text-sm font-medium">Fogábra és fogankénti részletek{details.treatments.length>0&&' ('+details.treatments.length+')'}</summary>
           <EpisodePlanVisual key={episodeId} plan={plan} baselineStateId={details.baselineStateId} treatments={details.treatments} disabled={saving} onChange={treatments=>{changed();setDetails(d=>({...d,treatments}));}}/>
           <details className="mt-4 rounded border p-3" open={!unified}>
@@ -274,12 +283,12 @@ export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, 
           <p className="mt-2 text-xs text-slate-500">A terv készítésének tényleges napját add meg. A mostani rögzítés idejét a rendszer külön megőrzi.</p>
 
           </details>
-          <details className="border-b border-slate-200 pb-1 dark:border-slate-700" open={!unified||plan.requiresDeviceReview}>
+          <details className="border-b border-slate-200 pb-1 dark:border-slate-700" open={!unified||!!flowSection||plan.requiresDeviceReview}>
             <summary className="cursor-pointer py-3 text-sm font-medium">Kiindulási státusz és klinikai terv jóváhagyása</summary>
             <label className="block text-sm font-medium">Ellátás előtti dokumentált státusz<select className="mt-2 block w-full rounded-lg border border-slate-200 bg-white p-2.5 text-sm dark:border-slate-700 dark:bg-slate-900" disabled={saving} value={details.baselineStateId??''} onChange={e=>{changed();setDetails(d=>({...d,baselineStateId:e.target.value||null}));}}><option value="">Válassz kiindulási státuszt · nélküle szöveges tervezet menthető</option>{plan.states?.map(s=><option key={s.id} value={s.id}>{s.occurred_on} · {s.note||s.source}</option>)}</select></label>
             {!plan.states?.length&&plan.patientId&&!unified&&<Link className="mt-2 block text-xs underline" href={`/patients/${plan.patientId}/prostheses`}>Kiindulási vizsgálat rögzítése</Link>}
 
-            {missingDevice&&<p className="mt-2 text-sm text-amber-800 dark:text-amber-300">A jóváhagyáshoz először add meg a fogpótlást a kezelés részleteinél.</p>}
+            {missingDevice&&<p className="mt-2 text-sm text-amber-800 dark:text-amber-300">A jóváhagyáshoz először vedd fel a fogpótlást.</p>}
             <label className="flex min-h-11 items-center gap-2 text-sm">
               <input type="checkbox" className="h-5 w-5 shrink-0" disabled={saving||missingDevice||!details.baselineStateId}
                 checked={approved} onChange={e=>{setRequestKey(crypto.randomUUID());setApproved(e.target.checked);}}/>
@@ -333,10 +342,10 @@ export function EpisodeTreatmentPlanEditor({ episodeId, canEdit, onStateChange, 
 
     </section>
     {children}
-    {unified ? <details open={financeOpen} onToggle={e=>setFinanceOpen(e.currentTarget.open)} className="rounded-xl border bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
+    {!flowSection && (unified ? <details open={financeOpen} onToggle={e=>setFinanceOpen(e.currentTarget.open)} className="rounded-xl border bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
       <summary className="cursor-pointer py-3 font-medium">Árajánlat és finanszírozás{financingState.dirty?' · mentésre vár':plan?.financing?.current.requiresReview?' · korábbi tervhez tartozik':''}</summary>
       {finance}
-    </details> : <div hidden={section!=='financing'}>{finance}</div>}
+    </details> : <div hidden={section!=='financing'}>{finance}</div>)}
   </>);
 }
 

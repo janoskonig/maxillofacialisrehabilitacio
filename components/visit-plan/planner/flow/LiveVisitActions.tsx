@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { CalendarCheck, CalendarDays, Pencil, Layers } from 'lucide-react';
 import Link from 'next/link';
 import type { FlowAppointment, FlowPatient, FlowStep } from '@/lib/treatment-flow/types';
-import { treatmentWorkspaceHref } from '@/lib/treatment-workspace';
+import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import { PlannerDialog } from '../PlannerDialog';
 import { dateLabel, type PlannerVisit } from '../model';
 
@@ -13,6 +13,7 @@ type Props = {
   patient: FlowPatient;
   visit?: PlannerVisit;
   active?: FlowStep;
+  hasUnassigned?: boolean;
   slot?: FlowAppointment;
   provider?: string;
   draftChanged: boolean;
@@ -23,7 +24,7 @@ type Props = {
 
 /** A draft or a worker suggestion is never authority to book. Its visit, phase
  * and slot must all exist together in the last server snapshot. */
-export function LiveVisitActions({ target, patient, visit, active, slot, provider, draftChanged, onEdit, onManage, onChanged }: Props) {
+export function LiveVisitActions({ target, patient, visit, active, hasUnassigned, slot, provider, draftChanged, onEdit, onManage, onChanged }: Props) {
   const [dialog, setDialog] = useState<'prepare' | 'book'>();
   const [error, setError] = useState('');
   const [override, setOverride] = useState(false);
@@ -32,8 +33,8 @@ export function LiveVisitActions({ target, patient, visit, active, slot, provide
   const running = useRef(false);
   const item = visit?.item;
   const appointmentId = visit?.appointmentId ?? undefined;
-  const historyUrl = treatmentWorkspaceHref(target.patientId, target.episodeId) +
-    (appointmentId ? '&statusAppointmentId=' + encodeURIComponent(appointmentId) : '') + '#gyors-foglalas';
+  const historyUrl = treatmentPlannerHref(target.patientId, target.episodeId) + '&appointments=1' +
+    (appointmentId ? '&statusAppointmentId=' + encodeURIComponent(appointmentId) : '');
   const action = appointmentId && visit?.status === 'booked' ? 'Áthelyezés vagy lemondás' : 'Időpontok kezelése';
   const canBook = !draftChanged && active && !active.completed && !active.blocked &&
     visit?.id === active.id && visit.status === 'open' && !visit.unavailable &&
@@ -85,8 +86,9 @@ export function LiveVisitActions({ target, patient, visit, active, slot, provide
   }
   return <div className="tf-live" role="group" aria-label="Kezelés és foglalás">
     <div className="tf-live-step">
-      <strong>{active?.name || 'Új kezelési terv'}</strong>
+      <strong>{active?.name || (hasUnassigned ? 'Kezelési alkalmak' : 'Új kezelési terv')}</strong>
       <span>{draftChanged ? 'Foglalás előtt mentsd az alkalmak módosításait.' :
+        !active && hasUnassigned ? 'Új alkalom felvétele előtt ellenőrizd a korábbi bejegyzéseket.' :
         !active ? 'A terv szerkesztésével felveheted az első alkalmat.' :
         visit?.status === 'booked' || visit?.status === 'done' ? patient.name :
         visit?.unavailable || (slot ? (canBook ? dateLabel(slot.day, true) + ' · ' + slot.time + ' · ' + provider :
@@ -95,7 +97,7 @@ export function LiveVisitActions({ target, patient, visit, active, slot, provide
     {draftChanged && <button className="tf-btn tf-main" type="button" onClick={onEdit}><Pencil />Terv mentése</button>}
     {visit?.needsMerge && !draftChanged && <button type="button" className="tf-btn" onClick={() => setDialog('prepare')}><Layers />Összevonás</button>}
     {canBook && <button className="tf-btn tf-main" type="button" onClick={() => setDialog('book')}><CalendarCheck />Időpont foglalása</button>}
-    {onManage ? <button className="tf-btn" type="button" onClick={() => onManage(appointmentId)}><CalendarDays />{action}</button> :
+    {onManage ? appointmentId && <button className="tf-btn" type="button" onClick={() => onManage(appointmentId)}><CalendarDays />{action}</button> :
       <Link prefetch={false} href={historyUrl} className="tf-btn"><CalendarDays />{action}</Link>}
     {dialog && <PlannerDialog title={dialog === 'prepare' ? 'Munkafázisok összevonása' : 'Foglalás megerősítése'} busy={busy} onClose={close}>
       <form className="tf-edit" onSubmit={event => { event.preventDefault(); void submit(); }}>

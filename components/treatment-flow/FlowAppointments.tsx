@@ -134,8 +134,8 @@ function AppointmentHistory({ patientId, patientName, episodeId, episodes, canPl
   function reset() { setPage(0); setExpanded(null); setMissing(false); }
   return <section className="tf-history" aria-label="Beteg időpontjai">
     <div className="tf-history-head">
-      <FlowBrand />
-      <span>Időpontok</span>
+      {!hidePlannerLink && <FlowBrand />}
+      <span className="font-semibold">Időpontok</span>
       {writable && <button className="tf-new-appointment" type="button" onClick={() => setAction({ kind: 'book' })}>
         <CalendarPlus aria-hidden />Időpont foglalása
       </button>}

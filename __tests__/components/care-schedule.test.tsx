@@ -41,7 +41,7 @@ it('shows upcoming, last missed and last attended visits including full notes an
   expect(next).toHaveTextContent('Lenyomat · Munkafázis');
   expect(next).toHaveTextContent('Dr. Példa');
   expect(next).toHaveTextContent('Minta utca 5. · 16. terem');
-  expect(visits().getByRole('link', { name: 'Időpont kezelése' })).toHaveAttribute('href', '/patients/patient/stages?episodeId=ep&statusAppointmentId=booked#gyors-foglalas');
+  expect(visits().getByRole('link', { name: 'Időpont kezelése' })).toHaveAttribute('href', '/patients/patient/planner?episodeId=ep&appointments=1&statusAppointmentId=booked');
   expect(visits().getByText('Kezeléstől független időpont')).toBeVisible();
   expect(visits().getByText('Nem jelent meg')).toBeVisible();
   expect(visits().getByText('2021-07-14 · pontos idő nem ismert')).toBeVisible();

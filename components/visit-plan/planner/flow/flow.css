@@ -254,3 +254,19 @@
 @container treatment (max-width: 520px) {
   .tf-live .tf-btn { flex:1 0 auto; justify-content:center; min-height:44px; }
 }
+
+.tf-edit-row { border-bottom: 1px solid var(--vp-line, #dae4e3); padding-bottom: 12px; }
+.tf-edit .tf-visit-scope { grid-column: 1/-1; display: flex; flex-wrap: wrap; align-items: end; gap: 8px 14px; min-width: 0; font-size: 12px; }
+.tf-visit-scope label { flex: 1 1 140px; min-width: 0; max-width: 16rem; }
+.tf-visit-scope > div { flex: 2 1 240px; min-width: 0; display: grid; gap: 4px; }
+.tf-visit-scope button { background: var(--vp-card, white); color: var(--vp-text, #1d383e); border: 1px solid var(--vp-line, #b9cdcb); border-radius: 7px; padding: 6px 10px; min-height: 36px; overflow-wrap: anywhere; }
+.tf-visit-scope button[aria-pressed=true], .tf-btn[aria-current=page] { background: #d7f5eb; border-color: #399888; color: #075d52; }
+.tf-visit-scope [role=alert] { color: #b91c1c; }
+@media (max-width: 640px) {
+  .tf-visit-scope button { min-height: 44px; }
+}
+
+@media (max-width: 639px) {
+  .tf-patient-nav { width: 100%; gap: 6px; }
+  .tf-patient-nav .tf-btn { flex: 1 1 45%; min-height: 40px; padding: 6px; gap: 5px; white-space: normal; }
+}

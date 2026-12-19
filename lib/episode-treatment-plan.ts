@@ -29,7 +29,7 @@ export interface EpisodeTreatmentPlanRecord extends JawTreatmentPlans {
   prosthesisId?:string|null;
   prosthesisLabel?:string|null;
   device?:{id:string;positions:Position[]}|null;
-  devices?:Array<{id:string;jaw:'felso'|'also';label:string;positions:Position[];role?:string}>;
+  devices?:Array<{id:string;assignable?:boolean;jaw:'felso'|'also';label:string;positions:Position[];role?:string}>;
   requiresDeviceReview?:boolean;
   unified?:boolean;
   sharedPlan?:boolean;

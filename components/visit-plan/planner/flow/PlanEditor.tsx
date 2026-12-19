@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowDown, ArrowUp, LockKeyhole, Plus, Trash2 } from 'lucide-react';
-import type { FlowPatient, FlowSnapshot, FlowStep } from '@/lib/treatment-flow/types';
+import type { EpisodeTreatmentPlanRecord } from '@/lib/episode-treatment-plan';
+import type { FlowPatient, FlowScope, FlowSnapshot, FlowStep } from '@/lib/treatment-flow/types';
 import { PlannerDialog } from '../PlannerDialog';
 import { appointmentInstant } from '../outcome';
 import { providerCalendar } from '@/lib/treatment-flow/engine';
@@ -15,6 +16,8 @@ type Props = {
 type VisitDraft = FlowStep & { pool?: 'work' | 'consult' | 'control' };
 type EditorProps = Props & {
   preview?: boolean;
+  canEditScope?: boolean;
+  devices?: EpisodeTreatmentPlanRecord['devices'];
   persist?: {
     patientId: string;
     episodeId: string;
@@ -23,6 +26,61 @@ type EditorProps = Props & {
     onSaved: () => void;
   };
 };
+
+function validTeeth(scope?: FlowScope) {
+  if (!scope) return true;
+  return new Set(scope.teeth).size === scope.teeth.length && scope.teeth.every(n =>
+    /^[1-4][1-8]$/.test(n) && (scope.jaw === 'felso' ? +n < 30 : scope.jaw === 'also' ? +n > 30 : true));
+}
+
+function scopeChanges(before: FlowScope | undefined, after: FlowScope | undefined) {
+  if (!after || after.readOnly) return {};
+  const same = (a: string[], b: string[]) => [...a].sort().join(',') === [...b].sort().join(',');
+  return {
+    ...(!same(before?.teeth ?? [], after.teeth) && { teeth: after.teeth }),
+    ...(after.prosthesisIds && (!before?.prosthesisIds || !same(before.prosthesisIds, after.prosthesisIds)) &&
+      { prosthesisIds: after.prosthesisIds }),
+  };
+}
+
+function VisitScope({ index, scope, devices, disabled, update }: {
+  index: number; scope: FlowScope; devices?: EpisodeTreatmentPlanRecord['devices'];
+  disabled: boolean; update: (value: FlowScope) => void;
+}) {
+  const [text, setText] = useState(scope.teeth.join(', '));
+  const options = devices?.filter(p => p.assignable &&
+    (!scope.jaw || scope.jaw === 'mindketto' || scope.jaw === p.jaw)) ?? [];
+  const selected = scope.prosthesisIds;
+  const unresolved = selected?.some(id => !options.some(p => p.id === id));
+  return <fieldset className="tf-visit-scope" disabled={disabled}>
+    <legend className="sr-only">{index}. alkalom részletei</legend>
+    <label>Foghelyek
+      <input aria-label={index + '. alkalom foghelyei'} placeholder="pl. 11, 12" value={text} maxLength={180}
+        aria-invalid={!validTeeth(scope)}
+        onChange={e => {
+          const value = e.target.value;
+          setText(value);
+          update({ ...scope, teeth: value.split(/[,;\s]+/).filter(Boolean) });
+        }}/>
+    </label>
+    {!validTeeth(scope) && <span role="alert">Adj meg különböző, kétjegyű fogszámokat a megfelelő állcsonton.</span>}
+    {!!options.length && !unresolved && <div>
+      <span>Kapcsolódó fogpótlás</span>
+      <div className="flex flex-wrap gap-1">
+        <button type="button" aria-pressed={selected?.length === 0} onClick={() => update({...scope, prosthesisIds: []})}>
+          Közös lépés
+        </button>
+        {options.map(device => {
+          const active = selected?.includes(device.id) ?? false;
+          return <button type="button" key={device.id} aria-pressed={active} onClick={() => update({
+            ...scope, prosthesisIds: active ? selected!.filter(id => id !== device.id) : [...(selected ?? []), device.id],
+          })}>{device.label} · {device.jaw === 'felso' ? 'felső' : 'alsó'}</button>;
+        })}
+      </div>
+    </div>}
+    {unresolved && <span>A meglévő fogpótlás-kapcsolat megmarad.</span>}
+  </fieldset>;
+}
 
 // Updates are sparse. In particular, an auto-generated visit title is never
 // written to its label just because another visit was added or moved.
@@ -35,9 +93,10 @@ function planChanges(before: FlowStep[], draft: VisitDraft[]) {
     const old = prior.get(step.id);
     if (!old) {
       changed = true;
-      return { id: null, name: step.name.trim(), gap: step.gap, minutes: step.minutes, pool: step.pool ?? 'work' };
+      return { id: null, ...scopeChanges(undefined, step.scope), name: step.name.trim(), gap: step.gap, minutes: step.minutes, pool: step.pool ?? 'work' };
     }
     const patch = {
+      ...scopeChanges(old.scope, step.scope),
       ...(old.name.trim() !== step.name.trim() && { name: step.name.trim() }),
       ...(old.gap !== step.gap && { gap: step.gap }),
       ...(old.minutes !== step.minutes && { minutes: step.minutes }),
@@ -48,7 +107,7 @@ function planChanges(before: FlowStep[], draft: VisitDraft[]) {
   return { rows, removed, changed };
 }
 
-export function PlanEditor({ data, patient, onClose, onApply, persist, preview = !persist }: EditorProps) {
+export function PlanEditor({ data, devices, canEditScope, patient, onClose, onApply, persist, preview = !persist }: EditorProps) {
   const [draft, setDraft] = useState<VisitDraft[]>(() => data.steps.filter(s => s.patient === patient.id));
   const [priority, changePriority] = useState(patient.priority);
   const [busy, setBusy] = useState(false);
@@ -65,7 +124,8 @@ export function PlanEditor({ data, patient, onClose, onApply, persist, preview =
     [next[a], next[b]] = [next[b], next[a]];
     setDraft(next);
   };
-  const invalid = draft.some(s => !s.name.trim());
+  const invalid = draft.some(s => !s.name.trim() || (!s.scope?.readOnly && !fixed(s) &&
+    scopeChanges(prior.find(row => row.id === s.id)?.scope, s.scope).teeth && !validTeeth(s.scope)));
   const canSave = !!persist?.revision && !busy && !stale && changed && !invalid &&
     rows.every(r => r.minutes == null || r.minutes > 0) && (!removed.length || confirmRemoval);
 
@@ -100,7 +160,7 @@ export function PlanEditor({ data, patient, onClose, onApply, persist, preview =
     </p>}
     <form className="tf-edit" onSubmit={event => {
       event.preventDefault();
-      if (busy) return;
+      if (busy || invalid) return;
       if (!preview) { void save(); return; }
       const visits = draft.map((s, i) => ({ ...s, name: s.name.trim(), deps: i ? [draft[i - 1].id] : [] }));
       onApply({ ...data, patients: data.patients.map(p => p === patient ? { ...p, priority } : p),
@@ -126,6 +186,9 @@ export function PlanEditor({ data, patient, onClose, onApply, persist, preview =
             title={s.keepGroup ? 'Összevont munkafázisok' : undefined}
             onClick={() => { setConfirmRemoval(false); setDraft(draft.filter(v => v !== s)); }}><Trash2 /></button>
         </div>}
+        {persist && canEditScope && !fixed(s) && !s.keepGroup && !s.scope?.readOnly && (s.scope || !prior.some(v => v.id === s.id)) &&
+          <VisitScope index={i+1} scope={s.scope ?? {teeth: []}} devices={devices} disabled={busy}
+            update={scope => patch(s.id, { scope })} />}
         {persist && !prior.some(v => v.id === s.id) && <label className="col-span-full">Az alkalom típusa
           <select disabled={busy || fixed(s)} value={s.pool ?? 'work'} onChange={e => patch(s.id, { pool: e.target.value as VisitDraft['pool'] })}>
             <option value="work">Kezelés</option><option value="consult">Konzultáció</option><option value="control">Kontroll</option>

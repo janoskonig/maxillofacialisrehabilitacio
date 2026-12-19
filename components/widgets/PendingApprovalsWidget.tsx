@@ -4,7 +4,7 @@ import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTi
 import { DashboardWidget } from '../DashboardWidget';
 import { CheckCircle, Clock, User } from 'lucide-react';
 import Link from 'next/link';
-import { treatmentWorkspaceHref } from '@/lib/treatment-workspace';
+import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 
 interface PendingApproval {
   id: string;
@@ -39,7 +39,7 @@ export function PendingApprovalsWidget({ approvals }: PendingApprovalsWidgetProp
           return (
             <Link
               key={approval.id}
-              href={treatmentWorkspaceHref(approval.patientId, approval.episodeId) + '#gyors-foglalas'}
+              href={treatmentPlannerHref(approval.patientId, approval.episodeId) + (approval.episodeId ? '&' : '?') + 'appointments=1'}
               className="block p-2 rounded-lg border border-medical-warning/30 bg-gradient-to-br from-medical-warning/10 to-medical-error/5 hover:shadow-soft transition-all duration-200 animate-fade-in"
             >
               <div className="flex items-start justify-between gap-2">

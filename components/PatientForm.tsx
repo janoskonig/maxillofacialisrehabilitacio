@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import type { BeforeLeave } from '@/components/layout/AppShell';
 import { useForm, useWatch, type FieldErrors } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Patient, type PatientEpisode, patientQuickIntakeSchema, patientSchema } from '@/lib/types';
+import { Patient, patientQuickIntakeSchema, patientSchema } from '@/lib/types';
 import { patientFormFields } from '@/lib/patient-chart/form-scope';
 import { hasReferral, formatPatientPhone } from '@/lib/patient-form-values';
 import { formatDateForInput } from '@/lib/dateUtils';
@@ -27,16 +27,14 @@ import {
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useUnsavedNavigation } from '@/hooks/useUnsavedNavigation';
-import { resolveTreatment } from '@/lib/episode-overview';
-import { FlowAppointments } from './treatment-flow/FlowAppointments';
+import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import { useStaffUser } from '@/contexts/StaffUserContext';
 import { savePatient, ApiError } from '@/lib/storage';
 import { tajHasChecksumError } from '@/lib/taj-validation';
 import { isSearchableTaj, type DuplicateMatch } from '@/lib/patient-duplicate-check';
 import { usePatientAutoSave, normalizeToothData, buildSavePayload, type ToothStatus } from '@/hooks/usePatientAutoSave';
 import { usePatientConflictResolution } from '@/hooks/usePatientConflictResolution';
-import { parseLockToken, shouldAdoptLockToken } from '@/lib/patient-lock-token';
-import type { ToothTreatmentCompletionResult } from '@/components/ToothTreatmentPanel';
+import { parseLockToken } from '@/lib/patient-lock-token';
 import { PatientDocuments } from './PatientDocuments';
 import { PatientQuickTaskBlock } from './PatientQuickTaskBlock';
 import { useToast } from '@/contexts/ToastContext';
@@ -118,11 +116,7 @@ interface PatientFormProps {
   minimalNewPatient?: boolean;
   /** Üzenetből érkező dokumentum-link: megnyitja az előnézetet betöltés után. */
   highlightDocumentId?: string | null;
-  /**
-   * A beteg szerveroldali frissülése MENTÉS NÉLKÜL (pl. egy fog-kezelés lezárása
-   * átírta a fogtérképet és a zár-tokent). A szülőnek ilyenkor is frissítenie kell a
-   * `patient` state-jét, különben a fülváltásos remount elavult adattal indul.
-   */
+  /** Ütközés utáni frissítéskor a szülő is a friss kartonadatokat kapja. */
   onPatientRefreshed?: (patient: Patient) => void;
 }
 
@@ -180,61 +174,6 @@ const fieldToSectionMap: Record<string, string> = {
   // betegvizsgalat - fogazati státusz mezők (sok, de a legfontosabbak)
   // Note: betegvizsgalat section has many fields, we'll count all errors that don't belong to other sections
 };
-
-function PatientFormAppointments({ patientId, patientName, episodeId, deceased }: {
-  patientName?: string | null;
-  patientId: string;
-  episodeId: string | null;
-  deceased: boolean;
-}) {
-  const [episodes, setEpisodes] = useState<PatientEpisode[] | null>(null);
-  const [selectedId, setSelectedId] = useState(episodeId);
-  const [failed, setFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    async function load() {
-      try {
-        const response = await fetch(`/api/patients/${patientId}/episodes`, {
-          credentials: 'include', cache: 'no-store', signal: controller.signal,
-        });
-        if (!response.ok) throw new Error();
-        const data = await response.json();
-        if (!Array.isArray(data.episodes)) throw new Error();
-        if (!controller.signal.aborted) {
-          setEpisodes(data.episodes.filter((entry: PatientEpisode) => entry.patientId === patientId));
-        }
-      } catch {
-        if (!controller.signal.aborted) setFailed(true);
-      }
-    }
-    void load();
-    return () => controller.abort();
-  }, [patientId, attempt]);
-
-  if (failed) return <p role="alert">A kezelések nem tölthetők be. <button type="button" className="underline"
-    onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Újrapróbálás</button></p>;
-  if (!episodes) return <p role="status">Időpontok betöltése…</p>;
-
-  const { episode, issue } = resolveTreatment(episodes, selectedId);
-  return <div className="space-y-3">
-    {issue === 'episode' && <p role="alert">A hivatkozott kezelés nem található a beteg kartonján.</p>}
-    {(episodes.length > 1 || (episodes.length === 1 && !episode)) && (
-      <label className="block text-sm font-medium">Kezelés kiválasztása
-        <select className="form-input mt-1 block w-full sm:max-w-md" aria-label="Ellátási epizód kiválasztása"
-          value={episode?.id ?? ''} onChange={event => setSelectedId(event.target.value)}>
-          <option value="" disabled>Válasszon kezelést…</option>
-          {episodes.map(entry => <option key={entry.id} value={entry.id}>
-            {entry.caseTitle || entry.chiefComplaint || 'Kezelés'} · {entry.status === 'open' ? 'Folyamatban' : entry.status === 'closed' ? 'Lezárt' : 'Szünetel'} · {entry.id.slice(0, 8)}
-          </option>)}
-        </select>
-      </label>
-    )}
-    {(!issue || issue === 'choose') && <FlowAppointments patientId={patientId} episodeId={episode?.id ?? null} episodes={episodes}
-      patientName={patientName} canPlan={!deceased && (!episode || episode.status === 'open')} />}
-  </div>;
-}
 
 export function PatientForm({
   unsavedChangesRef,
@@ -493,19 +432,6 @@ export function PatientForm({
     return initial as Record<string, ToothStatus>;
   });
 
-  const kezelesiTervFelso = watch('kezelesiTervFelso') || [];
-  const kezelesiTervAlso = watch('kezelesiTervAlso') || [];
-  const kezelesiTervArcotErinto = watch('kezelesiTervArcotErinto') || [];
-
-  // Kezeléstípusok a dropdownhoz (treatment_types)
-  const [treatmentTypes, setTreatmentTypes] = useState<Array<{ id: string; code: string; labelHu: string }>>([]);
-  useEffect(() => {
-    fetch('/api/treatment-types', { credentials: 'include' })
-      .then((r) => r.ok ? r.json() : Promise.resolve({ treatmentTypes: [] }))
-      .then((data) => setTreatmentTypes(data.treatmentTypes ?? []))
-      .catch(() => setTreatmentTypes([]));
-  }, []);
-
   // Watch all form values - useWatch for memoized snapshot
   const formValues = useWatch({ control });
 
@@ -530,7 +456,7 @@ export function PatientForm({
     applyRefreshedPatient,
   });
 
-  // Preserve the newer token if a parent render precedes the tooth update.
+  // Do not roll back a refreshed lock token on a stale parent render.
   const preserveNewerLockToken = useCallback((incoming: Patient): Patient => {
     const held = currentPatientRef.current?.updatedAt;
     const heldToken = parseLockToken(held);
@@ -540,37 +466,6 @@ export function PatientForm({
     }
     return incoming;
   }, []);
-
-  /**
-   * Egy fog-kezelés lezárása után a szerver érvényteleníti a beteg zár-tokenjét
-   * (a fogtérkép a form birtokában lévő adat). Ha EZ a fül volt naprakész, átvesszük
-   * az új tokent — így a felhasználó nem a saját műveletétől kap 409-et; a többi
-   * megnyitott lap viszont továbbra is konfliktust jelez.
-   *
-   * A feltételeket a `shouldAdoptLockToken` dönti el: a lezárás előtti szerver-token
-   * egyezzen a miénkkel (bizonyíték), és az új szigorúan újabb legyen (monotonitás).
-   */
-  const handlePatientLockTokenRefreshed = useCallback(
-    (result: ToothTreatmentCompletionResult, nextFogak: Record<string, ToothStatus>) => {
-      const current = currentPatientRef.current;
-      if (!current) return;
-      if (!shouldAdoptLockToken(current.updatedAt, result.patientPreviousUpdatedAt, result.patientUpdatedAt)) {
-        return;
-      }
-      const refreshed: Patient = {
-        ...current,
-        updatedAt: result.patientUpdatedAt as string,
-        meglevoFogak: nextFogak,
-      };
-      updateCurrentPatient(refreshed);
-      // A szülő `patient` state-jét is frissítjük: a fülváltás unmountolja ezt a
-      // formot, és a remount a prop-ból inicializál. Enélkül a lezárás után átváltva
-      // a form a RÉGI tokennel és a RÉGI fogtérképpel indulna — az első autosave 409-et
-      // kapna, „Felülírás"-nál pedig visszaírná a szerver vetítése fölé a régi állapotot.
-      onPatientRefreshed?.(refreshed);
-    },
-    [updateCurrentPatient, onPatientRefreshed]
-  );
 
   // Don't commit a draft while the user is deciding whether to discard it.
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
@@ -789,77 +684,6 @@ export function PatientForm({
       shouldDirty: normalizeObject(fogak) !== normalizeObject(currentPatientRef.current?.meglevoFogak || {}),
     });
   }, [fogak, setValue]);
-
-  // KEZELÉSI TERV listák kezelése (treatmentTypeCode = treatment_types.code)
-  const defaultTreatmentCode = treatmentTypes[0]?.code ?? 'zarolemez';
-  const addKezelesiTervFelso = () => {
-    if (isViewOnly) return;
-    const current = kezelesiTervFelso || [];
-    setValue('kezelesiTervFelso', [
-      ...current,
-      { treatmentTypeCode: defaultTreatmentCode, tervezettAtadasDatuma: null, elkeszult: false }
-    ]);
-  };
-
-  const removeKezelesiTervFelso = (index: number) => {
-    if (isViewOnly) return;
-    const current = kezelesiTervFelso || [];
-    setValue('kezelesiTervFelso', current.filter((_, i) => i !== index));
-  };
-
-  const updateKezelesiTervFelso = (index: number, field: 'treatmentTypeCode' | 'tervezettAtadasDatuma' | 'elkeszult', value: any) => {
-    if (isViewOnly) return;
-    const current = kezelesiTervFelso || [];
-    const updated = [...current];
-    updated[index] = { ...updated[index], [field]: value };
-    setValue('kezelesiTervFelso', updated);
-  };
-
-  const addKezelesiTervAlso = () => {
-    if (isViewOnly) return;
-    const current = kezelesiTervAlso || [];
-    setValue('kezelesiTervAlso', [
-      ...current,
-      { treatmentTypeCode: defaultTreatmentCode, tervezettAtadasDatuma: null, elkeszult: false }
-    ]);
-  };
-
-  const removeKezelesiTervAlso = (index: number) => {
-    if (isViewOnly) return;
-    const current = kezelesiTervAlso || [];
-    setValue('kezelesiTervAlso', current.filter((_, i) => i !== index));
-  };
-
-  const updateKezelesiTervAlso = (index: number, field: 'treatmentTypeCode' | 'tervezettAtadasDatuma' | 'elkeszult', value: any) => {
-    if (isViewOnly) return;
-    const current = kezelesiTervAlso || [];
-    const updated = [...current];
-    updated[index] = { ...updated[index], [field]: value };
-    setValue('kezelesiTervAlso', updated);
-  };
-
-  const addKezelesiTervArcotErinto = () => {
-    if (isViewOnly) return;
-    const current = kezelesiTervArcotErinto || [];
-    setValue('kezelesiTervArcotErinto', [
-      ...current,
-      { tipus: 'orrepitézis', elhorgonyzasEszkoze: null, tervezettAtadasDatuma: null, elkeszult: false }
-    ]);
-  };
-
-  const removeKezelesiTervArcotErinto = (index: number) => {
-    if (isViewOnly) return;
-    const current = kezelesiTervArcotErinto || [];
-    setValue('kezelesiTervArcotErinto', current.filter((_, i) => i !== index));
-  };
-
-  const updateKezelesiTervArcotErinto = (index: number, field: 'tipus' | 'elhorgonyzasEszkoze' | 'tervezettAtadasDatuma' | 'elkeszult', value: any) => {
-    if (isViewOnly) return;
-    const current = kezelesiTervArcotErinto || [];
-    const updated = [...current];
-    updated[index] = { ...updated[index], [field]: value };
-    setValue('kezelesiTervArcotErinto', updated);
-  };
 
   const handleToothToggle = (toothNumber: string) => {
     if (isViewOnly) return;
@@ -1606,7 +1430,7 @@ export function PatientForm({
             patient={patient}
             showToast={showToast}
             sectionErrors={sectionErrors}
-            onPatientLockTokenRefreshed={handlePatientLockTokenRefreshed}
+            showToothTreatments={false}
           />
         )}
 
@@ -1692,11 +1516,14 @@ export function PatientForm({
           />
         )}
 
-        {shouldShowSection('idopont') && ['admin', 'fogpótlástanász', 'beutalo_orvos'].includes(userRole) && (
+        {shouldShowSection('idopont') && !staff?.restrictedView && ['admin', 'fogpótlástanász', 'beutalo_orvos'].includes(userRole) && (
           <div id="section-idopont" className="scroll-mt-24">
-            {patientId ? <PatientFormAppointments key={JSON.stringify([patientId, episodeId])}
-              patientId={patientId} patientName={currentPatient?.nev} episodeId={episodeId} deceased={!!currentPatient?.halalDatum} />
-              : <p>A kezelési terv és az időpontok a beteg mentése után érhetők el.</p>}
+            {!patientId ? <p>A kezelési terv és az időpontok a beteg mentése után érhetők el.</p>
+              : currentPatient?.halalDatum ? <p>Az ellátás lezárult.</p>
+              : <Link prefetch={false} href={treatmentPlannerHref(patientId, episodeId)}
+                  className="btn-primary inline-flex items-center gap-2">
+                  <Calendar aria-hidden size={16} />Kezeléstervező
+                </Link>}
           </div>
         )}
 

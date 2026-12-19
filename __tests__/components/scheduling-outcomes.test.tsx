@@ -70,7 +70,7 @@ describe('Today outcome editor', () => {
     fireEvent.click(screen.getByText('Mentés'));
     fireEvent.click(await screen.findByTitle('Új időpont foglalása ehhez a lépéshez'));
     expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toEqual({ appointmentType: 'egyeb' });
-    expect(state.push).toHaveBeenCalledWith('/patients/patient/episodes?episodeId=episode-2&rebookPhase=phase-7#kezelesi-alkalmak');
+    expect(state.push).toHaveBeenCalledWith('/patients/patient/planner?episodeId=episode-2&workPhaseId=phase-7');
   });
 
   it('keeps the stage warning and directs staff to the episode after incoming data refreshes', async () => {

@@ -7,7 +7,16 @@ export interface FlowPatient {
   priority: number;
 }
 
+export type FlowScope = {
+  teeth: string[];
+  // Missing means unreviewed. An explicit empty list represents a shared step.
+  prosthesisIds?: string[];
+  jaw?: 'felso' | 'also' | 'mindketto' | null;
+  readOnly?: boolean;
+};
+
 export interface FlowStep {
+  scope?: FlowScope;
   id: string;
   patient: string;
   name: string;

@@ -2,7 +2,7 @@ import type { TimelineEpisode } from '@/components/TreatmentPlanGantt/types';
 import { validateSnapshot } from '@/lib/treatment-flow/engine';
 import type { FlowAppointment, FlowSnapshot } from '@/lib/treatment-flow/types';
 import { deriveWorklistRowState, getWorklistItemKey, type WorklistItemBackend } from '@/lib/worklist-types';
-import { buildVisitGroups, mapVisitsResponse, mapWorkPhasesResponse, type EpisodeStep } from '../../visit-plan-types';
+import { buildVisitGroups, effectiveStatus, mapUnattachedAppointments, mapVisitsResponse, mapWorkPhasesResponse, type EpisodeStep } from '../../visit-plan-types';
 import { fetchMorePlannerSlots, fetchPlannerSlots, plannerGroups, toPlannerVisit } from '../live';
 import type { PlannerVisit } from '../model';
 import { loadFlowSnapshot, mergeAppointment } from './snapshot';
@@ -56,13 +56,40 @@ async function readVisits(patientId: string, episodeId: string, rows: WorklistIt
       visit.planLocked = true;
     }
     if (group.phases.length > 1 || group.phases.some(p => p.mergedIntoStepId)) visit.keepGroup = true;
+    const phase = group.phases.length === 1 ? group.phases[0] : null;
+    if (phase?.clinicalScope) {
+      visit.scope = {
+        jaw: phase.jaw, teeth: phase.teeth,
+        ...(phase.clinicalScope === 'review' && !phase.prosthesisIds?.length ? {} : { prosthesisIds: phase.prosthesisIds ?? [] }),
+        readOnly: !!(visit.keepGroup || phase.repairCaseId || phase.toothTreatmentId ||
+          steps.some(p => p.mergedIntoStepId === phase.id)),
+      };
+    }
     if (incomplete && visit.status === 'open') visit.unavailable = incomplete;
     return visit;
   });
   const planRevisions: Record<string, string> = {};
   if (typeof board.planRevision === 'string') planRevisions[episodeId] = board.planRevision;
-  return { visits, planRevisions };
+  // Keep legacy phases out of the editable visit graph and slot optimizer.
+  // The same booking can occur on a phase and in unattachedAppointments.
+  const appointments = new Map(mapUnattachedAppointments(board.unattachedAppointments).map(a => [a.id, a.startTime]));
+  const stepsById = new Map(steps.map(step => [step.id, step]));
+  const phases = unassigned.map(step => {
+    const primary = step.mergedIntoStepId ? stepsById.get(step.mergedIntoStepId) : undefined;
+    const item = itemByWorkPhaseId.get(primary?.id ?? step.id);
+    const appointmentId = step.appointmentId ?? primary?.appointmentId ?? item?.bookedAppointmentId ?? item?.currentAppointmentId;
+    const startTime = appointmentId ? appointments.get(appointmentId) ??
+      (item?.bookedAppointmentId === appointmentId ? item.bookedAppointmentStartTime : null) : null;
+    return { id: step.id, code: step.stepCode, pool: step.pool, label: label(step),
+      status: effectiveStatus(step, stepsById), appointmentId, startTime };
+  });
+  for (const phase of phases) if (phase.appointmentId) appointments.delete(phase.appointmentId);
+  return { visits, planRevisions, unassigned: phases.length || appointments.size ? {
+    patientId, episodeId, phases, appointments: Array.from(appointments, ([id, startTime]) => ({ id, startTime })),
+  } : undefined };
 }
+
+export type UnassignedWork = NonNullable<Awaited<ReturnType<typeof loadEpisodePlan>>['unassigned']> & { selectedPhaseId?: string };
 
 /** Read the saved plan only. The caller decides when to search for openings. */
 export async function loadEpisodePlan(patientId: string, episodeId: string, signal: AbortSignal) {

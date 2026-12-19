@@ -7,6 +7,7 @@ import { createClinicalPackage,packageSchema } from '@/lib/prosthesis-lifecycle/
 import { createOpenEpisodeWithInitialStageZero } from '@/lib/patient-episode-create';
 import { createTestEpisode,createTestPatient,createTestUser,createTestSlot,createTestAppointment,cleanupCreated } from './helpers/factories';
 import { PATCH as savePlanRoute,GET as getPlanRoute } from '@/app/api/episodes/[id]/treatment-plan/route';
+import { POST as postLifecycle } from '@/app/api/patients/[id]/prosthesis-lifecycle/route';
 import { authedRequest } from './helpers/auth';
 import { loadNeakTreatmentSources } from '@/lib/neak-treatment-sources';
 import { buildTreatmentExportContent } from '@/lib/neak-treatment-content';
@@ -59,6 +60,23 @@ async function editorSave(s:Awaited<ReturnType<typeof setup>>,episodeId:string,b
   }),{params:{id:episodeId}});
 }
 describe('prosthesis lifecycle with clinical dates',()=>{
+  it('rejects unauthorized plan changes and keeps booked or completed phases intact', async () => {
+    const s = await setup();
+    const phase = { action:'work', episodeId:s.episode.id, scope:'episode', prosthesisIds:[], label:'Előkészítés' };
+    const referring = await createTestUser(undefined, {role:'beutalo_orvos'});
+    const denied = await postLifecycle(await authedRequest(`http://test.local/api/patients/${s.patient.id}/prosthesis-lifecycle`, {
+      user: { ...referring, role:'beutalo_orvos' }, method:'POST',
+      body: { ...phase, occurredOn:'2026-01-02', source:'Teszt', requestKey:crypto.randomUUID() },
+    }), { params: { id:s.patient.id } });
+    expect(denied.status).toBe(403);
+    const target = await s.run(phase);
+    for (const status of ['scheduled','completed']) {
+      await getDbPool().query('UPDATE episode_work_phases SET status=$2 WHERE id=$1', [target.id,status]);
+      await expect(s.run({ ...phase, workPhaseId:target.id })).rejects.toMatchObject({status:409});
+      expect((await s.load()).work.filter(w => w.id === target.id)).toMatchObject([{ status, custom_label:phase.label }]);
+    }
+  });
+
   it('stores every detailed component identity and keeps combined parts in a frozen plan',async()=>{
     const s=await setup();
     const positions=COMPONENT_IDS.map(role=>({tooth:14,role}));

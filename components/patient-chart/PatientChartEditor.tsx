@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import {
-  CalendarClock, CalendarDays, FolderOpen, LayoutDashboard, ListChecks, MessageCircle,
+  CalendarDays, FolderOpen, LayoutDashboard, ListChecks, MessageCircle,
   Pencil, Stethoscope, User, HeartPulse,
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
@@ -101,7 +101,6 @@ export function PatientChartEditor({ patient, patientId, user, episodeId, onPati
   const needsSelection = !current && (!!episodeId || open.length > 1);
   const tabs = [
     { label: 'Áttekintés', icon: LayoutDashboard, href: overview },
-    { label: 'Terv és időpontok', icon: CalendarClock, href: planner },
     { label: 'Törzsadatok', icon: User, id: 'torzsadatok' },
     { label: 'Anamnézis és vizsgálat', icon: Stethoscope, id: 'anamnezis' },
     { label: 'Kezelés menete', icon: ListChecks, href: episodeOverviewHref(patientId, selection) },
@@ -117,8 +116,8 @@ export function PatientChartEditor({ patient, patientId, user, episodeId, onPati
       <Link prefetch={false} href={overview} className="btn-secondary inline-flex items-center gap-2">
         <LayoutDashboard size={16}/> Vissza a kartonhoz
       </Link>
-      {!patient.halalDatum && <Link prefetch={false} href={planner} className="btn-primary inline-flex items-center gap-2" aria-label="Kezeléstervező">
-        <CalendarDays size={16}/><span className="hidden sm:inline">Kezeléstervező</span>
+      {!patient.halalDatum && <Link prefetch={false} href={planner} className="btn-primary inline-flex items-center gap-2" aria-label="Treatment Flow">
+        <CalendarDays size={16}/><span className="hidden sm:inline">Treatment Flow</span>
       </Link>}
     </>}>
     <div className="mx-auto min-w-0 max-w-[1480px] space-y-4 [overflow-wrap:anywhere]">

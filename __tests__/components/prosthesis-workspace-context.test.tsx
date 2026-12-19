@@ -2,7 +2,7 @@ import { afterEach,describe,expect,it,vi } from 'vitest';
 import { cleanup,fireEvent,render,screen,waitFor } from '@testing-library/react';
 import { ProsthesisLifecycle } from '@/components/prosthesis-lifecycle/ProsthesisLifecycle';
 
-const mocks=vi.hoisted(()=>({confirm:vi.fn(),initial:vi.fn()}));
+const mocks=vi.hoisted(()=>({confirm:vi.fn(),initial:vi.fn(),onPlan:vi.fn()}));
 vi.mock('@/contexts/ToastContext',()=>({useToast:()=>({confirm:mocks.confirm})}));
 vi.mock('next/link',()=>({default:({children,...props}:any)=><a {...props}>{children}</a>}));
 vi.mock('@/components/prosthesis-lifecycle/ProsthesisOverview',()=>({ProsthesisOverview:({data}:any)=><section aria-label="Készülékek">{data.prostheses.map((p:any)=><p key={p.id}>{p.label}</p>)}</section>}));
@@ -12,7 +12,7 @@ const workspace={patientName:'Minta beteg',episodes:[{id:'construction',status:'
   episodeLinks:[{episode_id:'repair',prosthesis_id:'one'}],events:[],conflicts:[],closureReview:[],legacyEncounters:[],states:[],plans:[],tasks:[],repairs:[],packages:[],documents:[],work:[]};
 function setup(episodeId='construction',onStateChange=vi.fn()){
   mocks.confirm.mockResolvedValue(true);vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify(workspace),{status:200})));
-  render(<ProsthesisLifecycle patientId="patient" selectedEpisodeId={episodeId} embedded onStateChange={onStateChange}/>);return onStateChange;
+  render(<ProsthesisLifecycle patientId="patient" selectedEpisodeId={episodeId} embedded canPlan onPlan={mocks.onPlan} onStateChange={onStateChange}/>);return onStateChange;
 }
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.clearAllMocks();localStorage.clear();});
 describe('Integrated prosthesis workspace context',()=>{
@@ -26,9 +26,12 @@ describe('Integrated prosthesis workspace context',()=>{
   });
   it('registers into the selected open episode and reports unsaved edits to the shared workspace',async()=>{
     const onStateChange=setup();await screen.findByText('Kiválasztott készülék');
-    fireEvent.click(screen.getByRole('button',{name:'Fogpótlás felvétele'}));
+    fireEvent.click(screen.getByRole('button',{name:'Új fogpótlás tervezése'}));
+    expect(mocks.onPlan).toHaveBeenCalledWith('/patients/patient/planner?episodeId=construction&action=register');
+    expect(mocks.initial).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'Korábbi fogpótlás felvétele'}));
     await screen.findByRole('button',{name:'Piszkozat módosítása'});
-    expect(mocks.initial).toHaveBeenLastCalledWith({action:'register',episodeId:'construction',episodeMode:'existing',origin:'local'});
+    expect(mocks.initial).toHaveBeenLastCalledWith({action:'register',historical:true,episodeId:null,origin:'external'});
     fireEvent.click(screen.getByRole('button',{name:'Piszkozat módosítása'}));
     await waitFor(()=>expect(onStateChange).toHaveBeenLastCalledWith({dirty:true,saving:false}));
     mocks.confirm.mockResolvedValue(false);fireEvent.click(screen.getByRole('button',{name:'Piszkozat bezárása'}));

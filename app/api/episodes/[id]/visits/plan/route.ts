@@ -7,6 +7,7 @@ import { HttpError } from '@/lib/auth-server';
 import { getDbPool } from '@/lib/db';
 import { createEpisodeVisit, deleteEpisodeVisitsIfEmpty, listEpisodeVisits } from '@/lib/episode-visits';
 import { getFullWorkPhaseQuery } from '@/lib/episode-work-phase-select';
+import { probeColumnExists } from '@/lib/schema-probe';
 import { emitSchedulingEvent } from '@/lib/scheduling-events';
 import { projectRemainingSteps } from '@/lib/slot-intent-projector';
 import { visitPlanRevision } from '@/lib/treatment-flow/visit-version';
@@ -18,12 +19,17 @@ const id = z.string().uuid();
 const name = z.string().trim().min(1).max(200);
 const gap = z.number().int().min(0).max(3650);
 const minutes = z.number().int().min(1).max(1440);
+const unique = (values: string[]) => new Set(values).size === values.length;
+const scope = {
+  teeth: z.array(z.string().regex(/^[1-4][1-8]$/)).max(32).refine(unique).optional(),
+  prosthesisIds: z.array(id.toLowerCase()).max(64).refine(unique).optional(),
+};
 const command = z.object({
   patientId: id,
   revision: z.string().regex(/^[0-9a-f]{64}$/),
   rows: z.array(z.union([
-    z.object({ id, name: name.optional(), gap: gap.optional(), minutes: minutes.optional() }).strict(),
-    z.object({ id: z.null(), name, gap, minutes, pool: z.enum(['work', 'consult', 'control']) }).strict(),
+    z.object({ id, name: name.optional(), gap: gap.optional(), minutes: minutes.optional(), ...scope }).strict(),
+    z.object({ id: z.null(), name, gap, minutes, pool: z.enum(['work', 'consult', 'control']), ...scope }).strict(),
   ])).max(250),
   remove: z.array(id).max(250),
 }).strict();
@@ -38,11 +44,84 @@ type Phase = {
   mergedIntoWorkPhaseId: string | null;
   pathwayOrderIndex: number;
   seq: number | null;
+  jaw: string | null;
+  toothTreatmentId: string | null;
+  repairCaseId?: string | null;
+  teeth: string[];
+  prosthesisIds?: string[];
+  clinicalScope?: 'episode' | 'prosthesis' | 'review';
 };
+type Row = Command['rows'][number];
+const editsScope = (row: Row) => row.teeth !== undefined || row.prosthesisIds !== undefined;
+
+// Both lists are sparse replacements. A tooth change alone must not resolve
+// a legacy review flag, alter prosthesis goals or change clinical dependencies.
+async function saveScope(
+  db: PoolClient, episodeId: string, patientId: string, changedBy: string,
+  phase: Pick<Phase, 'id' | 'jaw' | 'teeth' | 'clinicalScope' | 'prosthesisIds'>, row: Row,
+) {
+  const jaw = phase.jaw === 'felso' || phase.jaw === 'also' ? phase.jaw : null;
+  const changes: string[] = [];
+  if (row.teeth !== undefined) {
+    const teeth = [...row.teeth].sort();
+    if (jaw && teeth.some(n => (Number(n) < 30) !== (jaw === 'felso'))) {
+      throw new HttpError(400, 'A foghely nem a munkafázis állcsontjához tartozik.');
+    }
+    if (teeth.join(',') !== phase.teeth.join(',')) {
+      await db.query('DELETE FROM episode_work_phase_teeth WHERE episode_work_phase_id=$1', [phase.id]);
+      if (teeth.length) await db.query(
+        'INSERT INTO episode_work_phase_teeth(episode_work_phase_id,tooth_number) SELECT $1,unnest($2::text[])',
+        [phase.id, teeth],
+      );
+      changes.push(`Foghelyek [${phase.teeth.join(', ')}] → [${teeth.join(', ')}]`);
+    }
+  }
+  if (row.prosthesisIds !== undefined) {
+    if (!await probeColumnExists(db, 'episode_work_phases', 'clinical_scope') ||
+        !await probeColumnExists(db, 'prosthesis_episode_links', 'purpose')) {
+      throw new HttpError(409, 'A fogpótlások epizódkapcsolata még nem érhető el.');
+    }
+    const ids = [...row.prosthesisIds].sort();
+    const previous = phase.prosthesisIds ?? [];
+    const clinicalScope = ids.length ? 'prosthesis' : 'episode';
+    if (ids.length) {
+      const devices = await db.query(
+        `SELECT p.id,p.jaw FROM prostheses p
+         JOIN prosthesis_episode_links l ON l.prosthesis_id=p.id AND l.episode_id=p.episode_id
+         WHERE p.patient_id=$1 AND p.episode_id=$2 AND p.id=ANY($3::uuid[])
+           AND p.origin='local' AND NOT p.mapping_review_required AND l.purpose='construction'
+         ORDER BY p.id FOR SHARE OF p,l`,
+        [patientId, episodeId, ids],
+      );
+      if (devices.rowCount !== ids.length || (jaw && devices.rows.some(p => p.jaw !== jaw))) {
+        throw new HttpError(409, 'A fogpótlás nem kapcsolható ehhez az epizódhoz vagy állcsonthoz.');
+      }
+    }
+    if (phase.clinicalScope !== clinicalScope || previous.join(',') !== ids.join(',')) {
+      await db.query('DELETE FROM work_phase_prostheses WHERE work_phase_id=$1', [phase.id]);
+      if (ids.length) await db.query(
+        `INSERT INTO work_phase_prostheses(work_phase_id,prosthesis_id,goal_id)
+         SELECT $1,p.id,g.id FROM unnest($2::uuid[]) AS p(id)
+         LEFT JOIN episode_prosthesis_goals g ON g.definitive_prosthesis_id=p.id
+           AND g.episode_id=$3 AND g.patient_id=$4`,
+        [phase.id, ids, episodeId, patientId],
+      );
+      await db.query('UPDATE episode_work_phases SET clinical_scope=$3 WHERE id=$1 AND episode_id=$2',
+        [phase.id, episodeId, clinicalScope]);
+      changes.push(`Pótlások [${previous.join(', ') || phase.clinicalScope}] → [${ids.join(', ') || clinicalScope}]`);
+    }
+  }
+  if (changes.length) await insertWorkPhaseAudit(db, {
+    episodeId, episodeWorkPhaseId: phase.id, changedBy, changeType: 'scope_change',
+    oldStatus: 'pending', newStatus: 'pending', reason: changes.join(' · '),
+  });
+}
 
 // A plan edit must never edit an appointment. Protect every member of a
 // booked/completed visit and retain hidden rows that were not in the editor.
-async function savePlan(db: PoolClient, episodeId: string, input: Command, changedBy: string) {
+async function savePlan(
+  db: PoolClient, episodeId: string, input: Command, changedBy: string, canEditScope: boolean,
+) {
   const subject = await db.query(
     `SELECT e.status, p.halal_datum
      FROM patient_episodes e JOIN patients p ON p.id = e.patient_id
@@ -69,6 +148,14 @@ async function savePlan(db: PoolClient, episodeId: string, input: Command, chang
   if (new Set(keys).size !== keys.length || keys.some(key => !byId.has(key))) {
     throw new HttpError(409, 'Érvénytelen vagy ismételt alkalom.');
   }
+  // Deletion cascades to tooth and device bindings. Check the stored scope
+  // under the same locks even if the request contains only visit IDs.
+  if (!canEditScope && input.remove.some(visitId => members(visitId).some(phase =>
+    phase.teeth.length || phase.prosthesisIds?.length || phase.toothTreatmentId || phase.repairCaseId ||
+    phase.jaw || (phase.clinicalScope && phase.clinicalScope !== 'review')
+  ))) {
+    throw new HttpError(403, 'Klinikai adatokhoz kapcsolt alkalmat nem törölhetsz.');
+  }
   const deleted = new Set(input.remove);
   const original = visits.filter(v => !deleted.has(v.id)).map(v => v.id);
   const selected = new Set(existing);
@@ -89,8 +176,15 @@ async function savePlan(db: PoolClient, episodeId: string, input: Command, chang
     if (key && locked(key)) block++;
   }
   for (const row of input.rows) {
-    if (row.id && locked(row.id) && (row.name != null || row.gap != null || row.minutes != null)) {
+    if (row.id && locked(row.id) && (row.name != null || row.gap != null || row.minutes != null || editsScope(row))) {
       throw new HttpError(409, 'Rögzített alkalom nem módosítható.');
+    }
+    if (row.id && editsScope(row)) {
+      const group = members(row.id);
+      if (group.length !== 1 || group[0].mergedIntoWorkPhaseId || group[0].toothTreatmentId ||
+          group[0].repairCaseId || phases.some(p => p.mergedIntoWorkPhaseId === group[0].id)) {
+        throw new HttpError(409, 'Foghely és fogpótlás csak önálló, fogkezeléshez vagy javításhoz nem kötött munkafázison módosítható.');
+      }
     }
   }
 
@@ -133,14 +227,18 @@ async function savePlan(db: PoolClient, episodeId: string, input: Command, chang
       );
       await insertWorkPhaseAudit(db, { ...audit, episodeWorkPhaseId: phaseId, changeType: 'create',
         newStatus: 'pending', reason: 'Új tervezett alkalom' });
-    } else if (row.name != null || row.gap != null || row.minutes != null) {
+      if (editsScope(row)) await saveScope(db, episodeId, input.patientId, changedBy,
+        { id: phaseId, jaw: null, teeth: [], clinicalScope: 'review' }, row);
+    } else {
+      const group = members(row.id);
+      if (editsScope(row)) await saveScope(db, episodeId, input.patientId, changedBy, group[0], row);
+      if (row.name == null && row.gap == null && row.minutes == null) continue;
       await db.query(
         `UPDATE episode_visits SET label = COALESCE($3, label), days_offset = COALESCE($4, days_offset),
           planned_duration_minutes = COALESCE($5, planned_duration_minutes)
          WHERE episode_id = $1 AND id = $2`,
         [episodeId, row.id, row.name, row.gap, row.minutes]
       );
-      const group = members(row.id);
       if (group.length === 1 && !group[0].mergedIntoWorkPhaseId && group[0].workPhaseCode.startsWith('adhoc_')) {
         await db.query(
           `UPDATE episode_work_phases SET custom_label = COALESCE($3, custom_label),
@@ -171,10 +269,14 @@ export const PATCH = roleHandler(['admin', 'fogpótlástanász', 'beutalo_orvos'
   if (auth.restrictedView) throw new HttpError(403, 'Korlátozott nézetből nem módosítható a terv.');
   const parsed = command.safeParse(await req.json().catch(() => null));
   if (!id.safeParse(params.id).success || !parsed.success) throw new HttpError(400, 'A terv adatai érvénytelenek.');
+  const canEditScope = auth.role === 'admin' || auth.role === 'fogpótlástanász';
+  if (!canEditScope && parsed.data.rows.some(editsScope)) {
+    throw new HttpError(403, 'A foghelyek és fogpótlások módosításához nincs jogosultságod.');
+  }
   const db = await getDbPool().connect();
   try {
     await db.query('BEGIN');
-    await savePlan(db, params.id, parsed.data, auth.email || auth.userId);
+    await savePlan(db, params.id, parsed.data, auth.email || auth.userId, canEditScope);
     await db.query('COMMIT');
   } catch (error) {
     await db.query('ROLLBACK').catch(() => {});

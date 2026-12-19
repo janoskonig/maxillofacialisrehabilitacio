@@ -13,14 +13,6 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { EpisodeRecallPanel } from '@/components/EpisodeRecallPanel';
 
-// A foglalási szekció nehéz komponens (naptár, slot-lekérések) — itt csak azt
-// ellenőrizzük, hogy a „Foglalás" a meglévő recall-foglalási utat nyitja meg.
-vi.mock('@/components/AppointmentBookingSection', () => ({
-  AppointmentBookingSection: (props: { recallTaskId?: string | null }) => (
-    <div data-testid="booking-section">booking:{props.recallTaskId}</div>
-  ),
-}));
-
 const EPISODE_ID = 'ep1';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -252,7 +244,7 @@ describe('EpisodeRecallPanel — lista és állapotok', () => {
     expect(screen.getAllByText('Foglalás').length).toBe(2);
   });
 
-  it('a Foglalás gomb a meglévő recall-foglalási utat nyitja a sor task-id-jával', async () => {
+  it('a Foglalás a Treatment Flow-ba vezet a beteg, az epizód és a feladat azonosítójával', async () => {
     installFetchMock({
       tasks: [makeTask({ id: 'recall-task-9', label: '6 hónapos kontroll' })],
     });
@@ -261,9 +253,9 @@ describe('EpisodeRecallPanel — lista és állapotok', () => {
     await waitFor(() => {
       expect(screen.getByText('Foglalás')).toBeDefined();
     });
-    fireEvent.click(screen.getByText('Foglalás'));
-
-    expect(screen.getByTestId('booking-section').textContent).toBe('booking:recall-task-9');
+    expect(screen.getByRole('link', {name:'Foglalás'}).getAttribute('href')).toBe(
+      '/patients/p1/planner?episodeId=ep1&recallTaskId=recall-task-9',
+    );
   });
 });
 

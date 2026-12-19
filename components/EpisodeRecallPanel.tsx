@@ -6,13 +6,13 @@ import {
   AlertTriangle,
   CalendarCheck2,
   CheckCircle2,
-  ChevronDown,
+  ArrowUpRight,
   Clock,
   Loader2,
   Plus,
   RotateCcw,
 } from 'lucide-react';
-import { AppointmentBookingSection } from './AppointmentBookingSection';
+import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import {
   RECALL_RISK_LEVELS,
   normalizeRecallRiskLevel,
@@ -59,7 +59,6 @@ export function EpisodeRecallPanel({ episodeId, patientId, readOnly = false, pla
   const [riskLevel, setRiskLevel] = useState<RecallRiskLevel | null>(null);
   const [riskLevelKnown, setRiskLevelKnown] = useState(true);
   const [loading, setLoading] = useState(true);
-  const [bookingTaskId, setBookingTaskId] = useState<string | null>(null);
   const [actingTaskId, setActingTaskId] = useState<string | null>(null);
   const [savingRisk, setSavingRisk] = useState(false);
   const [deletingObsolete, setDeletingObsolete] = useState(false);
@@ -118,7 +117,6 @@ export function EpisodeRecallPanel({ episodeId, patientId, readOnly = false, pla
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? 'A módosítás sikertelen');
-      setBookingTaskId(null);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Hiba történt');
@@ -357,13 +355,13 @@ export function EpisodeRecallPanel({ episodeId, patientId, readOnly = false, pla
                 {!readOnly && <div className="flex items-center gap-2">
                   {!task.completedAt && !task.appointmentId && (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => setBookingTaskId((current) => current === task.id ? null : task.id)}
+                      <Link
+                        prefetch={false}
+                        href={treatmentPlannerHref(patientId, episodeId) + '&recallTaskId=' + encodeURIComponent(task.id)}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-pink-600 text-white text-xs font-medium hover:bg-pink-700"
                       >
-                        Foglalás <ChevronDown className="w-3 h-3" />
-                      </button>
+                        Foglalás <ArrowUpRight aria-hidden className="w-3 h-3" />
+                      </Link>
                       <button
                         type="button"
                         onClick={() => void mutate(task.id, 'complete')}
@@ -389,21 +387,6 @@ export function EpisodeRecallPanel({ episodeId, patientId, readOnly = false, pla
                 </div>}
               </div>
 
-              {!readOnly && bookingTaskId === task.id && !task.appointmentId && !task.completedAt && (
-                <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-800">
-                  <AppointmentBookingSection
-                    patientId={patientId}
-                    episodeId={episodeId}
-                    pool="control"
-                    isViewOnly={false}
-                    standalone
-                    bookingOnly
-                    fixedAppointmentType="recall"
-                    recallTaskId={task.id}
-                    onBooked={() => { setBookingTaskId(null); void load(); }}
-                  />
-                </div>
-              )}
             </div>
           );
         })}

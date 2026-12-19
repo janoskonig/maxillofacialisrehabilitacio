@@ -1,3 +1,4 @@
+import { canPlanDevices } from '@/lib/prosthesis-lifecycle/flow';
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
 import { roleHandler } from '@/lib/api/route-handler';
@@ -178,6 +179,9 @@ export const PATCH = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'
     teeth: newTeeth,
   } = body;
 
+  if (auth.restrictedView || ((newTeeth !== undefined || newJaw !== undefined) && !canPlanDevices(auth))) {
+    return NextResponse.json({error:'Nincs jogosultságod a munkafázis módosításához.'},{status:403});
+  }
   const pool = getDbPool();
 
   const hasScopeFields =

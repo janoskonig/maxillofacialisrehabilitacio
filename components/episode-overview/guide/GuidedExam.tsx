@@ -19,6 +19,7 @@ import {
 import {
   normalizeGuide,
   initialPacket,
+  copyAllowed,
   copyEqual,
   hasValue,
   drugRow,
@@ -33,7 +34,8 @@ import { allergySummary, normalizeHistory } from '@/lib/episode-clinical/history
 import { HistoryFields } from './HistoryFields';
 import { DentalStep } from './DentalStep';
 import { Transfer, Findings, EventHistory } from './ReviewData';
-import { PlanStep } from './PlanStep';
+import { InterventionsStep } from './InterventionsStep';
+import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 
 type Props = {
   chartEdit?: boolean;
@@ -46,7 +48,7 @@ type Props = {
   onSaved: () => void;
   onStateChange: (s: { dirty: boolean; saving: boolean }) => void;
 };
-const steps = ['Alapadatok', 'Anamnézis', 'Fogazati státusz', 'Kezelési terv', 'Ellenőrzés'];
+const steps = ['Alapadatok', 'Anamnézis', 'Fogazati státusz', 'Beavatkozások', 'Ellenőrzés'];
 const lookup = {
   reason: 'Kezelés indoka',
   ...labels,
@@ -54,11 +56,10 @@ const lookup = {
   tnm: 'TNM-besorolás',
   surgeries: 'Műtétek és rekonstrukció',
   teeth: 'Fogábra, foghelyek és implantátumok',
-  plan: 'Közös kezelési terv',
   interventions: 'Beavatkozások',
 };
 const section = (k: string) =>
-  k.startsWith('tooth') || k === 'teeth' ? 2 : ['plan', 'interventions'].includes(k) ? 3 : 1;
+  k.startsWith('tooth') || k === 'teeth' ? 2 : k === 'interventions' ? 3 : 1;
 const fold = (s: string) =>
   s
     .normalize('NFD')
@@ -73,7 +74,6 @@ function context(w: Workspace) {
   if (matching) {
     next.guide.appointmentId = matching.id;
     next.day = matching.day;
-    if (w.current && matching.day < w.current.effectiveOn) next.guide.plan = '';
   }
   return next;
 }
@@ -158,8 +158,6 @@ export function GuidedExam({
     problems.push({ step: 0, key: 'day', label: 'A vizit tényleges napja' });
   if (!g.reason && !w.episode.reason && !problems.some((x) => x.key === 'reason'))
     problems.push({ step: 1, key: 'reason', label: 'Kezelés indoka' });
-  if (p.planVersion !== ctx.planVersion)
-    problems.push({ step: 3, key: 'plan', label: 'A kezelési terv időközben változott' });
   const replace = useCallback(
     (data: Workspace, selectId?: string) => {
       const next = data.guidedContext.draft?.payload ?? initialPacket(data);
@@ -233,6 +231,7 @@ export function GuidedExam({
             setError('A lelet elkészült. A megjelenítéshez frissítsd az adatokat.');
           }
           onSaved();
+          requestAnimationFrame(() => document.getElementById('adatfelulvizsgalat')?.scrollIntoView?.({ block: 'start' }));
         }
       } catch (e) {
         setError((e as Error).message || 'A mentés nem sikerült.');
@@ -255,6 +254,7 @@ export function GuidedExam({
     if (!writable || busy === 'final') return;
     const guide = normalizeHistory(next.guide);
     for (const [k, c] of Object.entries(guide.copies)) {
+      if (!copyAllowed(k)) continue;
       const src = prior.find((r) => r.id === c.source)?.content.guided;
       if (!hasValue(guide, k)) c.decision = 'skipped';
       else if (src && !copyEqual(guide, src, k) && c.decision !== 'skipped') c.decision = 'changed';
@@ -336,7 +336,7 @@ export function GuidedExam({
       )}
       {current && (
         <>
-          {current.content.guided && <Findings g={current.content.guided} />}
+          {current.content.guided && <Findings g={current.content.guided} historical={!editing} />}
           {renderReview(current)}
           <div className="flex flex-wrap items-center gap-3 text-sm">
             {!dirty && !busy && (
@@ -412,6 +412,12 @@ export function GuidedExam({
             {editing ? ' · ' + p.day : ''}
           </p>
         </div>
+        {!editing && !busy && canEdit && w.episode.status === 'open' &&
+          (finalId ? g.kind : current?.content.guided?.kind) === 'full' && (
+            <Link prefetch={false} href={treatmentPlannerHref(patientId, eid)} className={primaryButton}>
+              Tovább a Treatment Flow-ba <ChevronRight size={16} aria-hidden />
+            </Link>
+          )}
         {writable && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
             {editing && (
@@ -495,7 +501,6 @@ export function GuidedExam({
               </details>
               <details>
                 <summary className="cursor-pointer">Mentett változat</summary>
-                <p>{comparison.guidedContext.plan}</p>
                 {comparison.guidedContext.draft ? (
                   <Findings g={comparison.guidedContext.draft.payload.guide} />
                 ) : (
@@ -504,23 +509,6 @@ export function GuidedExam({
               </details>
             </div>
           )}
-          {comparison &&
-            comparison.guidedContext.planVersion !== p.planVersion &&
-            comparison.guidedContext.draft?.id === meta.id &&
-            comparison.guidedContext.draft?.version === meta.version && (
-              <button
-                type="button"
-                className="mr-3 underline"
-                onClick={() => {
-                  setWorkspace(comparison);
-                  setConflict(false);
-                  setError('');
-                  go(3);
-                }}
-              >
-                Tervek egyeztetése a helyi adatok megtartásával
-              </button>
-            )}
           {(conflict || finalId) && (
             <button
               type="button"
@@ -557,7 +545,7 @@ export function GuidedExam({
               <p className="my-3">
                 Félbehagyott vizsgálat. A piszkozat csak olvasható, és nem számít véglegesített leletnek.
               </p>
-              <Findings g={ctx.draft.payload.guide} />
+              <Findings g={ctx.draft.payload.guide} historical />
               {ctx.draft.payload.note && <p className="mt-3 whitespace-pre-wrap">{ctx.draft.payload.note}</p>}
             </details>
           )}
@@ -653,7 +641,7 @@ export function GuidedExam({
             <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
               <h4 id="chart-part-0" className="scroll-mt-40 text-lg font-semibold">{chartEdit ? 'Vizit adatai' : steps[step]}</h4>
               {!chartEdit && step < 2 && <EventHistory reviews={prior} />}
-              {!chartEdit && step > 0 && step < 4 && <Transfer p={p} reviews={prior} onChange={change} />}
+              {!chartEdit && (step === 1 || step === 2) && <Transfer p={p} reviews={prior} onChange={change} />}
               {(chartEdit || step === 0) && (
                 <>
                   <div className="flex flex-wrap gap-2">
@@ -696,10 +684,6 @@ export function GuidedExam({
                             day: e.target.value,
                             guide: {
                               ...g,
-                              plan:
-                                w.current && e.target.value < w.current.effectiveOn && g.plan === ctx.plan
-                                  ? ''
-                                  : g.plan,
                               appointmentId: null,
                               baselineReviewId: null,
                               unchanged: false,
@@ -788,37 +772,8 @@ export function GuidedExam({
               {(chartEdit || step === 2) && <DentalStep chartEdit={chartEdit} patientId={patientId} p={p} reviews={prior} onChange={change} />}
               {(chartEdit || step === 3) && (
                 <>
-                  {chartEdit && <h4 id="chart-part-3" className="scroll-mt-40 border-t pt-5 text-lg font-bold">Kezelési terv a leletben</h4>}
-                  {chartEdit && <Transfer p={{...p, step: 3}} reviews={prior} onChange={change} />}
-                  {p.planVersion !== ctx.planVersion && (
-                    <div className="rounded-xl bg-amber-50 p-3 text-amber-950">
-                      <p>Az epizód terve megváltozott. A legutóbbi változat</p>
-                      <p className="my-2 whitespace-pre-wrap">{ctx.plan}</p>
-                      <button
-                        type="button"
-                        className="underline"
-                        onClick={() =>
-                          change({ ...p, planVersion: ctx.planVersion, guide: { ...g, plan: ctx.plan } })
-                        }
-                      >
-                        Friss szöveg használata
-                      </button>
-                      <button
-                        type="button"
-                        className="ml-3 underline"
-                        onClick={() => change({ ...p, planVersion: ctx.planVersion })}
-                      >
-                        Átnéztem, a sajátomat tartom meg
-                      </button>
-                    </div>
-                  )}
-                  {w.current && p.day < w.current.effectiveOn && (
-                    <p className="text-sm">
-                      Visszamenőleg bevitt vizsgálat. A korabeli terv a lelethez kerül, az epizód aktuális
-                      terve megmarad.
-                    </p>
-                  )}
-                  <PlanStep g={g} ctx={ctx} update={update} />
+                  {chartEdit && <h4 id="chart-part-3" className="scroll-mt-40 border-t pt-5 text-lg font-bold">Elvégzett beavatkozások</h4>}
+                  <InterventionsStep g={g} devices={ctx.devices} update={update} />
                 </>
               )}
               {(chartEdit || step === 4) && (

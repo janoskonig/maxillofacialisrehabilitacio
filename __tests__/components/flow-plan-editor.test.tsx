@@ -18,7 +18,8 @@ function setup(steps: FlowStep[], previewSteps?: FlowStep[]) {
     patients: [patient], doctors: [], appointments: [], assignments: [], steps: [...steps, other],
   };
   const data = previewSteps ? { ...baseline, steps: [...previewSteps, other] } : baseline;
-  render(<PlanEditor data={data} patient={patient} preview={!!previewSteps}
+  render(<PlanEditor canEditScope devices={[{id:'dev',label:'Próba pótlás',jaw:'felso',positions:[],assignable:true},
+    {id:'old',label:'Korábbi pótlás',jaw:'felso',positions:[],assignable:false}]} data={data} patient={patient} preview={!!previewSteps}
     persist={{ patientId: 'patient-id', episodeId: 'episode-id', revision: 'r', baseline, onSaved }}
     onApply={onApply} onClose={vi.fn()} />);
   return { request, onSaved, onApply, save: screen.getByRole('button', { name: 'Terv mentése' }) };
@@ -44,6 +45,38 @@ describe('Saving treatment visits from the Flow editor', () => {
       patientId: 'patient-id', revision: 'r', remove: [],
       rows: [{ id: null, pool: 'consult', name: 'Első vizit', gap: 0, minutes: 30 }],
     });
+  });
+
+  it('saves only the changed teeth and selected construction device, preserving the other visit', async () => {
+    const { request, save, onSaved } = setup([{ ...first, scope: { teeth: [], jaw: 'felso' } }, second]);
+    const input = screen.getByLabelText('1. alkalom foghelyei');
+    fireEvent.change(input, { target: { value: '11, 12 13' } });
+    expect(screen.queryByText(/Korábbi pótlás/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', {name:'Próba pótlás · felső'}));
+    fireEvent.click(save);
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body)).rows).toEqual([
+      { id: 'one', teeth: ['11', '12', '13'], prosthesisIds: ['dev'] }, { id: 'two' },
+    ]);
+  });
+
+  it('rejects invalid tooth numbers, duplicates and the opposite jaw, and allows explicit clearing', async () => {
+    const { request, save, onSaved } = setup([{ ...first, scope: { teeth: ['11'], jaw: 'felso', prosthesisIds: ['dev'] } },
+      { ...second, scope: { teeth: ['32'], readOnly: true } }]);
+    expect(screen.queryByLabelText('2. alkalom foghelyei')).toBeNull();
+    const input = screen.getByLabelText('1. alkalom foghelyei');
+    for (const value of ['19', '21, 21', '33']) {
+      fireEvent.change(input, {target: {value}});
+      expect(save).toBeDisabled();
+      expect(input).toHaveAttribute('aria-invalid', 'true');
+    }
+    fireEvent.change(input, {target: {value:''}});
+    fireEvent.click(screen.getByRole('button', {name:'Közös lépés'}));
+    fireEvent.click(save);
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body)).rows).toEqual([
+      { id: 'one', teeth: [], prosthesisIds: [] }, { id: 'two' },
+    ]);
   });
 
   it('saves sparse updates and order from a preview for only the selected patient', async () => {

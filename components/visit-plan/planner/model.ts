@@ -1,6 +1,7 @@
 import type { WorklistItemBackend } from '@/lib/worklist-types';
 
 export type PlannerVisit = {
+  scope?: import('@/lib/treatment-flow/types').FlowScope;
   id: string;
   title: string;
   status: 'done' | 'skipped' | 'booked' | 'open';

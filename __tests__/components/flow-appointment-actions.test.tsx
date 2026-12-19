@@ -75,6 +75,41 @@ describe('Flow appointment management', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it('books a recall on control capacity for the selected episode and task only', async () => {
+    const req = api([]);
+    const saved = vi.fn();
+    const dialog = (episode?: PatientEpisode) => <FlowAppointmentDialog {...props} episode={episode}
+      action={{ kind: 'book' }} recallTaskId="recall-1" onSaved={saved} onClose={vi.fn()} />;
+    const view = render(dialog());
+    expect(screen.queryByRole('button', { name: 'Ellenőrzés' })).toBeNull();
+    view.rerender(dialog(ep));
+    expect(screen.queryByLabelText('Idősávtípus')).toBeNull();
+    expect(screen.getByLabelText('Időpont típusa')).toHaveValue('recall');
+    expect(screen.getByLabelText('Időpont típusa')).toBeDisabled();
+    await choose();
+    expect(req.mock.calls.at(-1)?.[0]).toContain('pool=control');
+    click('Lefoglalom');
+    await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+    expect(changes).toEqual([{ method: 'POST', path: '/api/appointments', version: null,
+      body: { expectedSlot, timeSlotId: slot.id, createdVia: 'worklist', patientId: 'patient',
+        episodeId: ep.id, pool: 'control', appointmentType: 'recall', recallTaskId: 'recall-1' } }]);
+  });
+
+  it('accepts flexible capacity but never a fixed work-only slot for a recall', async () => {
+    api([]);
+    const dialog = (purpose:string) => <FlowAppointmentDialog {...props} episode={ep}
+      action={{ kind:'book' }} recallTaskId="recall-1" initialSlot={{...slot,id:purpose,slotPurpose:purpose}}
+      onSaved={vi.fn()} onClose={vi.fn()} />;
+    const view=render(dialog('work'));
+    expect(screen.getByText('Visszarendeléshez kontrollidőpontot válasszon.')).toBeTruthy();
+    expect(screen.getByRole('button',{name:'Ellenőrzés'})).toBeDisabled();
+    view.rerender(dialog('flexible'));
+    click('Ellenőrzés');
+    click('Lefoglalom');
+    await waitFor(()=>expect(changes).toHaveLength(1));
+    expect(changes[0].body).toMatchObject({timeSlotId:'flexible', pool:'control',appointmentType:'recall',recallTaskId:'recall-1'});
+  });
+
   it('books a consultation for a patient with no episode', async () => {
     api([]);
     render(<FlowAppointments {...props} episodes={[]} episodeId={null} />);

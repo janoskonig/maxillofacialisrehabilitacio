@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { ToastProvider } from '@/contexts/ToastContext';
 import { FlowLoader, FlowWorkspace, type FlowData } from '@/components/visit-plan/planner/flow/FlowWorkspace';
 import { providerCalendar } from '@/lib/treatment-flow/engine';
 
@@ -49,7 +50,7 @@ it('opens on saved visits and lets staff inspect openings without running the sc
   steps[0] = { ...steps[0], completed: true, completedAt: '2026-12-29' };
   appointments[3] = { ...appointments[3], locked: true, patient: 'p' };
   assignments.push({ step: 'b', appointment: appointments[3].id });
-  const { container } = render(<FlowWorkspace source={source} />);
+  const { container } = render(<FlowWorkspace source={source} />, { wrapper: ToastProvider });
   const plan = within(screen.getByRole('region', { name: 'Kezelési terv' }));
   expect(screen.getByRole('button', { name: 'Mentett terv', pressed: true })).toBeVisible();
   expect(screen.getByText('Csak olvasható')).toBeVisible();
@@ -75,7 +76,7 @@ it('refreshes the saved plan from the data source and clears the previous draft'
   const refreshed = fixture();
   refreshed.snapshot.steps[0].name = 'Újonnan rögzített alkalom';
   const load = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(refreshed);
-  render(<FlowLoader load={load} />);
+  render(<FlowLoader load={load} />, { wrapper: ToastProvider });
   expect(await screen.findByText(/Betöltve/)).toBeVisible();
   show('Kézi terv');
   show('Szerkesztés');
@@ -97,7 +98,7 @@ it('keeps undersized slots in the visit filter and reports shortfalls on automat
   const source = fixture();
   source.snapshot.steps = [{ ...source.snapshot.steps[0], minutes: 90 }];
   source.snapshot.appointments = [source.snapshot.appointments[2]];
-  render(<FlowWorkspace source={source} />);
+  render(<FlowWorkspace source={source} />, { wrapper: ToastProvider });
   show('Javaslat');
   await screen.findByText('1 / 1');
   expect(screen.getByText('Csak 30 perces hely')).toBeVisible();
@@ -115,7 +116,7 @@ it('ranks only in-scope patients, protects pinned time and discards all local ch
   vi.stubGlobal('fetch', fetcher);
   vi.stubGlobal('Worker', undefined);
   const source = fixture();
-  render(<FlowWorkspace source={source} />);
+  render(<FlowWorkspace source={source} />, { wrapper: ToastProvider });
   show('Javaslat');
   await screen.findByText('2 / 2');
   select('Szimuláció hatóköre', 'one');
@@ -150,7 +151,7 @@ it('can favor a shorter plan or an earlier first appointment and keeps the manua
   const source = fixture();
   // Keep the second visit on Jan 20 so starting later shortens the plan, independent of slot length.
   source.snapshot.steps[1].eligibleSlots = ['second'];
-  render(<FlowWorkspace source={source} />);
+  render(<FlowWorkspace source={source} />, { wrapper: ToastProvider });
   show('Javaslat');
   select('Szimuláció hatóköre', 'one');
   const first = () => within(screen.getByRole('region', { name: 'Kezelési terv' }))

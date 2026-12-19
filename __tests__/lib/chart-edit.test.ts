@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { chartEditPacket, hasChartFields, importChartFields } from '@/lib/episode-clinical/chart-edit';
 import { asContent, initialPacket, packetSchema, type Workspace } from '@/lib/episode-clinical/guide-data';
+import { prepareExamPacket } from '@/lib/episode-clinical/exam-plan';
 import { clinicalTemplate } from '@/lib/episode-clinical/model';
 import type { Patient } from '@/lib/types';
 import { clinicalFacts } from '@/components/patient-chart/snapshotFacts';
@@ -27,6 +28,8 @@ it('opens an untouched exam without inventing legacy observations', () => {
   }, w.template.reason);
   const blank = chartEditPacket(w);
   expect(blank.guide.fields.complaint).toBe('Panasz');
+  expect(blank.guide.plan).toBe('');
+  expect(blank.planVersion).toBeUndefined();
   expect(blank.guide.fields.diagnosis).toBeUndefined();
   expect(hasChartFields(w)).toBe(true);
   const imported = packetSchema.parse(importChartFields(w, blank));
@@ -64,4 +67,37 @@ it('preserves the examination identity on correction, isolates edits and resumes
   const payload = initialPacket(w, 'control');
   w.guidedContext.draft = { id: 'draft', version: 3, payload, recordedAt: '2026-01-04T08:00:00Z' };
   expect(chartEditPacket(w)).toEqual(payload);
+});
+
+it('keeps old unfinished work separate from the plan and ignores incoming plan fields', () => {
+  const draft = initialPacket(setup());
+  draft.planVersion = 2;
+  draft.guide.plan = 'Be nem fejezett terv';
+  draft.guide.steps = [{ id: crypto.randomUUID(), label: 'Próba', tooth: '12', wait: '5', prosthesisId: crypto.randomUUID() }];
+  draft.guide.copies.plan = { source: crypto.randomUUID(), decision: 'pending' };
+  const clean = prepareExamPacket(draft);
+  expect(clean.guide).toMatchObject({ plan: '', steps: [], copies: {} });
+  expect(clean.guide.legacyPlanDraft).toBeUndefined();
+  const resumed = packetSchema.parse(prepareExamPacket(draft, draft));
+  expect(resumed.guide.legacyPlanDraft).toEqual({
+    plan: draft.guide.plan, steps: draft.guide.steps, planVersion: 2,
+    planAccepted: false, copy: draft.guide.copies.plan,
+  });
+  expect(resumed.guide.copies.plan).toBeUndefined();
+  const edited = structuredClone(resumed);
+  edited.guide.legacyPlanDraft!.plan = 'Másik szöveg';
+  expect(prepareExamPacket(edited, resumed)).toEqual(resumed);
+});
+
+it('takes the historical plan and device links of a correction only from the saved review', () => {
+  const draft = initialPacket(setup());
+  const original = structuredClone(draft.guide);
+  original.plan = 'Eredeti terv';
+  original.steps = [{ id: crypto.randomUUID(), label: 'Próba', tooth: '12', wait: '5', prosthesisId: crypto.randomUUID() }];
+  original.planAccepted = true;
+  draft.guide.supersedesReviewId = crypto.randomUUID();
+  draft.guide.plan = 'Új terv';
+  const restored = prepareExamPacket(draft, undefined, original);
+  expect(restored.guide).toMatchObject({ plan: original.plan, steps: original.steps, planAccepted: true });
+  expect(restored.guide.legacyPlanDraft).toBeUndefined();
 });

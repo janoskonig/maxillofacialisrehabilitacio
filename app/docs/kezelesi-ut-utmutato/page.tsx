@@ -44,9 +44,11 @@ export default function KezelesiUtUtmutatoPage() {
                 A javaslatokat szabadon kipróbálhatod. A megerősített foglalás, módosítás vagy törlés a rendelő naptárát frissíti, és értesítést is küldhet.
               </p>
               <ol className="list-decimal pl-6 space-y-2">
-                <li>A betegkarton <strong>Kezelések</strong> fülén válassz kezelést, vagy az <strong>Új kezelés</strong> gombbal nyiss epizódot. A vizsgálat során rögzítheted az anamnézist és a fogazati státuszt.</li>
+                <li>A betegkarton <strong>Kezelések</strong> fülén válassz kezelést, vagy az <strong>Új kezelés</strong> gombbal nyiss epizódot. Rögzítsd az anamnézist, a fogazati státuszt és az elvégzett beavatkozásokat. A lelet kezelési terv nélkül is véglegesíthető.</li>
                 <li>A betegkartonon válaszd a <strong>Treatment Flow</strong> fület (telefonon <strong>Flow</strong>). A <Link href="/treatment-plans" className="underline">Kezelési tervek</Link> oldalon név vagy TAJ-szám alapján is megnyithatod a kezelést.</li>
-                <li>Az <strong>Összes időpont és előzmény</strong> gombbal áttekintheted a kiválasztott kezelés foglalásait. A <strong>Minden kezelés</strong> szűrő a beteg többi időpontját is megmutatja.</li>
+                <li>A <strong>Klinikai terv</strong> nézetben rögzítheted a fogpótlásokat és a tervezett ellátást. Az <strong>Árajánlat és finanszírozás</strong> nézetben kezelheted a költségeket.</li>
+                <li>Az <strong>Alkalmak és ütemezés</strong> nézetben válaszd a <strong>Szerkesztés</strong> gombot. Az önálló, még le nem foglalt munkafázisoknál megadhatod az érintett foghelyeket és fogpótlásokat.</li>
+                <li>Az <strong>Összes időpont és előzmény</strong> gombbal áttekintheted a kiválasztott kezelés foglalásait. A <strong>Minden kezelés</strong> szűrő a beteg többi időpontját is megmutatja. Az időpont sorát megnyitva módosíthatod vagy törölheted a foglalást.</li>
                 <li>A <strong>Kezelési terv</strong> panelen látod a teljesült, a lefoglalt és az időpont nélküli alkalmakat. Válassz ki egy foglalást a heti naptárban való megtekintéshez.</li>
                 <li>A <strong>Szabad időpontok</strong> egyik sorára kattintva a naptár az adott hétre ugrik.</li>
                 <li>Ha további időpontokat keresel, a <strong>Javaslat</strong> gombbal indíthatod el az automatikus tervezést. A <strong>Kézi terv</strong> a rögzített és a kézzel kiválasztott időpontokat mutatja.</li>
@@ -66,6 +68,8 @@ export default function KezelesiUtUtmutatoPage() {
               <ol className="list-decimal pl-6 space-y-2">
                 <li>A <strong>Kezelési terv</strong> panelen válaszd a <strong>Szerkesztés</strong> gombot. Az <strong>Alkalom hozzáadása</strong> gombbal vehetsz fel új vizitet. Ellenőrizd a sorrendet, az időtartamot és a szükséges szüneteket, majd válaszd a <strong>Terv mentése</strong> gombot. A teljesített és a foglalt alkalmak védettek.</li>
                 <li>Válassz egy még szabad alkalmat és egy megfelelő idősávot. Kattints az <strong>Időpont foglalása</strong> gombra, ellenőrizd a beteget, az orvost és az időpontot, majd kattints a <strong>Lefoglalom</strong> gombra.</li>
+                <li>A <strong>Klinikai terv</strong> nézetben rögzítheted a fogpótlásokat és a tervezett ellátást. Az <strong>Árajánlat és finanszírozás</strong> nézetben kezelheted a költségeket.</li>
+                <li>Az <strong>Alkalmak és ütemezés</strong> nézetben válaszd a <strong>Szerkesztés</strong> gombot. Az önálló, még le nem foglalt munkafázisoknál megadhatod az érintett foghelyeket és fogpótlásokat.</li>
                 <li>Az <strong>Összes időpont és előzmény</strong> alatt nyisd le a foglalást. Az <strong>Időpont módosítása</strong> gombbal választhatsz másik idősávot vagy módosíthatod a vizit típusát. Ellenőrizd és erősítsd meg a változtatást.</li>
                 <li>Ha egy jövőbeli, nyitott foglalásra nincs szükség, válaszd az <strong>Időpont törlése</strong> gombot. Megerősítés után az idősáv felszabadul, a tervezett alkalom újra foglalható. A lemondást a műveleti napló őrzi.</li>
               </ol>

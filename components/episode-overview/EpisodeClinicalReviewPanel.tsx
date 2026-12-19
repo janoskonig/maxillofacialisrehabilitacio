@@ -2,6 +2,7 @@
 
 import { useCallback,useEffect,useState } from 'react';
 import {GuidedExam} from './guide/GuidedExam';
+import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import type {Workspace} from '@/lib/episode-clinical/guide-data';
 import Link from 'next/link';
 import { requiresGuardian } from '@/lib/legal/legal-capacity';
@@ -97,6 +98,12 @@ export function EpisodeClinicalReviewPanel({chartEdit=false,patientId,episodeId,
   const startingReview=workspace.history.find(r=>r.effectiveOn===earliestDay);
   return <section id="adatfelulvizsgalat" aria-label="Anamnézis és műtétek" className="scroll-mt-24 space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-700 dark:bg-slate-950">
     <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="flex items-center gap-2 font-semibold"><ClipboardCheck className="h-5 w-5"/>Anamnézis és műtéti előzmények</h3><p className="mt-1 text-sm text-slate-500">Az adott kezelés vizsgálati lelete. A betegkarton külön szerkeszthető.</p></div>{canEdit&&<button type="button" className={secondaryButton} disabled={busy} onClick={()=>{void toggle();}}>{editing?'Szerkesztés bezárása':workspace.current?'Új adatfelülvizsgálat':'Induló adatok felülvizsgálata'}</button>}</div>
+    {!editing && !busy && canEdit && workspace.episode.status === 'open' && viewed &&
+      (!viewed.content.guided || viewed.content.guided.kind === 'full') && (
+        <Link prefetch={false} href={treatmentPlannerHref(patientId, episodeId)} className={primaryButton}>
+          Tovább a Treatment Flow-ba
+        </Link>
+      )}
     {!workspace.current&&<p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">A kezelés induló adatai még nincsenek felülvizsgálva. A közös karton adatai csak ellenőrizendő kiindulási javaslatok; korábbi vizsgálati állapotot nem igazolnak.</p>}
     {workspace.current&&<><label className="block text-xs font-medium text-slate-500">Megőrzött adatfelvételek<select className={`${formInput} mt-1`} disabled={busy} aria-label="Megőrzött adatfelvételek" value={selectedId} onChange={e=>setSelectedId(e.target.value)}>{workspace.history.map(r=><option key={r.id} value={r.id}>{r.effectiveOn} · {r.version}. változat{r.id===startingReview?.id?' · induló adatfelvétel':''}{r.id===workspace.current?.id?' · aktuális klinikai állapot':''}</option>)}</select></label>{viewed&&<><ReviewDetails review={viewed}/><Link aria-disabled={dirty||busy} onClick={e=>{if(dirty||busy)e.preventDefault();}} className="inline-block text-sm underline" href={`/patients/${patientId}/view?tab=adminisztracio&episodeId=${episodeId}&clinicalReviewId=${viewed.id}`}>Dokumentumok és méltányossági export ezzel az adatfelvétellel</Link></>}</>}
     {canEdit&&editing&&<div className="space-y-4 border-t pt-4 dark:border-slate-800">

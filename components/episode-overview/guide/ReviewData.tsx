@@ -10,7 +10,7 @@ import {
   decide,
   hasValue,
   drugRow,
-  narrative,
+  copyAllowed,
   type Packet,
 } from '@/lib/episode-clinical/guide-data';
 import { columns, rowLabels } from './HistoryFields';
@@ -63,7 +63,6 @@ function display(g: Guide, k: string, transfer = true) {
   const drug = drugRow(k);
   if (drug) return drugValue(g.rows[drug.key]?.find((r) => r.id === drug.id));
   if (k.startsWith('tooth')) return statuses[g.teeth[k.slice(5)]?.status];
-  if (k === 'plan') return narrative(g);
   if (k === 'smoker')
     return [g.fields.smoker, ...g.smoking.map((s) => s.daily + ' szál/nap × ' + s.years + ' év')].join(' · ');
   if (transfer) {
@@ -80,7 +79,25 @@ function display(g: Guide, k: string, transfer = true) {
   }
   return g.fields[k];
 }
-export function Findings({ g }: { g: Guide }) {
+function RecordedPlan({ value, label }: { value: Pick<Guide, 'plan' | 'steps'>; label: string }) {
+  if (!value.plan && !value.steps.length) return null;
+  return (
+    <div className="space-y-1">
+      <strong>{label}</strong>
+      {value.plan && <p className="whitespace-pre-line">{value.plan}</p>}
+      {value.steps.map((x) => (
+        <p key={x.id}>
+          {[x.tooth, x.label, x.wait && x.wait + ' nap', x.prosthesisId?.slice(0, 8)]
+            .filter(Boolean)
+            .join(' · ')}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+export function Findings({ g, historical = false }: { g: Guide; historical?: boolean }) {
+  const copies = Object.entries(g.copies).filter(([k]) => historical || copyAllowed(k));
   return (
     <div className="space-y-3 text-sm [overflow-wrap:anywhere]">
       <dl className="grid gap-3 sm:grid-cols-2">
@@ -131,29 +148,20 @@ export function Findings({ g }: { g: Guide }) {
         </p>
       )}
       {g.unchanged && <p>Változatlan állapot · {g.baselineReviewId?.slice(0, 8)}</p>}
-      {g.plan && (
-        <p className="whitespace-pre-line">
-          <strong>Közös terv</strong>　{g.plan}
-        </p>
+      {historical && <RecordedPlan value={g} label="A vizsgálatkor rögzített kezelési terv" />}
+      {historical && g.legacyPlanDraft && (
+        <RecordedPlan value={g.legacyPlanDraft} label="Korábbi tervpiszkozat · nem véglegesített terv" />
       )}
-      {g.steps.map((x) => (
-        <p key={x.id}>
-          Tervezett ·{' '}
-          {[x.tooth, x.label, x.wait && x.wait + ' nap', x.prosthesisId?.slice(0, 8)]
-            .filter(Boolean)
-            .join(' · ')}
-        </p>
-      ))}
       {g.interventions.map((x) => (
         <p key={x.id}>
           Elvégzett ·{' '}
           {[x.procedure, x.result, x.note, x.prosthesisId?.slice(0, 8)].filter(Boolean).join(' · ')}
         </p>
       ))}
-      {!!Object.keys(g.copies).length && (
+      {!!copies.length && (
         <details>
           <summary>Átemelések és döntések</summary>
-          {Object.entries(g.copies).map(([k, c]) => (
+          {copies.map(([k, c]) => (
             <div key={k}>
               {title(k)} · {outcome[c.decision]} · {c.source.slice(0, 8)} ·{' '}
               {c.at && new Date(c.at).toLocaleString('hu-HU')} · {c.by?.slice(0, 8)}
@@ -224,90 +232,85 @@ export function Transfer({
   const [id, select] = useState('');
   const g = p.guide,
     step = p.step;
-  const source = reviews.find((r) => r.id === id) ?? reviews[0],
-    prev = source?.content.guided;
-  const keys =
-    step === 3
-      ? ['plan']
-      : step === 2
-        ? fdi.map((n) => 'tooth' + n)
-        : [
-            ...transferable,
-            ...['mronjDrugs', 'medication'].flatMap((k) => prev?.rows[k]?.map((x) => k + '_' + x.id) ?? []),
-          ];
-  const available = prev
-    ? keys.filter(
-        (k) =>
-          !(k === 'allergen' && prev.rows.allergies?.length) &&
-          hasValue(prev, k) &&
-          eligibleCopyTarget(g, k) &&
-          !hasValue(g, k) &&
-          (!k.startsWith('tooth') || !['absent', 'blocked'].includes(prev.teeth[k.slice(5)].status)),
-      )
-    : [];
-  const selected = Object.keys(g.copies).filter((k) =>
-    step === 3 ? k === 'plan' : step === 2 ? k.startsWith('tooth') : !k.startsWith('tooth') && k !== 'plan',
-  );
+  if (step !== 1 && step !== 2) return null;
+  const sources = reviews.flatMap((review) => {
+    const prev = review.content.guided;
+    if (!prev) return [];
+    const keys = step === 2
+      ? fdi.map((n) => 'tooth' + n)
+      : [
+          ...transferable,
+          ...['mronjDrugs', 'medication'].flatMap((k) => prev.rows[k]?.map((x) => k + '_' + x.id) ?? []),
+        ];
+    const available = keys.filter(
+      (k) =>
+        !(k === 'allergen' && prev.rows.allergies?.length) &&
+        hasValue(prev, k) &&
+        eligibleCopyTarget(g, k) &&
+        !hasValue(g, k) &&
+        (!k.startsWith('tooth') || !['absent', 'blocked'].includes(prev.teeth[k.slice(5)].status)),
+    );
+    return available.length ? [{ review, prev, available }] : [];
+  });
+  const source = id ? sources.find((s) => s.review.id === id) : sources[0];
+  const selected = Object.keys(g.copies).filter((k) => copyAllowed(k) && k.startsWith('tooth') === (step === 2));
   const pending = selected.filter((k) => g.copies[k].decision === 'pending');
   const copy = (list: string[]) => {
-    if (!prev) return;
-    const guide = list.reduce((next, k) => copyItem(next, prev, source.id, k), g);
+    if (!source) return;
+    select(source.review.id);
+    const guide = list.reduce((next, k) => copyItem(next, source.prev, source.review.id, k), g);
     onChange({ ...p, guide });
   };
   const skip = (ks: string[]) =>
     onChange({ ...p, guide: ks.reduce((next, k) => decide(next, k, 'skipped'), g) });
   const optional = pending.filter((k) => !['allergy', 'anticoagulant'].includes(k));
-  if (!reviews.length && !selected.length) return null;
+  if (!sources.length && !selected.length) return null;
   return (
     <div className="space-y-2 rounded-xl border border-blue-200 p-3 text-sm">
-      <details>
-        <summary className="cursor-pointer font-semibold text-blue-800 dark:text-blue-300">
-          Korábbi lelet megtekintése és átemelés
-        </summary>
-        <select
-          aria-label="Forráslelet"
-          className="form-input my-3"
-          value={source?.id ?? ''}
-          onChange={(e) => select(e.target.value)}
-        >
-          {reviews.map((r) => (
-            <option key={r.id} value={r.id}>
-              {sourceLabel(r)}
-            </option>
-          ))}
-        </select>
-        <p>{source?.content.anamnesis.diagnozis}</p>
-        {prev && (
-          <details className="my-2">
-            <summary className="cursor-pointer">A forrás tartalma</summary>
-            <Findings g={prev} />
-          </details>
-        )}
-        {!!available.length && step === 2 && (
-          <button type="button" className="btn-secondary" onClick={() => copy(available)}>
-            Üres foghelyekre átemelés ({available.length})
-          </button>
-        )}
-        {available.map((k) => {
-          const needsQuestion = drugRow(k)?.key === 'medication' && g.fields.chemo !== 'Igen';
-          return (
-            <div key={k} className="flex flex-wrap items-center justify-between gap-2 border-t py-2">
-              <span>
-                {title(k)} · {display(prev!, k)}
-              </span>
-              <button
-                type="button"
-                className="text-teal-700 underline"
-                disabled={needsQuestion}
-                onClick={() => copy([k])}
-              >
-                {needsQuestion ? 'Előbb jelöld a gyógyszeres kezelést' : 'Átemelés'}
-              </button>
-            </div>
-          );
-        })}
-        {!available.length && <p>Nincs erre a lépésre átemelhető adat üres célmezővel.</p>}
-      </details>
+      {!!sources.length && (
+        <details>
+          <summary className="cursor-pointer font-semibold text-blue-800 dark:text-blue-300">
+            Korábbi lelet megtekintése és átemelés
+          </summary>
+          <select
+            aria-label="Forráslelet"
+            className="form-input my-3"
+            value={source?.review.id ?? ''}
+            onChange={(e) => select(e.target.value)}
+          >
+            {!source && <option value="" disabled>Válassz másik forrásleletet</option>}
+            {sources.map(({ review }) => (
+              <option key={review.id} value={review.id}>
+                {sourceLabel(review)}
+              </option>
+            ))}
+          </select>
+          {source && (
+            <>
+              <p>{source.review.content.anamnesis.diagnozis}</p>
+              <details className="my-2">
+                <summary className="cursor-pointer">A forrás tartalma</summary>
+                <Findings g={source.prev} />
+              </details>
+              {step === 2 && (
+                <button type="button" className="btn-secondary" onClick={() => copy(source.available)}>
+                  Üres foghelyekre átemelés ({source.available.length})
+                </button>
+              )}
+              {source.available.map((k) => (
+                <div key={k} className="flex flex-wrap items-center justify-between gap-2 border-t py-2">
+                  <span>
+                    {title(k)} · {display(source.prev, k)}
+                  </span>
+                  <button type="button" className="text-teal-700 underline" onClick={() => copy([k])}>
+                    Átemelés
+                  </button>
+                </div>
+              ))}
+            </>
+          )}
+        </details>
+      )}
       {selected.length > 0 && (
         <details open={step !== 2 && pending.length > 0}>
           <summary className="cursor-pointer">Átemelt adatok · {pending.length} ellenőrizendő</summary>
@@ -327,7 +330,7 @@ export function Transfer({
                 )}
                 {(c.decision === 'pending' || (!src && c.decision !== 'skipped')) && (
                   <div className="flex gap-3">
-                    {src && step !== 3 && (
+                    {src && (
                       <button
                         type="button"
                         className="font-semibold text-teal-700"

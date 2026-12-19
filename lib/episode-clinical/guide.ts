@@ -133,6 +133,20 @@ const tooth = z.object({
   reason: z.string().max(500),
 });
 const unique = <T extends { id: string }>(xs: T[]) => new Set(xs.map((x) => x.id)).size === xs.length;
+const copy = z.object({
+  source: id,
+  decision,
+  by: id.optional(),
+  at: z.string().optional(),
+  value: z.unknown().optional(),
+});
+// Prior reviews contain these fields. They describe the recorded plan at
+// that visit and are not inputs to clinical validation or plan edits.
+const recordedPlan = {
+  plan: z.string().max(60000).default(''), // Also supports historical clinical descriptions.
+  steps: z.array(item).max(300).refine(unique).default([]),
+  planAccepted: z.boolean().default(false),
+};
 export const guidedSchema = z.object({
   examId: id,
   visitId: id,
@@ -154,23 +168,17 @@ export const guidedSchema = z.object({
     .refine(unique),
   packYears: z.number().nullable(),
   teeth: z.record(z.string().regex(/^[1-4][1-8]$/), tooth),
-  plan: z.string().max(20000),
-  steps: z.array(item).max(300).refine(unique),
-  planAccepted: z.boolean(),
+  ...recordedPlan,
+  legacyPlanDraft: z.object({
+    ...recordedPlan,
+    planVersion: z.number().int().nonnegative().optional(),
+    copy: copy.optional(),
+  }).optional(),
   interventions: z
     .array(z.object({ id, prosthesisId: id.nullable(), procedure: txt, result: txt, note: txt }))
     .max(200)
     .refine(unique),
-  copies: z.record(
-    key,
-    z.object({
-      source: id,
-      decision,
-      by: id.optional(),
-      at: z.string().optional(),
-      value: z.unknown().optional(),
-    }),
-  ),
+  copies: z.record(key, copy),
   unchanged: z.boolean(),
   baselineReviewId: id.nullable(),
   tumourId: id.nullable(),
@@ -300,14 +308,6 @@ export function documented(g: Guide, history: Review[]) {
     return t ? t.status !== 'blocked' || !!t.reason.trim() : agenesis.has(n);
   });
 }
-export function planSummary(g: Guide) {
-  return g.steps
-    .filter((s) => s.label.trim())
-    .map((s) =>
-      [s.tooth && s.tooth + '. fog', s.label, s.wait && s.wait + ' nap'].filter(Boolean).join(' · '),
-    )
-    .join('\n');
-}
 export function issues(g: Guide, history: Review[]) {
   const f = g.fields,
     h = facts(g, history);
@@ -335,9 +335,6 @@ export function issues(g: Guide, history: Review[]) {
     add(1, 'relapse', 'A recidívára adott válasz és a felsorolt események eltérnek.');
   if (g.rows.radiation?.some((r) => r.dose && (!/^\d+(?:[.,]\d+)?$/.test(r.dose) || r.unknown)))
     add(1, 'radiation', 'A dózis Gy-ben vagy ismeretlenként adható meg.');
-  if (g.steps.some((s) => s.wait && !/^\d+$/.test(s.wait))) add(3, 'plan', 'Várakozás egész napokban');
-  if (!g.plan.trim() && planSummary(g).length > 20000)
-    add(3, 'plan', 'A közös összefoglaló legfeljebb 20 000 karakter lehet.');
   if (g.kind === 'full') {
     if (!g.reason) add(1, 'reason', 'Kezelés indoka');
     need('complaint');
@@ -358,7 +355,6 @@ export function issues(g: Guide, history: Review[]) {
     }
     const done = documented(g, history).length;
     if (done < 32) add(2, 'teeth', 'Foghelyek · ' + done + '/32');
-    if (!g.plan.trim() && !planSummary(g)) add(3, 'plan', 'Közös terv vagy konkrét kezelési lépés');
   } else if (g.kind === 'control') {
     if (
       !f.changes?.trim() &&
@@ -367,13 +363,10 @@ export function issues(g: Guide, history: Review[]) {
       add(1, 'changes', 'Változás vagy korábbi állapot megerősítése');
   } else if (!g.interventions.length) add(3, 'interventions', 'Elvégzett beavatkozás');
   if (g.interventions.some((i) => !i.procedure.trim())) add(3, 'interventions', 'Beavatkozás megnevezése');
-  if (g.steps.some((x) => !x.label.trim())) add(3, 'plan', 'A tervlépéshez adj meg ellátást.');
-  if (g.copies.plan && g.copies.plan.decision !== 'skipped' && !g.planAccepted)
-    add(3, 'plan', 'Átemelt terv jóváhagyása');
   for (const [k, v] of Object.entries(g.copies))
-    if (v.decision === 'pending')
+    if (k !== 'plan' && v.decision === 'pending')
       add(
-        k.startsWith('tooth') ? 2 : k === 'plan' ? 3 : 1,
+        k.startsWith('tooth') ? 2 : 1,
         k,
         'Átemelés · ' + (labels[k as keyof typeof labels] ?? k.replace('tooth', 'Foghely ')),
       );
@@ -404,7 +397,7 @@ export const draftSchema = z.object({
   day: clinicalDay,
   source: txt,
   note: txt,
-  planVersion: z.number().int().nonnegative(),
+  planVersion: z.number().int().nonnegative().optional(), // Pre-Flow draft compatibility
   expectedVersion: z.number().int().nonnegative(),
   step: z.number().int().min(0).max(4),
 });

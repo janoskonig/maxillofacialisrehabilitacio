@@ -11,6 +11,8 @@ import { loadFlowSnapshot } from './planner/flow/snapshot';
 import { fetchPlannerSlots, fetchMorePlannerSlots } from './planner/live';
 
 interface Props {
+  canWrite: boolean;
+  canEditScope: boolean;
   patientId: string;
   patient: Patient;
   episode: PatientEpisode;
@@ -30,7 +32,7 @@ export function PatientEpisodePlan(props: Props) {
   return <PatientFlow key={JSON.stringify([patientId, episode.id, refreshTrigger, workPhaseId, appointmentId, requestedStep, slotId])} {...props} />;
 }
 
-function PatientFlow({ patientId, patient, episode, workPhaseId, appointmentId, record, requestedStep, slotId, onManageAppointments }: Props) {
+function PatientFlow({ canWrite, canEditScope, patientId, patient, episode, workPhaseId, appointmentId, record, requestedStep, slotId, onManageAppointments }: Props) {
   const [unresolved, setUnresolved] = useState(false);
   const [ignoreTarget, setIgnoreTarget] = useState(false);
   const { id, caseTitle, chiefComplaint, assignedProviderId, assignedProviderName } = episode;
@@ -45,15 +47,18 @@ function PatientFlow({ patientId, patient, episode, workPhaseId, appointmentId, 
   const loading = !record && status === 'loading';
   const code = requestedStep?.code, pool = requestedStep?.pool;
   const load = useCallback(async (signal: AbortSignal) => {
-    const { visits, planRevisions } = await loadEpisodePlan(patientId, id, signal);
+    const { visits, planRevisions, unassigned } = await loadEpisodePlan(patientId, id, signal);
     const matches = visits.filter(v => workPhaseId ? v.phase?.id === workPhaseId :
       appointmentId && !code ? v.appointmentId === appointmentId :
       code && v.item?.stepCode === code && (!pool || v.phase?.pool === pool));
-    if (!ignoreTarget && (workPhaseId || code) && matches.length !== 1) {
+    const detached = ignoreTarget ? [] : unassigned?.phases.filter(p => workPhaseId ? p.id === workPhaseId :
+      appointmentId && !code ? p.appointmentId === appointmentId :
+      code && p.code === code && (!pool || p.pool === pool)) ?? [];
+    if (!ignoreTarget && (workPhaseId || code) && matches.length + detached.length !== 1) {
       if (!signal.aborted) setUnresolved(true);
       throw new Error('A kiválasztott munkafázis nem található egyértelműen.');
     }
-    const selected = ignoreTarget ? undefined : matches[0] ??
+    const selected = ignoreTarget || detached.length ? undefined : matches[0] ??
       (slotId && !appointmentId ? visits.find(v => v.status === 'open') : undefined);
     const linkedOpening = slotId && selected?.status === 'open' ? { slotId, visitId: selected.id } : undefined;
     const result = await loadFlowSnapshot({
@@ -62,7 +67,8 @@ function PatientFlow({ patientId, patient, episode, workPhaseId, appointmentId, 
       linkedOpening,
       loadSlots: fetchPlannerSlots, loadMoreSlots: fetchMorePlannerSlots,
     }, signal);
-    return { ...result, visits, planRevisions, initialVisitId: selected?.id, slotId: linkedOpening?.slotId };
+    return { ...result, visits, planRevisions, initialVisitId: selected?.id, slotId: linkedOpening?.slotId,
+      unassigned: unassigned && { ...unassigned, selectedPhaseId: detached[0]?.id } };
   }, [patientId, id, patient.nev, caseTitle, chiefComplaint, assignedProviderId, assignedProviderName, code, pool, workPhaseId, appointmentId, slotId, ignoreTarget]);
 
   if (unresolved) return <div role="alert" className="tf-note">
@@ -70,7 +76,7 @@ function PatientFlow({ patientId, patient, episode, workPhaseId, appointmentId, 
     <button className="underline" type="button" onClick={() => { setIgnoreTarget(true); setUnresolved(false); }}>Teljes terv megnyitása</button>
   </div>;
   return <>
-    <FlowLoader load={load} targets={[{ patientId, episodeId: id }]}
+    <FlowLoader load={load} devices={plan?.devices} canEditScope={canEditScope} targets={canWrite ? [{ patientId, episodeId: id }] : undefined}
       onManage={onManageAppointments} dentalStatus={{
       patientId,
       ...(!latest && plan && {
@@ -83,7 +89,7 @@ function PatientFlow({ patientId, patient, episode, workPhaseId, appointmentId, 
       recordedOn: latest?.occurred_on,
       loading,
       retry: !loading && (!plan || (latest && !latest.layers)) ? retry : undefined,
-      chartHref: newReviewHref(patientId, id),
+      chartHref: newReviewHref(patientId, id, appointmentId),
     }} />
   </>;
 }

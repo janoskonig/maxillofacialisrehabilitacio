@@ -1,3 +1,4 @@
+import { canPlanDevices } from '@/lib/prosthesis-lifecycle/flow';
 import { visitPlanRevision } from '@/lib/treatment-flow/visit-version';
 import { PLAN_TREATMENT_LABELS } from '@/lib/episode-treatment-plan';
 import { NextResponse } from 'next/server';
@@ -156,6 +157,9 @@ export const POST = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász']
     daysOffset: rawVisitGap,
   } = body;
 
+  if (auth.restrictedView || (planTreatment != null && !canPlanDevices(auth))) {
+    return NextResponse.json({error:'Nincs jogosultságod a munkafázis módosításához.'},{status:403});
+  }
   if (planTreatment != null && (!Number.isInteger(planTreatment.toothNumber) ||
       !/^[1-4][1-8]$/.test(String(planTreatment.toothNumber)) ||
       typeof planTreatment.treatmentCode!=='string' || !Object.prototype.hasOwnProperty.call(PLAN_TREATMENT_LABELS,planTreatment.treatmentCode) ||

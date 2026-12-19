@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { probeColumnExists } from './schema-probe';
 
 /** SQL column list for episode_work_phases rows (API camelCase aliases). */
 export const EPISODE_WORK_PHASE_SELECT_COLUMNS = `ewp.id, ewp.episode_id as "episodeId", ewp.work_phase_code as "workPhaseCode",
@@ -28,9 +29,16 @@ export function getToothTreatmentSelectCols(): string {
 export async function getFullWorkPhaseQuery(pool: Pick<Pool, 'query'>, episodeId: string) {
   const ttJoin = getToothTreatmentJoin();
   const ttCols = getToothTreatmentSelectCols();
+  // Migration 105 introduced the scope, repair link and device bindings
+  // together. The complete rows also feed visitPlanRevision on GET and PATCH.
+  const scopeCols = await probeColumnExists(pool, 'episode_work_phases', 'clinical_scope')
+    ? `, ewp.clinical_scope AS "clinicalScope", ewp.repair_case_id AS "repairCaseId",
+         COALESCE((SELECT json_agg(wp.prosthesis_id ORDER BY wp.prosthesis_id)
+                   FROM work_phase_prostheses wp WHERE wp.work_phase_id=ewp.id), '[]'::json) AS "prosthesisIds"`
+    : '';
 
   return pool.query(
-    `SELECT ${EPISODE_WORK_PHASE_SELECT_COLUMNS}${ttCols}
+    `SELECT ${EPISODE_WORK_PHASE_SELECT_COLUMNS}${ttCols}${scopeCols}
      FROM episode_work_phases ewp
      ${ttJoin}
      WHERE ewp.episode_id = $1

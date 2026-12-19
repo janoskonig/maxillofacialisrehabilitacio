@@ -1,5 +1,6 @@
 'use client';
 
+import { useUnsavedNavigation } from '@/hooks/useUnsavedNavigation';
 import { useEffect, useMemo, useState } from 'react';
 import { CalendarDays, Check, ChevronRight, AlertCircle, FlaskConical, ListTree, Lock, Pencil, Plus, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import type { FlowSnapshot, Weights } from '@/lib/treatment-flow/types';
@@ -10,12 +11,18 @@ import { Alternatives, profiles } from './Alternatives';
 import { Panel, Openings, Timeline, Week, WeekControls, type Cell, type TimelineRow } from './Views';
 import { useSimulation } from './useSimulation';
 import { LiveVisitActions, type FlowTarget } from './LiveVisitActions';
+import { UnassignedWorkList } from './UnassignedWorkList';
+import type { UnassignedWork } from './clinic';
+import { useRemoteData } from '@/hooks/useRemoteData';
+import type { EpisodeTreatmentPlanRecord } from '@/lib/episode-treatment-plan';
 import { AddOpening, PlanEditor } from './PlanEditor';
 import '../planner.css';
 import './flow.css';
 
-export type FlowData = Context & { planRevisions?: Record<string, string>; snapshot: FlowSnapshot; today: string; warnings: string[] };
+export type FlowData = Context & { planRevisions?: Record<string, string>; snapshot: FlowSnapshot; today: string; warnings: string[]; unassigned?: UnassignedWork };
 type Context = {
+  canEditScope?: boolean;
+  devices?: EpisodeTreatmentPlanRecord['devices'];
   targets?: FlowTarget[];
   slotId?: string;
   onManage?: (id?: string) => void;
@@ -55,7 +62,7 @@ export function FlowLoader({ load, ...context }: Context & { load: (signal: Abor
     }} onRefresh={() => { setNotice(''); retry(n => n + 1); }} /></>;
 }
 
-export function FlowWorkspace({ source, initialVisitId, dentalStatus, visits, loadedAt, onRefresh, targets, slotId, onManage, onChanged }: Context & {
+export function FlowWorkspace({ source, devices, canEditScope, initialVisitId, dentalStatus, visits, loadedAt, onRefresh, targets, slotId, onManage, onChanged }: Context & {
   onChanged?: (target: FlowTarget, message: string) => void;
   source: FlowData; loadedAt?: string; onRefresh?: () => void;
 }) {
@@ -171,6 +178,10 @@ export function FlowWorkspace({ source, initialVisitId, dentalStatus, visits, lo
   const metrics = chosen?.m;
   const complete = metrics && metrics.total === metrics.complete;
   const trial = draft !== snapshot;
+  useUnsavedNavigation({
+    dirty: trial,
+    message: 'A kézi terv nem mentett módosításai elvesznek. Kilépsz a tervezőből?',
+  });
   const invalid = response && 'error' in response;
   const preset = (Object.keys(profiles) as (keyof typeof profiles)[]).find(k => PROFILES[k].every((v, i) => v === weights[i]));
   const focusVisit = visits?.find(v => v.id === active?.id);
@@ -178,10 +189,17 @@ export function FlowWorkspace({ source, initialVisitId, dentalStatus, visits, lo
     (patient.id === 'patient' && targets?.length === 1 ? targets[0] : undefined);
   const version = target && source.planRevisions?.[target.episodeId];
   const writable = !!(target && version && onChanged);
+  const groupPlan = useRemoteData<{plan: EpisodeTreatmentPlanRecord}>(
+    !dentalStatus && dialog === 'plan' && writable && target ? '/api/episodes/' + encodeURIComponent(target.episodeId) + '/treatment-plan' : null,
+  );
+  const targetPlan = groupPlan.data?.plan;
+  const options = devices ?? (targetPlan && targetPlan.episodeId === target?.episodeId && targetPlan.patientId === target.patientId
+    ? targetPlan.devices : undefined);
   const baseline = snapshot.steps.filter(s => s.patient === patient.id);
   const draftChanged = !saved && (steps.length !== baseline.length || steps.some((s, index) => {
     const original = baseline[index];
-    return !original || original.id !== s.id || original.minutes !== s.minutes || original.gap !== s.gap || original.name !== s.name;
+    return !original || original.id !== s.id || original.minutes !== s.minutes || original.gap !== s.gap || original.name !== s.name ||
+      JSON.stringify(original.scope) !== JSON.stringify(s.scope);
   }));
   function savedUpdate(message: string) {
     showDialog(undefined);
@@ -203,7 +221,7 @@ export function FlowWorkspace({ source, initialVisitId, dentalStatus, visits, lo
         <small>{writable ? (saved ? 'Treatment Flow' : 'A javaslat külön foglalható.') : 'Nincs mentés vagy foglalás.'}</small>
       </div>
       <div className="tf-summary" role="status">
-        {saved ? <>
+        {saved && source.unassigned && !data.steps.length ? 'A rögzített tételekhez még nincs kezelési alkalom rendelve.' : saved ? <>
           {multiple && <span><b>{data.patients.length}</b> beteg</span>}
           <span><b>{data.steps.filter(s => s.completed).length}</b> teljesült</span>
           <span><b>{assigned.length}</b> foglalt</span>
@@ -241,7 +259,9 @@ export function FlowWorkspace({ source, initialVisitId, dentalStatus, visits, lo
           <SlidersHorizontal />Tervváltozatok{result ? ' (' + result.frontier.length + ')' : ''}</button>
       </>}
     </div>
+    {source.unassigned && <UnassignedWorkList work={source.unassigned} onManage={onManage} />}
     {writable && <LiveVisitActions key={JSON.stringify([target.episodeId, active?.id, selected?.id])}
+      hasUnassigned={!!source.unassigned}
       patient={patient} target={target} visit={focusVisit} active={active} slot={selected}
       provider={doctorName(patient.doctor)} onManage={onManage} onChanged={savedUpdate}
       draftChanged={draftChanged} onEdit={() => showDialog('plan')} />}
@@ -275,15 +295,19 @@ export function FlowWorkspace({ source, initialVisitId, dentalStatus, visits, lo
           <div className="tf-progress"><div><i style={{ width: steps.filter(s => s.completed).length / Math.max(steps.length, 1) * 100 + '%' }} /></div>
             {steps.filter(s => s.completed).length} / {steps.length} teljesült</div>
           <div className="tf-scroll">
-            {!steps.length && <p className="tf-note">{saved ? 'A kezeléshez még nincs rögzített alkalom.' : 'A terv még üres. A szerkesztőben felvehetsz próbaalkalmakat.'}</p>}
+            {!steps.length && <p className="tf-note">{source.unassigned ? 'Az alkalomhoz nem rendelt tételek a fenti listában láthatók.' :
+              saved ? 'A kezeléshez még nincs rögzített alkalom.' : 'A terv még üres. A szerkesztőben felvehetsz próbaalkalmakat.'}</p>}
             {steps.map((s, i) => {
               const a = forStep(s.id);
+              const labels = s.scope?.prosthesisIds?.map(id => options?.find(p => p.id === id)?.label).filter(Boolean);
+              const scopeLabel = [s.scope?.teeth.length ? 'Foghely ' + s.scope.teeth.join(', ') : '', ...(labels || [])].filter(Boolean).join(' · ');
               const day = s.completedAt ?? a?.day;
               const kind = s.completed ? 'done' : fixed(s.id) ? 'fixed' : a ? 'draft' : 'planned';
               return <div key={s.id} className="tf-procedure" data-current={active === s} data-kind={kind}>
                 <button type="button" aria-pressed={active === s} onClick={() => pick(patient.id, s.id)}>
                   <span>{s.completed ? <Check /> : i + 1}</span>
                   <span><strong>{s.name}</strong><small>{s.minutes ? s.minutes + ' perc' : 'Nincs időtartam'}{i > 0 && ' · ' + s.gap + ' nap szünet'}</small>
+                    {scopeLabel && <small>{scopeLabel}</small>}
                     {a && s.minutes > a.minutes && <small className="tf-short">Csak {a.minutes} perces hely</small>}</span>
                   <span>{day ? dateLabel(day) : '–'}<small>{a?.time}</small></span>
                   <b>{fixed(s.id) && <Lock />}{s.completed ? 'Teljesült' : fixed(s.id) ? 'Foglalt' : manual(s.id) ? 'Kézi' : a ? 'Javaslat' : 'Tervezett'}</b>
@@ -334,7 +358,7 @@ export function FlowWorkspace({ source, initialVisitId, dentalStatus, visits, lo
       {lab && <Alternatives result={result} chosen={chosen} weights={weights} change={change}
         select={key => { setOption(key); setWeek(''); }} onClose={() => showLab(false)} />}
     </div>
-    {dialog === 'plan' && <PlanEditor data={data} patient={patient} onApply={apply} onClose={() => showDialog(undefined)}
+    {dialog === 'plan' && <PlanEditor canEditScope={canEditScope} devices={options} data={data} patient={patient} onApply={apply} onClose={() => showDialog(undefined)}
       preview={!saved} persist={writable ? { patientId: target.patientId, episodeId: target.episodeId, revision: version,
         baseline: snapshot, onSaved: () => savedUpdate('A kezelési tervet mentettük. ' + patient.name) } : undefined} />}
     {dialog === 'opening' && <AddOpening data={data} patient={patient} today={today} onApply={apply} onClose={() => showDialog(undefined)} />}

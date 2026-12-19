@@ -39,8 +39,9 @@ export const GET = authedHandler(async (_req, { params }) => {
 });
 
 // Saving a clinical description never regenerates steps, bookings or scheduling intents.
-export const PATCH = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'], async (req, { auth, params }) => {
+export const PATCH = roleHandler(['admin', 'fogpótlástanász'], async (req, { auth, params }) => {
   if (!isValidUUID(params.id)) return NextResponse.json({ error: 'Érvénytelen epizódazonosító.' }, { status: 400 });
+  if (auth.restrictedView) return NextResponse.json({error:'Korlátozott nézetből nem módosítható a terv.'},{status:403});
   const update = parseEpisodeTreatmentPlanUpdate(await req.json());
   if ('error' in update) return NextResponse.json({ error: update.error }, { status: 400 });
   if (!await checkSchema()) return unavailable();

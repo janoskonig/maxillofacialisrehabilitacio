@@ -74,7 +74,7 @@ describe('Interactive clinic timeline', () => {
     expect(details.getByRole('link', { name: /tervezőben/ })).toHaveAttribute('href', '/patients/other/planner?episodeId=second&workPhaseId=delivery');
     expect(details.getByRole('button', { name: /Átadás/ })).toHaveTextContent('08:30');
     expect(details.getByRole('link', { name: 'Időpont kezelése' })).toHaveAttribute('href',
-      '/patients/other/stages?episodeId=second&statusAppointmentId=booked-id#gyors-foglalas');
+      '/patients/other/planner?episodeId=second&appointments=1&statusAppointmentId=booked-id');
     fireEvent.click(details.getByRole('button', { name: /Korrekció/ }));
     expect(details.getByRole('link', { name: /Gondozás/ })).toHaveAttribute('href', '/patients/other/stages?episodeId=second&appointmentId=control&view=aftercare#gondozas');
     expect(details.queryByRole('link', { name: /tervezőben/ })).not.toBeInTheDocument();

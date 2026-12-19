@@ -89,7 +89,7 @@ export default function TreatmentPlansPage() {
       {linkFailed && <p role="alert">A hivatkozott kezelés nem elérhető. Válasszon kezelést a tervezőben.</p>}
       {group.length > 0 && <>
         <button type="button" className="tf-btn mb-2" onClick={() => setGroup([])}><ArrowLeft />Vissza az idővonalhoz</button>
-        <FlowLoader load={load} targets={group} />
+        <FlowLoader load={load} canEditScope={canSelectPatients} targets={user.restrictedView ? undefined : group} />
       </>}
       <div hidden={group.length > 0}>
         {canSelectPatients && <TreatmentPlannerLauncher />}

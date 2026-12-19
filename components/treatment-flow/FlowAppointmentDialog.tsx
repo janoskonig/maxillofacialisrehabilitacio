@@ -28,6 +28,7 @@ interface Props {
   patientName?: string | null;
   episode?: Episode;
   initialSlot?: FlowOpening;
+  recallTaskId?: string;
   action: AppointmentAction;
   onClose: () => void;
   onSaved: (notice: NotificationNoticeData) => void;
@@ -116,21 +117,22 @@ function SlotChoices({ pool, providerId, selected, onSelect }: {
 
 export function FlowAppointmentDialog(props: Props) {
   // A stale selection must never turn into a write on a different patient.
-  const key = [props.patientId, props.episode?.id, props.action.kind,
+  const key = [props.patientId, props.episode?.id, props.action.kind, props.recallTaskId,
     props.action.kind === 'book' ? props.initialSlot?.id : props.action.row.id].join('/');
   return <Editor key={key} {...props} />;
 }
 
-function Editor({ patientId, patientName, episode, action, initialSlot, onSaved, onClose }: Props) {
+function Editor({ patientId, patientName, episode, action, initialSlot, recallTaskId, onSaved, onClose }: Props) {
   const user = useStaffUser();
   const row = action.kind === 'book' ? undefined : action.row;
   const chooseTime = action.kind === 'book' || action.kind === 'move';
   const purpose = initialSlot?.slotPurpose;
-  const fixedPool = purpose === 'consult' || purpose === 'work' || purpose === 'control' ? purpose : undefined;
+  const recall = action.kind === 'book' && !!recallTaskId;
+  const fixedPool = recall ? 'control' : purpose === 'consult' || purpose === 'work' || purpose === 'control' ? purpose : undefined;
   const [pool, setPool] = useState<Pool>(fixedPool ?? (row?.isRecallLinked ? 'control' : row?.pool ??
     (row?.appointmentType === 'kontroll' || row?.appointmentType === 'recall' ? 'control' : episode ? 'work' : 'consult')));
   const [slot, setSlot] = useState(initialSlot);
-  const [type, setType] = useState<AppointmentType | null>(row ? row.appointmentType ?? null : types[pool]);
+  const [type, setType] = useState<AppointmentType | null>(recall ? 'recall' : row ? row.appointmentType ?? null : types[pool]);
   const [status, setStatus] = useState<AppointmentStatus | null>(row?.appointmentStatus ?? null);
   const [notes, setNotes] = useState(row?.completionNotes ?? '');
   const [late, setLate] = useState(!!row?.isLate);
@@ -151,12 +153,14 @@ function Editor({ patientId, patientName, episode, action, initialSlot, onSaved,
       (status === 'completed' && !notes.trim()) || (correction && !reason)));
 
   function allowed() {
+    if (recallTaskId !== undefined && (!recall || !episode?.id || pool !== 'control' || type !== 'recall')) return false;
     return !!patientId && canManageAppointments(user) && (!episode || (episode.status === 'open' && episode.patientId === patientId)) &&
       (action.kind === 'book' || (action.row.patientId === patientId && (action.row.episodeId ?? null) === (episode?.id ?? null)
         && appointmentActions(action.row, user, Date.now())[action.kind]));
   }
 
   const slotError = !chooseTime ? '' : action.kind === 'book' && pool === 'work' && !episode ? 'Munkafázishoz válasszon aktív kezelést.'
+    : recall && slot?.slotPurpose && !['control','flexible'].includes(slot.slotPurpose) ? 'Visszarendeléshez kontrollidőpontot válasszon.'
     : slot && (!slot.dentistUserId || !slot.id || !(Date.parse(slot.startTime) > Date.now())) ? 'Az időpont már nem választható.'
     : slot && episode?.assignedProviderId && episode.assignedProviderId !== slot.dentistUserId ? 'Az időpont másik orvoshoz tartozik.'
     : '';
@@ -184,6 +188,7 @@ function Editor({ patientId, patientName, episode, action, initialSlot, onSaved,
       method = row ? 'PUT' : 'POST';
       const expectedSlot = { startTime: slot.startTime, providerId: slot.dentistUserId, durationMinutes: slot.durationMinutes ?? null };
       payload = { timeSlotId: slot.id, expectedSlot,
+        ...(recall && { recallTaskId }),
         ...(!row && { patientId, episodeId: episode?.id ?? null, pool, createdVia: 'worklist' }),
         ...(!row || type !== (row.appointmentType ?? null) ? { appointmentType: type } : {}) };
       result = row ? 'Időpont módosítva.' : 'Időpont lefoglalva.';
@@ -261,7 +266,7 @@ function Editor({ patientId, patientName, episode, action, initialSlot, onSaved,
             {!initialSlot && <SlotChoices key={pool} pool={pool} providerId={episode?.assignedProviderId} selected={slot} onSelect={setSlot} />}
           </>}
           {(chooseTime || action.kind === 'status') && !confirming && <label>Időpont típusa
-            <select value={type ?? ''} disabled={row?.isRecallLinked} onChange={e => setType((e.target.value || null) as AppointmentType | null)}>
+            <select value={type ?? ''} disabled={recall || row?.isRecallLinked} onChange={e => setType((e.target.value || null) as AppointmentType | null)}>
               <option value="">Nincs megadva</option>
               {APPOINTMENT_TYPE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
             </select>

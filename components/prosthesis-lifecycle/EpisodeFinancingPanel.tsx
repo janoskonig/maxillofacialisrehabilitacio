@@ -54,7 +54,7 @@ export function EpisodeFinancingPanel({plan,canEdit,disabled=false,planUnsaved=f
     }catch(e){setErrors([(e as Error).message]);}finally{setUploading(null);}
   }
   async function submit(e:FormEvent){
-    e.preventDefault();if(!draft||busy||uploading||disabled)return;
+    e.preventDefault();if(!canEdit||!draft||busy||uploading||disabled)return;
     if(planUnsaved&&draft.status==='approved'){setErrors(['Mentsd a kezelési tervet, majd ellenőrizd az ahhoz tartozó finanszírozást.']);return;}
     const costs=costBreakdownSchema.safeParse(draft.costs);
     if(!costs.success){setErrors(costs.error.issues.map(i=>i.message));return;}
@@ -74,14 +74,15 @@ export function EpisodeFinancingPanel({plan,canEdit,disabled=false,planUnsaved=f
   const costs=draft?.costs??event?.cost_breakdown;
   const parsedCosts=costs?costBreakdownSchema.safeParse(costs):null;
   const totals=parsedCosts?.success?costTotals(parsedCosts.data):null;
+  const Form = canEdit && draft ? 'form' : 'div';
   return <section id="finanszirozas" aria-label="Az epizód finanszírozása" className="scroll-mt-24 space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-700 dark:bg-slate-950">
     <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="flex items-center gap-2 text-lg font-semibold"><Banknote className="h-5 w-5"/>Finanszírozás és árajánlatok</h3><p className="mt-1 text-sm text-slate-500">Három költségcsoport, külön összeggel és csatolt árajánlattal.</p><p className="mt-1 text-sm">{financingSummary(current)}</p></div>
       {canEdit&&!draft&&<button type="button" disabled={disabled} className={primaryButton} onClick={()=>open()}><Plus className="h-4 w-4"/>{event?'Finanszírozás módosítása':'Finanszírozás megadása'}</button>}
     </div>
     {current?.requiresReview&&<p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">A terv megváltozott. Az új tervhez a finanszírozást is ellenőrizd.</p>}
     {event&&!event.cost_breakdown&&<div className="rounded-xl bg-slate-50 p-3 text-sm dark:bg-slate-900"><strong>Korábbi, összesített finanszírozás</strong><p>Teljes összeg: {formatFinancingAmount(event.total_amount,event.currency)} · beteg terhe: {formatFinancingAmount(event.patient_amount,event.currency)}</p><p className="mt-1 text-xs text-slate-500">A három költségcsoport szerinti bontás még nincs rögzítve. A korábbi bejegyzés megmarad.</p></div>}
-    <form onSubmit={submit} aria-label="Finanszírozási változás rögzítése" noValidate>
-      <fieldset disabled={disabled||busy||!!uploading} className="min-w-0 space-y-4">
+    <Form {...(canEdit && draft ? { onSubmit: submit, 'aria-label':'Finanszírozási változás rögzítése', noValidate:true } : {})}>
+      <fieldset disabled={!canEdit||disabled||busy||!!uploading} className="min-w-0 space-y-4">
         <div className="grid min-w-0 items-start gap-3 lg:grid-cols-3">{(Object.keys(COST_COMPONENTS) as CostKey[]).map((key,index)=>{
           const item=costs?.[key],Icon=icons[key],enabled=item?.enabled??false;
           const paid=key==='clinical'&&costs?.clinical.neakCategory==='04';
@@ -126,7 +127,7 @@ export function EpisodeFinancingPanel({plan,canEdit,disabled=false,planUnsaved=f
           <div className="flex flex-wrap gap-3"><button type="submit" className={primaryButton}>{busy?'Mentés…':conflict?'Áttekintett adatok mentése':'Finanszírozás mentése'}</button><button type="button" className={secondaryButton} onClick={()=>setDraft(null)}>Mégse</button></div>
         </>}
       </fieldset>
-    </form>
+    </Form>
     {!!plan.financing?.upcoming.length&&<div className="rounded-xl bg-blue-50 p-3 text-sm dark:bg-blue-950">{plan.financing.upcoming.map(e=><p key={e.id}>{e.effective_on}-tól: {FINANCING_MODES[e.mode]} · {FINANCING_STATUSES[e.status]}</p>)}</div>}
     {!!plan.financing?.history.length&&<details className="border-t pt-3 text-xs dark:border-slate-700"><summary className="flex cursor-pointer items-center gap-2 font-medium"><History className="h-4 w-4"/>Korábbi finanszírozási adatok · {plan.financing.history.length}</summary><ol className="mt-3 space-y-3">{plan.financing.history.map(e=><li key={e.id} className="rounded-xl border p-3"><strong>{e.effective_on} · {FINANCING_MODES[e.mode]} · {FINANCING_STATUSES[e.status]}{!e.active?' · javított korábbi bejegyzés':''}</strong><p className="mt-1">{e.reason} · forrás: {e.source}</p><details className="my-2"><summary className="cursor-pointer">Összegek, terv és mellékletek</summary><div className="mt-2 space-y-2"><p>Teljes összeg: {formatFinancingAmount(e.total_amount,e.currency)} · beteg fizeti: {formatFinancingAmount(e.patient_amount,e.currency)}</p><p>Terv: {e.plan_version_id?`${plan.history?.find(p=>p.id===e.plan_version_id)?.version??'Korábbi'}. változat`:'Epizódszintű előkészítés'}{e.decision_reference?` · ${e.decision_reference}`:''}</p>{Object.entries(e.cost_breakdown??{}).filter(([,item])=>item.enabled).map(([key,item])=><p key={key}>{COST_COMPONENTS[key as CostKey]}: {formatFinancingAmount(item.totalAmount,e.currency)} · beteg: {formatFinancingAmount(item.patientAmount,e.currency)}</p>)}{e.document_ids?.map(id=><a key={id} className="block break-all underline" href={`/api/patients/${plan.patientId}/documents/${id}`} target="_blank" rel="noreferrer">{documents.find(d=>d.id===id)?.filename??'Csatolt dokumentum'}</a>)}</div></details><p className="mt-1">Rögzítette: {e.recorder} · {new Date(e.recorded_at).toLocaleString('hu-HU')}</p>{canEdit&&e.active&&!draft&&<button type="button" className="mt-2 underline" disabled={disabled} onClick={()=>open(e)}>Hibás bejegyzés javítása</button>}</li>)}</ol></details>}
   </section>;
