@@ -16,6 +16,9 @@ import { format } from "date-fns";
 import { hu } from "date-fns/locale";
 import { useRemoteData } from "@/hooks/useRemoteData";
 import { RemoteDataState } from "@/components/ui/RemoteDataState";
+import { CareSchedule } from '@/components/patient-chart/CareSchedule';
+import { ClinicalSnapshot } from '@/components/patient-chart/ClinicalSnapshot';
+import { ChartDocuments } from '@/components/patient-chart/ChartDocuments';
 import { PatientNextAction } from "@/components/PatientNextAction";
 import { selectPatientNextStep } from "@/lib/patient-next-step";
 import type { PatientChart } from '@/lib/patient-chart/model';
@@ -38,6 +41,8 @@ const COMM_TYPE_LABELS: Record<CommType, string> = {
 interface CommLogRow {
   id: string;
   communicationType: CommType;
+  direction?: string;
+  patientId?: string;
   subject: string | null;
   content: string;
   createdAt: string;
@@ -46,6 +51,7 @@ interface CommLogRow {
 interface TaskRow {
   id: string;
   title: string;
+  description?: string | null;
   dueAt: string | null;
   assigneeName: string | null;
 }
@@ -75,12 +81,12 @@ function CardShell({
   children: React.ReactNode;
 }) {
   return (
-    <div className="bg-white dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-800 p-3.5 sm:p-4 flex flex-col">
+    <div className="bg-white dark:bg-gray-900 rounded-xl border border-slate-200 dark:border-slate-700 p-3.5 sm:p-4 flex flex-col min-w-0">
       <div className="flex items-center gap-1.5 mb-2.5">
-        <span className="text-slate-600 dark:text-slate-300">{icon}</span>
-        <span className="text-sm font-medium text-slate-600 dark:text-slate-300">
+        <span className="text-teal-700 dark:text-teal-300">{icon}</span>
+        <h2 className="text-base font-semibold">
           {title}
-        </span>
+        </h2>
         {action && (
           <button
             type="button"
@@ -132,11 +138,11 @@ function LegacyHistory({chart,onGoToTab}:{chart:PatientChart;onGoToTab:(tab:stri
       {chart.surgeries.map(({surgery:s,previous})=><div key={s.id} className="mt-2 border-t py-2 dark:border-slate-700">
         <p className="text-sm">{s.occurredOn || s.approximateDate || 'Ismeretlen időpont'} · {s.source}</p>
         <p className="whitespace-pre-wrap">{[s.procedure,s.institution,s.indication].filter(Boolean).join(' · ')}</p>
-        {!!previous.length&&<details><summary className="min-h-[44px] cursor-pointer py-3 text-sm">Korábbi leírások</summary>
+        {!!previous.length&&<div><h4 className="mt-2 text-sm font-semibold">Korábbi leírások</h4>
           {previous.map(({surgery:p},i)=><p key={i} className="whitespace-pre-wrap">
             {[p.occurredOn||p.approximateDate,p.procedure,p.institution,p.indication,p.source].filter(Boolean).join(' · ')}
           </p>)}
-        </details>}
+        </div>}
       </div>)}
     </CardShell>
     <CardShell title="Beutalók és leletek" icon={<ClipboardList size={18}/>}
@@ -165,7 +171,7 @@ export function PatientOverviewTab({
   const episodeId = selectedAppointment?.episodeId || requestedEpisode;
   const clinical = useRemoteData<PatientChart>(patientId && canSeeClinical ? `/api/patients/${patientId}/chart` : null);
   const [saved, setSaved] = useState<PatientChart|null>(null);
-  const [showStage, setShowStage] = useState(false);
+
   const chart = (saved?.patientId === patientId ? saved : clinical.data?.patientId === patientId ? clinical.data : null);
   const legacy = !!chart?.legacyView;
   const active = chart?.episodes.filter(ep=>ep.status==='open') ?? [];
@@ -176,43 +182,38 @@ export function PatientOverviewTab({
       : null,
   );
   const taskData = useRemoteData<{ tasks: TaskRow[] }>(
-    patientId && canSeeTasks ? `/api/patients/${patientId}/tasks` : null,
+    patientId && canSeeClinical && canSeeTasks ? `/api/patients/${patientId}/tasks` : null,
   );
   const logData = useRemoteData<{ logs: CommLogRow[] }>(
     patientId && canSeeClinical ? `/api/communication-logs?patientId=${patientId}` : null,
   );
+  const items = (nextSteps.data?.items ?? []).filter(item=>item.patientId===patientId && (!episodeId||item.episodeId===episodeId));
   const nextStep = selectPatientNextStep(
-    (nextSteps.data?.items ?? []).filter(item=>!episodeId||item.episodeId===episodeId),
+    items,
     patientId ?? "",
   );
   const tasks = taskData.data?.tasks ?? [];
-  const logs = (logData.data?.logs ?? []).slice(0, 3);
+  const logs = (logData.data?.logs ?? []).filter(l => !l.patientId || l.patientId === patientId);
 
+  const contextValid = !episodeId || !!selected;
   return (
-    <div className="space-y-4 sm:space-y-6">
-      {canSeeClinical && patientId && (
-        <div className={legacy?'min-w-0':'grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1.8fr)_minmax(18rem,1fr)]'}>
-          {!legacy && <div className="min-w-0">
-            {!chart && <div className="card space-y-3 [overflow-wrap:anywhere]">
-              <RemoteDataState status={clinical.status} label="A kórelőzmény" onRetry={clinical.retry}>{null}</RemoteDataState>
-              {clinical.status==='error' && <p className="text-sm text-amber-900 dark:text-amber-200">A teljes előzmény jelenleg nem elérhető. Csak a korábbi karton adatai láthatók.</p>}
-              {patient.kezelesreErkezesIndoka && <p><strong>Kezelésre érkezés indoka</strong><br/>{patient.kezelesreErkezesIndoka}</p>}
-              {(patient.primerMutetLeirasa || patient.veleszuletettMutetekLeirasa) && <p className="whitespace-pre-wrap"><strong>Korábbi műtéti leírás</strong><br/>{[patient.primerMutetLeirasa,patient.veleszuletettMutetekLeirasa].filter(Boolean).join('\n')}</p>}
-            </div>}
-            {chart && <ChartHistory key={patientId} episodeId={episodeId} chart={chart} patient={patient} onSaved={result=>{
-              setSaved(result.chart);
-              onPatientRefreshed?.(result.patient);
-            }}/>}
-          </div>}
-          <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
-            <section aria-label={selectedAppointment?'Kiválasztott időpont':'Következő teendő'} className="rounded-xl border border-teal-200 bg-teal-50 p-4 dark:border-teal-900 dark:bg-teal-950/40 sm:p-5">
-              <h2 className="mb-2 text-sm font-semibold text-teal-900 dark:text-teal-100">
+    <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
+      {canSeeClinical && patientId && <>
+            <section aria-label={selectedAppointment?'Kiválasztott időpont':'Következő teendő'} className="rounded-xl border border-teal-200 bg-teal-50/80 p-4 dark:border-teal-900 dark:bg-teal-950/40 md:grid md:grid-cols-[minmax(12rem,1fr)_minmax(0,2fr)] md:gap-5">
+              <div><h2 className="mb-1 text-sm font-semibold text-teal-900 dark:text-teal-100">
                 {selectedAppointment?'Kiválasztott időpont':selected?.status==='closed'?'Lezárt kezelés':active.length>1&&!selected?'Jelenlegi kezelések':'Következő teendő'}
               </h2>
-              {selected && !selectedAppointment && <Link className="mb-2 flex min-h-[44px] items-center gap-2 text-base font-semibold hover:underline"
+              {selected && !selectedAppointment && <Link className="mb-1 flex min-h-8 items-center gap-2 text-base font-semibold hover:underline"
                 href={episodeOverviewHref(patientId,selected.id)}>{selected.title}<ArrowRight size={16} className="shrink-0"/></Link>}
+              {selected?.openedOn && <p className="text-sm text-slate-700 dark:text-slate-300">
+                {selected.reason && selected.reason !== selected.title && <span className="block">{selected.reason}</span>}
+                Kezdés · {selected.openedOn.replace(/-/g, '. ')}.
+              </p>}</div>
+              <div className="min-w-0 pt-2 md:pt-0">
               {chart && episodeId && !selected ? <p role="alert">A megadott kezelés nem található ezen a kartonon.</p> :
               selectedAppointment ? <SelectedVisit patientId={patientId} visit={selectedAppointment} episodeId={episodeId} title={episodeId?selected?.title:undefined}/> :
+              patient.halalDatum ? <p>Az ellátás lezárult.</p> :
+              selected?.status==='closed' ? <p>A kiválasztott kezelés lezárult.</p> :
               <RemoteDataState status={nextSteps.status} label="A következő teendő" onRetry={nextSteps.retry}>
                 {active.length>1 && !episodeId ? active.map(ep=>{
                   const item=selectPatientNextStep((nextSteps.data?.items??[]).filter(i=>i.episodeId===ep.id),patientId);
@@ -224,24 +225,41 @@ export function PatientOverviewTab({
                     <span className="text-sm">{item?.stepLabel} {item?.bookedAppointmentStartTime ? new Date(item.bookedAppointmentStartTime).toLocaleString('hu-HU',{timeZone:'Europe/Budapest',dateStyle:'short',timeStyle:'short'}) : 'Nincs foglalás'}</span>
                   </Link>;
                 }) : <PatientNextAction item={nextStep} doctor={patient.kezeleoorvos}
-                  onGoToScheduling={onGoToScheduling && (() => onGoToScheduling(nextStep?.episodeId, nextStep?.workPhaseId))}
-                  compact={!legacy}/>}
-              </RemoteDataState>}
+                  onGoToScheduling={!patient.halalDatum && selected?.status!=='closed' && onGoToScheduling ? (() => onGoToScheduling(nextStep?.episodeId, nextStep?.workPhaseId)) : undefined}
+                  compact={false}/>}
+              </RemoteDataState>}</div>
             </section>
-            {chart && !legacy && <ChartExams chart={chart} episodeId={selected?.status==='open'?selected.id:undefined} onReview={()=>onGoToTab("anamnezis")} onDocuments={()=>onGoToTab("adminisztracio")}/>}
+        {!chart && <div className="card space-y-3 [overflow-wrap:anywhere]">
+              <RemoteDataState status={clinical.status} label="A kórelőzmény" onRetry={clinical.retry}>{null}</RemoteDataState>
+              {clinical.status==='error' && <p className="text-sm text-amber-900 dark:text-amber-200">A teljes előzmény jelenleg nem elérhető. Csak a korábbi karton adatai láthatók.</p>}
+              {patient.kezelesreErkezesIndoka && <p><strong>Kezelésre érkezés indoka</strong><br/>{patient.kezelesreErkezesIndoka}</p>}
+              {(patient.primerMutetLeirasa || patient.veleszuletettMutetekLeirasa) && <p className="whitespace-pre-wrap"><strong>Korábbi műtéti leírás</strong><br/>{[patient.primerMutetLeirasa,patient.veleszuletettMutetekLeirasa].filter(Boolean).join('\n')}</p>}
+            </div>}
+        {contextValid && (chart || clinical.status === "error") && <ClinicalSnapshot key={patientId} patient={patient} chart={chart} episodeId={episodeId}/>}
+        {(chart || clinical.status === "error") && contextValid && !selectedAppointment && <CareSchedule
+          patientId={patientId} episodeId={episodeId} items={items} deceased={!!patient.halalDatum}
+          episodeTitles={Object.fromEntries((chart?.episodes ?? []).map(ep=>[ep.id,ep.title]))}
+          planStatus={nextSteps.status}
+        />}
+        {legacy && chart && <LegacyHistory chart={chart} onGoToTab={onGoToTab}/>}
+        {chart && <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+          {!legacy && <ChartHistory key={patientId} episodeId={episodeId} chart={chart} patient={patient} onSaved={result=>{
+            setSaved(result.chart);
+            onPatientRefreshed?.(result.patient);
+          }}/>}
+          <div className="min-w-0 space-y-4">
+            {contextValid && (active.length>1 && !episodeId ? active : [selected]).map(ep=>
+              <EpisodeStageCard dashboard key={ep?.id??'new'} episodeId={ep?.id} patientId={patientId} patientName={patient.nev}
+                patientReason={patient.kezelesreErkezesIndoka} isDeceased={Boolean(patient.halalDatum)}
+                onStageChanged={()=>{setSaved(null);clinical.retry();nextSteps.retry();}}/>
+            )}
+            {!legacy && <ChartExams chart={chart} episodeId={selected?.status==='open'?selected.id:undefined}
+              onReview={()=>onGoToTab("anamnezis")} onDocuments={()=>onGoToTab("adminisztracio")}/>}
           </div>
-        </div>
-      )}
-      {canSeeClinical && patientId && (!episodeId||selected) && <details open={legacy||undefined} className="rounded-xl border border-slate-200 bg-white px-4 dark:border-slate-700 dark:bg-slate-900"
-          onToggle={event=>setShowStage(event.currentTarget.open)}>
-        <summary className="min-h-[44px] cursor-pointer py-3 text-sm font-medium">Kezelések és stádiumok</summary>
-        {showStage && (active.length>1 && !episodeId ? active : [selected]).map(ep=>
-          <EpisodeStageCard key={ep?.id??'new'} episodeId={ep?.id} patientId={patientId} patientName={patient.nev}
-            patientReason={patient.kezelesreErkezesIndoka} isDeceased={Boolean(patient.halalDatum)}
-            onStageChanged={()=>{setSaved(null);clinical.retry();nextSteps.retry();}}/>
-        )}
-      </details>}
-      {canSeeClinical && legacy && chart && <LegacyHistory chart={chart} onGoToTab={onGoToTab}/>}
+
+        </div>}
+        <ChartDocuments patientId={patientId} onDocuments={()=>onGoToTab("adminisztracio")}/>
+      </>}
       {!canSeeClinical && <div className="card">
         <h2 className="mb-3 text-lg font-semibold">Betegadatok</h2>
         <div className="flex flex-wrap gap-3">
@@ -266,30 +284,26 @@ export function PatientOverviewTab({
           >
             {tasks.length > 0 ? (
               <ul className="space-y-1.5">
-                {tasks.slice(0, 3).map((t) => (
+                {tasks.map((t) => (
                   <li
                     key={t.id}
                     className="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-300"
                   >
                     <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-amber-400 dark:bg-amber-500 shrink-0" />
                     <span className="min-w-0">
-                      <span className="block truncate">{t.title}</span>
+                      <span className="block whitespace-pre-wrap">{t.title}</span>
+                      {t.description && t.description !== t.title && <span className="block whitespace-pre-wrap">{t.description}</span>}
                       {(t.dueAt || t.assigneeName) && (
                         <span className="text-sm text-slate-600 dark:text-slate-300">
                           {t.assigneeName ?? ""}
                           {t.dueAt
-                            ? `${t.assigneeName ? " · " : ""}${format(new Date(t.dueAt), "MMM d.", { locale: hu })}`
+                            ? `${t.assigneeName ? " · " : ""}${format(new Date(t.dueAt), "yyyy. MMM d.", { locale: hu })}`
                             : ""}
                         </span>
                       )}
                     </span>
                   </li>
                 ))}
-                {tasks.length > 3 && (
-                  <li className="text-sm text-slate-600 dark:text-slate-300">
-                    +{tasks.length - 3} további
-                  </li>
-                )}
               </ul>
             ) : (
               <p className="text-sm text-slate-600 dark:text-slate-300">
@@ -321,16 +335,14 @@ export function PatientOverviewTab({
                     className="text-sm text-gray-700 dark:text-gray-300"
                   >
                     <span className="font-medium text-gray-900 dark:text-gray-100">
-                      {COMM_TYPE_LABELS[l.communicationType]}
+                      {COMM_TYPE_LABELS[l.communicationType] || "Egyéb"}
+                      {l.direction === 'patient_to_doctor' ? ' · bejövő' : l.direction === 'doctor_to_patient' ? ' · kimenő' : ''}
                     </span>
-                    {" — "}
-                    <span className="text-gray-600 dark:text-gray-400">
-                      {l.subject || l.content}
+                    <span className="ml-1 text-sm text-slate-600 dark:text-slate-300">
+                      · {format(new Date(l.createdAt), "yyyy. MMM d. HH:mm", { locale: hu })}
                     </span>
-                    <span className="text-sm text-slate-600 dark:text-slate-300 ml-1">
-                      ·{" "}
-                      {format(new Date(l.createdAt), "MMM d.", { locale: hu })}
-                    </span>
+                    {l.subject && <strong className="block">{l.subject}</strong>}
+                    {l.content && l.content !== l.subject && <span className="block whitespace-pre-wrap">{l.content}</span>}
                   </li>
                 ))}
               </ul>

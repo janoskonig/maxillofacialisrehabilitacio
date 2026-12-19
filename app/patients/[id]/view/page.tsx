@@ -314,6 +314,7 @@ function PatientView() {
     </AppShell>;
   }
   const time = selectedAppointment && visitTime(selectedAppointment);
+  const dashboard = activeTab === 'attekintes';
   const canPlan = isSchedulingRole && !patient.halalDatum && !selectedAppointment;
   const openScheduling = isSchedulingRole ? (episodeId?: string, workPhaseId?: string | null) => {
     if (!canPlan || !episodeId) return navigate(treatmentHref);
@@ -338,7 +339,8 @@ function PatientView() {
         patient={patient}
         currentStage={stages.data?.timeline?.currentStage ?? null}
         canSeeRegistration={userRole !== 'technikus'}
-        canSeeNextStep={canPlan}
+        dashboard={dashboard}
+        canSeeNextStep={canPlan && !dashboard}
         completenessRevision={completenessRevision}
         episodeId={episodeContextId}
         onImpersonate={userRole === 'admin' ? handleImpersonate : undefined}
@@ -348,7 +350,7 @@ function PatientView() {
         onGoToScheduling={openScheduling}
       />
 
-      {isSchedulingRole && !authenticatedUser?.restrictedView && <PatientExports patientId={patientId} />}
+      {!dashboard && isSchedulingRole && !authenticatedUser?.restrictedView && <PatientExports patientId={patientId} />}
       {selectedAppointment && time && (
         <Link href={calendarVisitHref(selectedAppointment)} prefetch={false}
           className="group inline-flex min-h-11 items-center gap-2 text-sm text-medical-primary font-semibold">
@@ -383,7 +385,7 @@ function PatientView() {
             episodeId={episodeContextId}
             onGoToTab={(tab) => handleTabChange(tab as TabType)}
             onGoToScheduling={openScheduling}
-            canSeeClinical={isSchedulingRole}
+            canSeeClinical={isSchedulingRole && !authenticatedUser.restrictedView}
             onPatientRefreshed={handleSavePatient}
           />
         )}
@@ -432,6 +434,8 @@ function PatientView() {
           />
         )}
       </div>
+      {dashboard && isSchedulingRole && !authenticatedUser.restrictedView &&
+        <div className="mt-4"><PatientExports patientId={patientId}/></div>}
     </AppShell>
   );
 }

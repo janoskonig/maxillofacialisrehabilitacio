@@ -6,10 +6,12 @@ import { REASON_VALUES } from '@/lib/types';
 import { Calendar, ArrowRight, ChevronRight, Clock, AlertTriangle, ChevronDown, ChevronUp, Plus, Loader2, Activity, CheckCircle, UserRound } from 'lucide-react';
 import { format } from 'date-fns';
 import { hu } from 'date-fns/locale';
+import { stageDisplay } from '@/components/TreatmentPlanGantt/stage-display';
 import { StageSuggestionModal } from './StageSuggestionModal';
 import { episodeOverviewHref, resolveTreatment } from '@/lib/episode-overview';
 
 interface EpisodeStageCardProps {
+  dashboard?: boolean;
   episodeId?:string|null;
   patientId: string;
   patientName?: string | null;
@@ -38,6 +40,7 @@ export function EpisodeStageCard(props:EpisodeStageCardProps) {
 }
 
 function TreatmentStage({
+  dashboard = false,
   episodeId,
   patientId,
   patientName,
@@ -123,7 +126,7 @@ function TreatmentStage({
   }, [fetchData]);
 
   const getStageLabel = (code: string): string => {
-    return catalog.find((c) => c.code === code)?.labelHu ?? code;
+    return catalog.find((c) => c.code === code)?.labelHu || stageDisplay(code).label;
   };
 
   const handleSuggestionAccepted = () => {
@@ -199,11 +202,14 @@ function TreatmentStage({
   }
 
   const stageCode = activeEpisode.currentStageCode ?? 'STAGE_0';
-  const stageLabel = activeEpisode.currentStageLabel ?? getStageLabel(stageCode);
+  const stageLabel = dashboard && !activeEpisode.currentStageCode
+    ? 'Nincs rögzített stádium'
+    : activeEpisode.currentStageLabel && activeEpisode.currentStageLabel !== stageCode
+      ? activeEpisode.currentStageLabel : getStageLabel(stageCode);
   const suggestion = activeEpisode.stageSuggestion;
   const stageIndex = parseInt(stageCode.replace('STAGE_', ''), 10);
   const orderedStages = [...catalog].sort((a, b) => a.orderIndex - b.orderIndex);
-  const currentIdx = orderedStages.findIndex((c) => c.code === stageCode);
+  const currentIdx = dashboard && !activeEpisode.currentStageCode ? -1 : orderedStages.findIndex((c) => c.code === stageCode);
 
   return (
     <>
@@ -213,13 +219,13 @@ function TreatmentStage({
             <Activity className="w-5 h-5 text-medical-primary" />
             <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Kezelés</h3>
           </div>
-          <button
+          {!dashboard && <button
             type="button" aria-expanded={expanded} aria-label="Kezelés részletei"
             onClick={() => setExpanded(!expanded)}
             className="grid h-11 w-11 shrink-0 place-items-center text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
           >
             {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-          </button>
+          </button>}
         </div>
 
         {/* Episode hero */}
@@ -272,7 +278,18 @@ function TreatmentStage({
             )}
           </div>
 
-          {orderedStages.length > 0 ? (
+          {dashboard ? (
+            <ol className="divide-y divide-slate-100 text-[13px] dark:divide-slate-800">
+              {orderedStages.map((stage, i) => <li key={stage.code} aria-current={i === currentIdx ? 'step' : undefined}
+                className={'flex flex-wrap items-baseline justify-between gap-x-3 py-1.5 ' +
+                  (i === currentIdx ? 'font-semibold text-teal-800 dark:text-teal-200' : 'text-slate-600 dark:text-slate-300')}>
+                <span>{stage.labelHu}</span>
+                {enteredByStage[stage.code] && <time dateTime={enteredByStage[stage.code]} className="tabular-nums">
+                  {new Date(enteredByStage[stage.code]).toLocaleDateString('hu-HU', { timeZone: 'Europe/Budapest' })}
+                </time>}
+              </li>)}
+            </ol>
+          ) : orderedStages.length > 0 ? (
             <div className="overflow-x-auto -mx-1 px-1 pb-1">
               <div className="flex items-start min-w-max pt-1">
                 {orderedStages.map((cat, i) => {
@@ -333,22 +350,18 @@ function TreatmentStage({
 
         {/* Stage suggestion banner */}
         {suggestion && (
-          <div
-            className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-md p-3 cursor-pointer hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors"
-            onClick={() => setShowSuggestionModal(true)}
-          >
-            <div className="flex items-center gap-2">
-              <CheckCircle className="w-4 h-4 text-blue-600 dark:text-blue-400 flex-shrink-0" />
-              <div className="flex-1">
-                <span className="text-sm font-medium text-blue-900 dark:text-blue-200">
-                  Javaslat: {getStageLabel(suggestion.suggestedStage)}
-                </span>
-                <span className="text-xs text-blue-600 dark:text-blue-400 ml-2">
-                  Kattintson a részletekért
-                </span>
-              </div>
-              <ArrowRight className="w-4 h-4 text-blue-400 dark:text-blue-500" />
-            </div>
+          <div className="mb-2 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200">
+            <p className="flex items-start gap-2 font-semibold">
+              <CheckCircle size={16} className="mt-0.5 shrink-0" />
+              Javasolt stádium · {getStageLabel(suggestion.suggestedStage)}
+            </p>
+            <p className="mt-1 text-[13px]">
+              {suggestion.fromStage && 'Korábbi stádium · ' + getStageLabel(suggestion.fromStage) + ' · '}
+              {new Date(suggestion.computedAt).toLocaleString('hu-HU', { timeZone: 'Europe/Budapest' })}
+            </p>
+            {!!suggestion.ruleIds?.length && <p className="text-[13px]">Szabályok · {suggestion.ruleIds.join(', ')}</p>}
+            <button type="button" className="mt-1 inline-flex min-h-11 items-center gap-2 font-semibold hover:underline"
+              onClick={() => setShowSuggestionModal(true)}>Döntés a javaslatról <ArrowRight size={16} /></button>
           </div>
         )}
 
@@ -362,7 +375,7 @@ function TreatmentStage({
         </a>
 
         {/* Expanded details */}
-        {expanded && (
+        {!dashboard && expanded && (
           <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-800 space-y-3">
             {/* Timeline chips */}
             <div className="flex flex-wrap gap-2">

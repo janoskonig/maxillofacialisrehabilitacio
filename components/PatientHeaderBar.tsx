@@ -1,12 +1,15 @@
 'use client';
 
 import { PreviousAppointmentTime } from '@/components/appointments/PreviousAppointmentTime';
-import { useEffect, useState } from 'react';
-import { Patient, patientStageOptions, PatientStageEntry } from '@/lib/types';
+import { useContext, useEffect, useState } from 'react';
+import { StaffUserContext } from '@/contexts/StaffUserContext';
+import { stageDisplay } from '@/components/TreatmentPlanGantt/stage-display';
+import { clinicDateKey } from '@/lib/datetime';
+import { patientStageOptions, type Patient, type PatientStageEntry, type StageEventEntry } from '@/lib/types';
 import type { WorklistItemBackend } from '@/lib/worklist-types';
 import { selectPatientNextStep, patientNextStepLabel } from '@/lib/patient-next-step';
 import { requiresGuardian } from '@/lib/legal/legal-capacity';
-import { Phone, ClipboardList, UserRound, ChevronDown } from 'lucide-react';
+import { Phone, Mail, MapPin, ClipboardList, UserRound, ChevronDown } from 'lucide-react';
 import Link from 'next/link';
 import { completenessEditHref } from '@/lib/completeness-deeplinks';
 import { KezeloorvosDelegationWidget } from '@/components/KezeloorvosDelegationWidget';
@@ -26,7 +29,9 @@ interface PatientHeaderBarProps {
   onImpersonate?: () => void;
   onEditDetails?: () => void;
   onOpenPlan?: () => void;
-  currentStage: PatientStageEntry | null;
+  currentStage: PatientStageEntry | StageEventEntry | null;
+  stageLabel?: string | null;
+  dashboard?: boolean;
   /** Időpont CTA / „következő lépés” kattintás → ugrás a „Kezelési terv & időpont” fülre. */
   onGoToScheduling?: (episodeId?: string, workPhaseId?: string | null) => void;
   /** A „következő lépés” kiírásához van-e jogosultság (technikus nem lát munkalistát). */
@@ -61,6 +66,11 @@ function getInitials(name?: string | null): string {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
+function HeaderDate({ value }: { value: string }) {
+  const date = new Date(value);
+  return <time dateTime={value}>{Number.isNaN(date.getTime()) ? value : clinicDateKey(date)}</time>;
+}
+
 /**
  * Állandó beteg-fejléc — minden fülön látszik. Konszolidálja a korábban szétszórt
  * név + stádium-badge + személyes meta + „következő lépés” információt egy helyre.
@@ -72,15 +82,22 @@ export function PatientHeaderBar({
   onEditDetails,
   onOpenPlan,
   currentStage,
+  stageLabel: catalogLabel,
+  dashboard = false,
   onGoToScheduling,
   canSeeNextStep = true,
   canAssignDoctor = false,
   canSeeRegistration = true,
   completenessRevision = 0,
 }: PatientHeaderBarProps) {
+  const staff = useContext(StaffUserContext);
+  const canReadDashboard = staff === undefined ? canSeeRegistration
+    : !!staff && !staff.restrictedView && staff.role !== 'technikus';
+  const loadCompleteness = !dashboard || canReadDashboard;
+  const [failed, setFailed] = useState(false);
   const [nextStep, setNextStep] = useState<WorklistItemBackend | null>(null);
   const [checklistOpen, setChecklistOpen] = useState(false);
-  const [completeness, setCompleteness] = useState<{
+  const [loaded, setCompleteness] = useState<{
     patientId: string;
     allergy?: { day: string; status: string; detail?: string };
     score: number;
@@ -93,17 +110,21 @@ export function PatientHeaderBar({
     researchMissingItems: MissingItemLite[];
   } | null>(null);
 
+  const completeness = loaded?.patientId === patient.id ? loaded : null;
   useEffect(() => {
-    if (!patient.id) return;
+    if (!loadCompleteness || !patient.id) return;
+    setFailed(false);
+    setCompleteness(null);
     let cancelled = false;
     (async () => {
       try {
         const res = await fetch(`/api/patients/${patient.id!}/completeness`, {
-          credentials: 'include',
+          credentials: 'include', cache: 'no-store',
         });
-        if (!res.ok) return;
+        if (!res.ok) throw new Error();
         const data = await res.json();
-        if (!cancelled && typeof data.score === 'number') {
+        if (!Number.isFinite(data?.score)) throw new Error();
+        if (!cancelled) {
           setCompleteness({
             patientId: patient.id!,
             allergy: data.allergy,
@@ -116,17 +137,17 @@ export function PatientHeaderBar({
           });
         }
       } catch {
-        /* non-critical */
+        if (!cancelled) setFailed(true);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [patient.id, patient.updatedAt, completenessRevision]);
+  }, [loadCompleteness, patient.id, patient.updatedAt, completenessRevision]);
 
   useEffect(() => {
     setNextStep(null);
-    if (!canSeeNextStep || !patient.id) return;
+    if (dashboard || !canSeeNextStep || !patient.id) return;
     let cancelled = false;
     (async () => {
       try {
@@ -148,11 +169,14 @@ export function PatientHeaderBar({
     return () => {
       cancelled = true;
     };
-  }, [patient.id, canSeeNextStep, episodeId]);
+  }, [dashboard, patient.id, canSeeNextStep, episodeId]);
 
-  const stageLabel = currentStage
-    ? patientStageOptions.find((opt) => opt.value === currentStage.stage)?.label || currentStage.stage
-    : null;
+  const event = currentStage && 'stageCode' in currentStage ? currentStage : null;
+  const legacy = currentStage && 'stage' in currentStage ? currentStage : null;
+  const stageLabel = catalogLabel || (event ? stageDisplay(event.stageCode).label
+    : patientStageOptions.find(opt => opt.value === legacy?.stage)?.label || legacy?.stage);
+  const badgeColor = event ? stageDisplay(event.stageCode).badge : getStageBadgeColor(legacy?.stage || '');
+  const stageNote = event?.note || legacy?.notes;
 
   // Kiskorúnál a nyilatkozatokat a törvényes képviselő teszi meg — ha hiányzik,
   // passzív figyelmeztetés a fejlécben, a pótlás helyére mutató linkkel.
@@ -165,6 +189,96 @@ export function PatientHeaderBar({
     { title: 'Ajánlott', items: completeness.clinicalMissingItems.filter(m => m.severity === 'warning') },
     { title: 'Kutatási', items: completeness.researchMissingItems },
   ] : [];
+  if (dashboard) {
+    const phone = patient.telefonszam?.trim();
+    const email = patient.email?.trim();
+    const address = [[patient.iranyitoszam, patient.varos].filter(Boolean).join(' '), patient.cim].filter(Boolean).join(', ');
+    const referral = [patient.beutaloOrvos, patient.beutaloIntezmeny].filter(Boolean).join(' · ');
+    const stageDate = event?.at || legacy?.stageDate;
+    const showStage = canReadDashboard && stageLabel && (!currentStage ||
+      (currentStage.patientId === patient.id && (!episodeId || episodeId === currentStage.episodeId)));
+    const linkStyle = 'inline-flex min-w-0 items-center gap-1.5 font-medium text-teal-800 hover:underline dark:text-teal-200';
+    const actionStyle = 'inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800';
+    const assignable = canReadDashboard && canAssignDoctor && (!staff || staff.role === 'admin' || staff.role === 'fogpótlástanász');
+    return <section aria-label="Betegadatok" className="mb-3 rounded-xl border border-slate-200 bg-white text-sm text-slate-800 [overflow-wrap:anywhere] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+      <div className="flex flex-wrap items-center gap-3 px-3 py-3 sm:px-4">
+        <span aria-hidden className="hidden size-11 shrink-0 place-items-center rounded-full bg-teal-50 font-bold text-teal-800 dark:bg-teal-950 dark:text-teal-200 sm:grid">{getInitials(patient.nev)}</span>
+        <div className="min-w-0 flex-1 basis-64">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h2 className="text-xl font-bold tracking-tight sm:text-2xl">{patient.nev || 'Névtelen beteg'}</h2>
+            {showStage && <span className={`rounded-md px-2 py-1 text-[13px] font-medium ${badgeColor}`}>
+              {stageLabel}{stageDate && <> · <HeaderDate value={stageDate} /></>}
+            </span>}
+          </div>
+          {canReadDashboard && <div className="flex flex-wrap gap-x-3 text-slate-600 dark:text-slate-300">
+            <PatientDemographics patient={patient} className="flex flex-wrap gap-x-3" />
+            {patient.taj && <span>TAJ ••• ••• {patient.taj.slice(-3)}</span>}
+            {isMinor && (guardianName ? <span>Kiskorú · képviselő {guardianName}</span> :
+              <Link className="text-red-700 underline dark:text-red-300" href={`/patients/${patient.id}/view?tab=torzsadatok#section-szemelyes`}>Kiskorú · törvényes képviselő hiányzik</Link>)}
+          </div>}
+          {showStage && stageNote && <p className="text-[13px] text-slate-600 dark:text-slate-300">{stageNote}</p>}
+        </div>
+        {!canReadDashboard && patient.kezeleoorvos && <p>Kezelőorvos · {patient.kezeleoorvos}</p>}
+        {canReadDashboard && <div className="flex flex-wrap gap-2 text-[13px]">
+          {onImpersonate && (!staff || staff.role === 'admin') && <button className={actionStyle} type="button" onClick={onImpersonate}>Belépés betegként</button>}
+          {onEditDetails && <button className={actionStyle} type="button" onClick={onEditDetails}><UserRound size={15} />Törzsadatok</button>}
+          {onOpenPlan && <button className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-teal-700 px-3 font-semibold text-white hover:bg-teal-800" type="button" onClick={onOpenPlan}><ClipboardList size={15} />Kezelési terv</button>}
+        </div>}
+      </div>
+      {canReadDashboard && <>
+        {completeness?.allergy && <p className="mx-3 mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-950 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-100 sm:mx-4">
+          <strong>Allergia vagy gyanú</strong> · {completeness.allergy.detail || completeness.allergy.status}
+          {completeness.allergy.detail && !completeness.allergy.detail.includes(completeness.allergy.status) && <> · {completeness.allergy.status}</>}
+          <span className="ml-2 text-[13px]">Lelet · {completeness.allergy.day}</span>
+        </p>}
+        <div className="grid gap-x-5 gap-y-2 border-t border-slate-100 px-3 py-2.5 text-[13px] leading-5 dark:border-slate-800 sm:grid-cols-2 sm:px-4 lg:grid-cols-3">
+          <div className="min-w-0 space-y-0.5">
+            <h3 className="font-semibold">Elérhetőség</h3>
+            <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+              {phone && <a className={linkStyle} href={`tel:${phone.replace(/\s/g, '')}`}><Phone className="shrink-0" size={14} />{phone}</a>}
+              {email && <a className={linkStyle} href={`mailto:${email}`}><Mail className="shrink-0" size={14} />{email}</a>}
+              {!phone && !email && <p className="text-slate-500 dark:text-slate-400">Nincs telefonszám vagy e-mail-cím.</p>}
+            </div>
+            {address && <p className="flex items-start gap-1.5"><MapPin className="mt-0.5 shrink-0" size={14} />{address}</p>}
+          </div>
+          <div className="min-w-0 space-y-0.5">
+            <h3 className="font-semibold">Kezelőorvos</h3>
+            {assignable && patient.id
+              ? <div className="[&>button>span]:!max-w-none [&>button>span]:!whitespace-normal [&>button]:max-w-full [&>button]:text-left">
+                  <KezeloorvosDelegationWidget key={patient.id} patientId={patient.id} canAssign />
+                </div>
+              : <p>{patient.kezeleoorvos || 'Nincs kijelölt kezelőorvos'}</p>}
+            {referral && <p><span className="text-slate-500 dark:text-slate-400">Beutaló · </span>{referral}</p>}
+          </div>
+          {(patient.felvetelDatuma || (canSeeRegistration && (patient.createdAt || patient.createdBy))) &&
+            <div className="min-w-0 space-y-0.5">
+              {patient.felvetelDatuma && <p><strong className="font-semibold">Felvétel</strong> · <HeaderDate value={patient.felvetelDatuma} /></p>}
+              {canSeeRegistration && patient.createdAt && <p>Regisztráció · <HeaderDate value={patient.createdAt} /></p>}
+              {canSeeRegistration && patient.createdBy && <p><span className="text-slate-500 dark:text-slate-400">Regisztráló · </span>{patient.createdBy}</p>}
+            </div>}
+        </div>
+        <div className="flex flex-wrap items-start gap-x-5 gap-y-1.5 rounded-b-xl border-t border-slate-100 bg-slate-50/80 px-3 py-2.5 text-[13px] dark:border-slate-800 dark:bg-slate-950/40 sm:px-4">
+          {completeness ? <>
+            <div className="flex flex-wrap items-baseline gap-x-3 lg:block">
+              <strong className="font-semibold">Adatteljesség · {completeness.score}%</strong>
+              <p className={completeness.clinicalMissing ? 'font-medium text-amber-900 dark:text-amber-200' : 'text-teal-800 dark:text-teal-200'}>
+                {completeness.clinicalMissing ? `${completeness.clinicalMissing} kötelező adat hiányzik` : 'Minden kötelező adat megvan'}
+              </p>
+            </div>
+            {missing > 0 && <div className="min-w-0 flex-1 basis-72 space-y-1">
+              {groups.filter(group => group.items.length).map(group => <div key={group.title} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                <span className="font-medium text-slate-600 dark:text-slate-300">{group.title}</span>
+                {group.items.map(item => <Link key={item.key} prefetch={false}
+                  className="text-teal-800 underline decoration-teal-600/40 underline-offset-2 hover:decoration-current dark:text-teal-200"
+                  href={completenessEditHref(patient.id!, item.key, episodeId)}>{item.label}</Link>)}
+              </div>)}
+            </div>}
+          </> : <p role="status">{failed ? 'Az adatteljességet nem sikerült betölteni.' : 'Adatteljesség betöltése…'}</p>}
+        </div>
+      </>}
+    </section>;
+  }
+
   return (
     <>
       <div className="sticky top-0 z-20 flex flex-wrap items-center gap-x-4 gap-y-1 py-2 bg-[#f3f6f8] dark:bg-gray-950 [overflow-wrap:anywhere]">
@@ -196,7 +310,7 @@ export function PatientHeaderBar({
             <KezeloorvosDelegationWidget patientId={patient.id!} canAssign={canAssignDoctor} />
             {canSeeRegistration && <PatientRegistrationDetails patient={patient} />}
             {onImpersonate && <button className="btn-secondary block" onClick={onImpersonate}>Belépés betegként</button>}
-            {stageLabel && <span className={`block px-2 py-1 rounded text-sm ${getStageBadgeColor(currentStage!.stage)}`} title={currentStage?.notes || stageLabel}>{stageLabel}</span>}
+            {stageLabel && <span className={`block px-2 py-1 rounded text-sm ${badgeColor}`} title={stageNote || stageLabel}>{stageLabel}</span>}
           </div>
         </details>
         {isMinor && (guardianName ? <span>Kiskorú · képviselő {guardianName}</span> :
