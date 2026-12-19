@@ -23,6 +23,7 @@ vi.mock('@/lib/recompute-referrer', () => ({ recomputeReferrerUserIdSilent: vi.f
 vi.mock('@/lib/patient-intake-episode', () => ({ syncAutoCreatedIntakeEpisodeSilent: vi.fn() }));
 vi.mock('@/lib/kezeleoorvos-assignment', () => ({ applyKezeleoorvosFromForm: async () => ({ resolved: true }) }));
 
+import { PATCH as delegate } from '@/app/api/patients/[id]/kezeleoorvos/route';
 import { PUT } from '@/app/api/patients/[id]/route';
 import { GET, POST } from '@/app/api/patients/route';
 import { POST as enrich } from '@/app/api/patients/list-enrichment/route';
@@ -105,6 +106,32 @@ it.each(['asc', 'desc'])('sorts the roster before pagination, sharing eligibilit
   }), context());
   expect(db.query.mock.calls[0][0]).toContain(NEXT_APPOINTMENT_PREDICATE);
   expect(db.query.mock.calls[0][0]).toContain('apt.previous_start_time AS "previousStartTime"');
+});
+
+it('refuses referral edits in restricted view before accessing a patient record', async () => {
+  const update = request({ beutaloOrvos: 'Minta' });
+  update.headers.set('x-patient-section', 'profile-referral');
+  const current = context();
+  const restricted = { ...current, auth: { ...current.auth, restrictedView: true } };
+  const assigned = await delegate(request({ userId: 'doctor' }), restricted);
+  expect(assigned.status).toBe(403);
+  const response = await PUT(update, restricted);
+  expect(response.status).toBe(403);
+  expect(db.query).not.toHaveBeenCalled();
+  expect(db.connect).not.toHaveBeenCalled();
+});
+
+it('limits the combined profile save to explicitly included referral fields and demographics', async () => {
+  const update = request({ varos: 'Minta', beutaloIndokolas: null, primerMutetLeirasa: 'Korábbi leírás' });
+  update.headers.set('x-patient-section', 'profile-referral');
+  expect((await PUT(update, context())).status).toBe(200);
+  const [patientSql] = db.tx.mock.calls.find(([query]) => query.includes('UPDATE patients SET'))!;
+  expect(patientSql).toContain('varos=');
+  const [sql, args] = db.tx.mock.calls.find(([query]) => query.includes('INSERT INTO patient_referral'))!;
+  expect(sql).toContain('beutalo_indokolas=EXCLUDED.beutalo_indokolas');
+  expect(sql).not.toMatch(/beutalo_(orvos|intezmeny)|primer_mutet_leirasa/);
+  expect(args).toEqual(['p', null]);
+  expect(db.tx.mock.calls.some(([query]) => /INSERT INTO patient_(dental_status|anamnesis|treatment_plans)/.test(query))).toBe(false);
 });
 
 it('permits a confirmed care change from the profile without changing other chart sections', async () => {

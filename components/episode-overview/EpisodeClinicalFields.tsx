@@ -9,7 +9,7 @@ import { canonical } from '@/lib/prosthesis-lifecycle/model';
 import { AnamnezisSection } from '@/components/patient-form/AnamnezisSection';
 import { BetegvizsgalatSection } from '@/components/patient-form/BetegvizsgalatSection';
 import { ImplantatumokSection } from '@/components/patient-form/ImplantatumokSection';
-import { Odontogram } from '@/components/patient-form/odontogram/Odontogram';
+import { Odontogram, type ExamChart } from '@/components/patient-form/odontogram/Odontogram';
 import { existingTypes } from '@/lib/prosthesis-types';
 
 function formPatient(content?: EpisodeClinicalContent, dental?: EpisodeDentalStatus): Patient {
@@ -23,12 +23,13 @@ function formPatient(content?: EpisodeClinicalContent, dental?: EpisodeDentalSta
 }
 
 /** The familiar chart controls edit the episode draft, never the shared patient record. */
-export function EpisodeClinicalFields({ content, dental, onChange, readOnly = false, dentalOnly = false }: {
+export function EpisodeClinicalFields({ content, dental, onChange, readOnly = false, dentalOnly = false, chartDental }: {
   content?: EpisodeClinicalContent;
   dental?: EpisodeDentalStatus;
   onChange?: (content: EpisodeClinicalContent) => void;
   readOnly?: boolean;
   dentalOnly?: boolean;
+  chartDental?: ExamChart;
 }) {
   const form = useForm<Patient>({ defaultValues: formPatient(content, dental) });
   const { register, watch, setValue, getValues, reset } = form;
@@ -82,7 +83,7 @@ export function EpisodeClinicalFields({ content, dental, onChange, readOnly = fa
   };
 
   return <div className="space-y-5" aria-label="Vizsgálati adatok">
-    {!dentalOnly && <>
+    {!dentalOnly && !chartDental && <>
       <AnamnezisSection register={register} watch={watch} setValue={setValue} errors={form.formState.errors}
         isViewOnly={disabled} alwaysEditing reviewMode selectedIndok={watch('kezelesreErkezesIndoka')}
         radioterapia={watch('radioterapia')} chemoterapia={watch('chemoterapia')} sectionErrors={{}} />
@@ -95,13 +96,13 @@ export function EpisodeClinicalFields({ content, dental, onChange, readOnly = fa
           <textarea {...register(key)} aria-label={label} rows={2} readOnly={disabled} className="form-input mt-1" />
         </label>)}
       </div>
-      <BetegvizsgalatSection register={register} watch={watch} setValue={setValue} errors={form.formState.errors}
+    </>}
+    {!dentalOnly && <BetegvizsgalatSection chartDental={chartDental} register={register} watch={watch} setValue={setValue} errors={form.formState.errors}
         isViewOnly={disabled} fogak={fogak} setFogak={setFogak} showToothTreatments={false}
         handleToothStatusToggle={() => {}} handleToothStatusSelect={() => {}} handleToothStatusDetailsChange={() => {}}
         felsoFogpotlasVan={watch('felsoFogpotlasVan')} felsoFogpotlasElegedett={watch('felsoFogpotlasElegedett')}
         alsoFogpotlasVan={watch('alsoFogpotlasVan')} alsoFogpotlasElegedett={watch('alsoFogpotlasElegedett')}
-        patientId={null} currentPatientName={watch('nev')} patient={getValues()} showToast={() => ''} sectionErrors={{}} />
-    </>}
+        patientId={null} currentPatientName={watch('nev')} patient={getValues()} showToast={() => ''} sectionErrors={{}} />}
     {dentalOnly && <div className="card"><h4 className="mb-3 font-semibold">Fogazati státusz</h4>
       <Odontogram fogak={fogak} setFogak={setFogak} editing={!disabled} isViewOnly={disabled} />
     </div>}

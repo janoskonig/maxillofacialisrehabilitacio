@@ -1,6 +1,6 @@
 'use client';
 
-import { Dispatch, SetStateAction, useState } from 'react';
+import { Dispatch, SetStateAction, useState, type ReactNode } from 'react';
 import type { UseFormRegisterReturn } from 'react-hook-form';
 import type { ToothStatus, ToothBase } from '@/hooks/usePatientAutoSave';
 import { useBreakpoint } from '@/hooks/useBreakpoint';
@@ -39,7 +39,16 @@ import {
 import { positionCode,positionLabel } from '@/lib/prosthesis-components';
 import { normalizeToothData } from '@/lib/tooth-data';
 
+// An episode has explicit observations. An untouched position is unknown.
+export interface ExamChart {
+  positions: Record<string, { label: string; locked: boolean; pending: boolean }>;
+  toolbar: ReactNode;
+  confirm: (message: string) => Promise<boolean>;
+  editor: (position: string) => ReactNode;
+}
+
 interface OdontogramProps {
+  exam?: ExamChart;
   fogak: Record<string, ToothStatus>;
   setFogak: Dispatch<SetStateAction<Record<string, ToothStatus>>>;
   editing: boolean;
@@ -87,10 +96,13 @@ function FabianFejerdyControl({
 function applyTooth(
   setFogak: Dispatch<SetStateAction<Record<string, ToothStatus>>>,
   tooth: string,
-  patch: Partial<ToothConditions>
+  patch: Partial<ToothConditions>,
+  exam?: ExamChart,
 ) {
   setFogak((prev) => {
-    const stored = patchToothConditions(prev[tooth],patch);
+    const explicitSound = patch.base === 'sound' || normalizeToothData(prev[tooth])?.base === 'sound';
+    const stored = patchToothConditions(prev[tooth],patch) ??
+      (exam && explicitSound ? { base: 'sound' as const } : undefined);
     const ns = { ...prev };
     if (stored === undefined) delete ns[tooth];
     else ns[tooth] = stored;
@@ -106,7 +118,8 @@ function applyTooth(
 function cycleToothSurface(
   setFogak: Dispatch<SetStateAction<Record<string, ToothStatus>>>,
   tooth: string,
-  surface: SurfaceKey
+  surface: SurfaceKey,
+  exam?: ExamChart,
 ) {
   setFogak((prev) => {
     const current = readConditions(prev[tooth]);
@@ -116,7 +129,10 @@ function cycleToothSurface(
       ...current,
       surfaces: setSurface(surfaces, surface, cycleSurfaceMark(surfaces[surface])),
     };
-    const stored = writeConditions(next);
+    const stored = exam
+      ? patchToothConditions(prev[tooth], { surfaces: next.surfaces }) ??
+        (normalizeToothData(prev[tooth])?.base === 'sound' ? { base: 'sound' as const } : undefined)
+      : writeConditions(next);
     const ns = { ...prev };
     if (stored === undefined) delete ns[tooth];
     else ns[tooth] = stored;
@@ -128,13 +144,14 @@ function cycleToothSurface(
 function applyBaseToMany(
   setFogak: Dispatch<SetStateAction<Record<string, ToothStatus>>>,
   teeth: string[],
-  base: ToothBase
+  base: ToothBase,
+  exam?: ExamChart,
 ) {
   setFogak((prev) => {
     const ns = { ...prev };
     for (const t of teeth) {
       const next: ToothConditions = { ...readConditions(prev[t]), base };
-      const stored = writeConditions(next);
+      const stored = writeConditions(next) ?? (exam && base === 'sound' ? { base } : undefined);
       if (stored === undefined) delete ns[t];
       else ns[t] = stored;
     }
@@ -202,7 +219,9 @@ function Arch({
   odoStyle,
   focusScale,
   onSurfaceClick,
+  exam,
 }: {
+  exam?: ExamChart;
   teeth: number[];
   fogak: Record<string, ToothStatus>;
   numberPosition: 'below' | 'above';
@@ -231,7 +250,9 @@ function Arch({
     const x = toothX(i);
     const isFocus = focus === t;
     const isBatch = batch?.has(t) ?? false;
-    const op = dim && !isFocus && !isBatch ? 0.28 : 1;
+    const position = exam?.positions[t];
+    const label = exam ? position?.label ?? 'Nincs adat' : null;
+    const op = dim && !isFocus && !isBatch ? 0.28 : exam && !position && !isFocus ? 0.35 : 1;
     const s = isFocus ? focusScale : 1;
     const pivotY = growUp ? TH : 0;
 
@@ -243,7 +264,7 @@ function Arch({
     const boxY = toothY + (growUp ? TH - TH * s : 0);
 
     const conditions = readConditions(fogak[t]);
-    const surfacesClickable = isFocus && !!onSurfaceClick && supportsSurfaces(conditions.base);
+    const surfacesClickable = !position?.locked && isFocus && !!onSurfaceClick && supportsSurfaces(conditions.base);
     // A kiválasztott, felszín-jelölhető fogon a koppintás a felszínt jelöli —
     // ilyenkor a fogra kattintás nem szünteti meg a kiválasztást (elütés ellen).
     const handleSelect = onSelect && !surfacesClickable ? () => onSelect(t) : undefined;
@@ -251,10 +272,17 @@ function Arch({
     return (
       <g
         key={t}
+        role={exam && onSelect ? 'button' : undefined}
+        aria-label={exam ? t + '. foghely · ' + label : undefined}
+        aria-pressed={exam && onSelect ? isFocus || isBatch : undefined}
+        tabIndex={exam && onSelect ? 0 : undefined}
+        onKeyDown={exam && onSelect ? e => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(t); }
+        } : undefined}
         onClick={handleSelect}
         style={onSelect ? { cursor: 'pointer' } : undefined}
       >
-        <title>{t}. fog · {BASE_LABELS[conditions.base]}{conditions.components?.length?` · ${conditions.components.map(role=>positionLabel(role,true)).join('; ')}`:''}</title>
+        <title>{t}. fog · {label ?? BASE_LABELS[conditions.base]}{conditions.components?.length?` · ${conditions.components.map(role=>positionLabel(role,true)).join('; ')}`:''}</title>
         {/* Kattintás-felület a fog teljes oszlopán — a rajz ALATT, hogy a
             felszín-mezők kattintása elérje a rajzot. */}
         {onSelect && (
@@ -280,7 +308,9 @@ function Arch({
           transform={`translate(${x + dx}, ${toothY}) translate(${cx}, ${pivotY}) scale(${s}) translate(${-cx}, ${-pivotY})`}
           style={{ transition: 'opacity .15s' }}
         >
-          {odoStyle === 'chart' ? (
+          {position?.locked && conditions.base !== 'missing' ? (
+            <text x="14" y="26" textAnchor="middle" fill="#b45309" fontSize="18">!</text>
+          ) : odoStyle === 'chart' ? (
             <ToothShapeChart
               fdi={tooth}
               conditions={conditions}
@@ -297,7 +327,7 @@ function Arch({
           y={numY}
           textAnchor="middle"
           fontSize="7.5"
-          fill={isFocus ? '#1e40af' : '#9ca3af'}
+          fill={isFocus ? '#1e40af' : position?.pending ? '#b45309' : position ? '#08756e' : '#9ca3af'}
           fontWeight={isFocus ? 700 : 400}
         >
           {tooth}
@@ -331,6 +361,7 @@ export function Odontogram({
   fabianFelsoField,
   fabianAlsoField,
   fabianOptions,
+  exam,
 }: OdontogramProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [batchMode, setBatchMode] = useState(false);
@@ -347,11 +378,15 @@ export function Odontogram({
   const upper = archSummary(fogak, UPPER_TEETH);
   const lower = archSummary(fogak, LOWER_TEETH);
   const sel = selected ? readConditions(fogak[selected]) : null;
+  const observation = selected ? exam?.positions[selected] : undefined;
+  const selectionLabel = exam ? observation?.label ?? 'Nincs adat' : sel ? BASE_LABELS[sel.base] : undefined;
+  const available = (teeth: string[]) => teeth.filter(t => !exam?.positions[t]?.locked);
   const selSurfaces = sel ? surfacesOf(sel) : {};
   const selSurfaceCount = countSurfaceMarks(selSurfaces);
 
   function handleSelect(t: string) {
     if (batchMode) {
+      if (exam?.positions[t]?.locked) return;
       setBatch((prev) => {
         const ns = new Set(prev);
         if (ns.has(t)) ns.delete(t);
@@ -374,8 +409,23 @@ export function Odontogram({
     setBatch(new Set());
   }
 
-  function applyBatch(base: ToothBase) {
-    applyBaseToMany(setFogak, Array.from(batch), base);
+  async function toggleArch(teeth: string[]) {
+    const targets = available(teeth);
+    if (!targets.length) return;
+    if (exam && targets.some(t => exam.positions[t])) {
+      const clear = targets.every(t => readConditions(fogak[t]).base === 'missing');
+      const message = clear ? 'Törlöd a hiány jelölését az alábbi foghelyeken?' :
+        'Hiányzóként jelölöd az alábbi fogakat? Ezzel a korábbi fogfelszíni jelöléseiket is törlöd.';
+      if (!await exam.confirm(message + '\n' + targets.join(', '))) return;
+    }
+    setArchMissing(setFogak, targets);
+  }
+
+  async function applyBatch(base: ToothBase) {
+    const targets = available(Array.from(batch));
+    if (exam && targets.some(t => exam.positions[t]) &&
+      !await exam.confirm('Módosítod a kijelölt foghelyek állapotát (' + BASE_LABELS[base] + ')?\n' + targets.join(', '))) return;
+    applyBaseToMany(setFogak, targets, base, exam);
     exitBatch();
   }
 
@@ -385,13 +435,14 @@ export function Odontogram({
   // A grafikus nézetben a kiválasztott fog felszínei közvetlenül jelölhetők.
   const archSurfaceClick =
     canEdit && !batchMode && odoStyle === 'chart'
-      ? (tooth: string, surface: SurfaceKey) => cycleToothSurface(setFogak, tooth, surface)
+      ? (tooth: string, surface: SurfaceKey) => cycleToothSurface(setFogak, tooth, surface, exam)
       : undefined;
-  const selSurfacesEditable = !!sel && supportsSurfaces(sel.base) && odoStyle === 'chart';
+  const selSurfacesEditable = !observation?.locked && !!sel && supportsSurfaces(sel.base) && odoStyle === 'chart';
 
   const archBlock = (
     <>
       <Arch
+        exam={exam}
         teeth={UPPER_ROW}
         fogak={fogak}
         numberPosition="below"
@@ -409,6 +460,7 @@ export function Odontogram({
         <div className="flex-1 h-px bg-gray-200 dark:bg-gray-700" />
       </div>
       <Arch
+        exam={exam}
         teeth={LOWER_ROW}
         fogak={fogak}
         numberPosition="above"
@@ -448,7 +500,7 @@ export function Odontogram({
           <div className="flex items-center gap-2 flex-wrap">
             <Tooth fdi={selected} conditions={sel} size={22} showNumber={false} />
             <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{selected}. fog</span>
-            <span className="text-xs text-gray-500 dark:text-gray-400">{BASE_LABELS[sel.base]}</span>
+            <span className="text-xs text-gray-500 dark:text-gray-400">{selectionLabel}</span>
           </div>
           {!!sel.components?.length&&<p className="mt-2 text-xs text-teal-700 dark:text-teal-300">{sel.components.map(role=>positionLabel(role,true)).join(' · ')}</p>}
           {selSurfacesEditable && (
@@ -461,7 +513,7 @@ export function Odontogram({
                 <ToothSurfacePicker
                   fdi={selected}
                   conditions={sel}
-                  onChange={(surfaces) => applyTooth(setFogak, selected, { surfaces })}
+                  onChange={(surfaces) => applyTooth(setFogak, selected, { surfaces }, exam)}
                   touch
                 />
               </div>
@@ -505,9 +557,9 @@ export function Odontogram({
               {SURFACE_MARK_LABELS[mark].toLowerCase()} felszín
             </span>
           ))}
-        <span className="basis-full sm:basis-auto sm:ml-auto min-w-0 text-gray-500 dark:text-gray-400">
+        {exam ? exam.toolbar : <span className="basis-full sm:basis-auto sm:ml-auto min-w-0 text-gray-500 dark:text-gray-400">
           Felső: {upper.present} megvan · {upper.missing} hiányzó · Alsó: {lower.present} megvan · {lower.missing} hiányzó
-        </span>
+        </span>}
       </div>
 
       {!canEdit&&Object.entries(fogak).some(([,value])=>readConditions(value).components?.length)&&<details className="mt-3 rounded-xl border p-3 text-sm"><summary className="cursor-pointer font-medium">Megfigyelt fogpótlási elemek foghelyenként</summary><ul className="mt-2 space-y-2 text-xs">{Object.entries(fogak).sort(([a],[b])=>Number(a)-Number(b)).flatMap(([tooth,value])=>(readConditions(value).components??[]).map(role=><li key={`${tooth}:${role}`}>{tooth}. foghely · {positionLabel(role,true)}</li>))}</ul></details>}
@@ -532,14 +584,14 @@ export function Odontogram({
           <div className="flex flex-wrap gap-2 mb-3">
             <button
               type="button"
-              onClick={() => setArchMissing(setFogak, UPPER_TEETH)}
+              onClick={() => void toggleArch(UPPER_TEETH)}
               className="px-3 py-1.5 text-xs rounded border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-200 dark:border-gray-700 dark:hover:bg-gray-800/50"
             >
               Felső teljes fogatlanság
             </button>
             <button
               type="button"
-              onClick={() => setArchMissing(setFogak, LOWER_TEETH)}
+              onClick={() => void toggleArch(LOWER_TEETH)}
               className="px-3 py-1.5 text-xs rounded border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-200 dark:border-gray-700 dark:hover:bg-gray-800/50"
             >
               Alsó teljes fogatlanság
@@ -587,7 +639,7 @@ export function Odontogram({
               <div className="flex items-center gap-2 mb-3">
                 <Tooth fdi={selected} conditions={sel} size={22} showNumber={false} />
                 <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{selected}. fog</span>
-                <span className="text-xs text-gray-400 dark:text-gray-500">({BASE_LABELS[sel.base]})</span>
+                <span className="text-xs text-gray-400 dark:text-gray-500">({selectionLabel})</span>
                 <button
                   type="button"
                   onClick={closeSelection}
@@ -596,11 +648,13 @@ export function Odontogram({
                   Bezárás
                 </button>
               </div>
-              <ToothEditor
+              {exam?.editor(selected)}
+              {!observation?.locked && <ToothEditor
+                unrecorded={!!exam && !normalizeToothData(fogak[selected])?.base}
                 fdi={selected}
                 conditions={sel}
-                onChange={(patch) => applyTooth(setFogak, selected, patch)}
-              />
+                onChange={(patch) => applyTooth(setFogak, selected, patch, exam)}
+              />}
             </div>
           )}
 
@@ -617,7 +671,7 @@ export function Odontogram({
         open={sheetOpen}
         onOpenChange={(o) => { if (!o) setMobileEditorOpen(false); }}
         title={selected ? `${selected}. fog` : undefined}
-        description={sel ? BASE_LABELS[sel.base] : undefined}
+        description={selectionLabel}
       >
         {sel && selected && (
           <div>
@@ -638,12 +692,14 @@ export function Odontogram({
                 </button>
               </div>
             )}
-            <ToothEditor
+            {exam?.editor(selected)}
+            {!observation?.locked && <ToothEditor
+              unrecorded={!!exam && !normalizeToothData(fogak[selected])?.base}
               fdi={selected}
               conditions={sel}
-              onChange={(patch) => applyTooth(setFogak, selected, patch)}
+              onChange={(patch) => applyTooth(setFogak, selected, patch, exam)}
               touch
-            />
+            />}
           </div>
         )}
       </MobileBottomSheet>

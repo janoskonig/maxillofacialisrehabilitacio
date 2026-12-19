@@ -13,6 +13,15 @@ it('a törzsadatokkal nem küldjük újra a rejtett klinikai mezőket, az ütkö
   expect(patientFormFields(patient)).toEqual(patient);
 });
 
+it('csak a kifejezetten megnyitott beutaló három mezőjét küldi a törzsadatokkal', () => {
+  const referral = { beutaloOrvos: 'Minta Orvos', beutaloIntezmeny: 'Minta', beutaloIndokolas: null };
+  const full = { ...patient, ...referral, mutetIdeje: '2023-02-01', szovettaniDiagnozis: 'Megőrzendő' };
+  expect(patientFormFields(full, 'profile-referral')).toEqual({ ...profile, ...referral });
+  expect(patientFormFields(full, 'profile')).toEqual(profile);
+  expect(patientFormFields(full, 'documents')).toEqual({ id: profile.id, updatedAt: profile.updatedAt });
+  expect(patientFormFields(patient, 'profile-referral')).toEqual(profile);
+});
+
 it('a vizsgálat linkje megőrzi az időpontot és a kijelölt epizódot', () => {
   expect(newReviewHref('p', 'e', 'a')).toBe(
     '/patients/p/episodes?episodeId=e&appointmentId=a&newReview=1#adatfelulvizsgalat',

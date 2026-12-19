@@ -287,15 +287,17 @@ const presets: Record<string, [string, string, string]> = {
 };
 const periods = { day: 'Naponta', week: 'Hetente', month: 'Havonta', year: 'Évente' };
 
-export function AlcoholCalculator(props: Props) {
+export function AlcoholCalculator(props: Props & { chartEdit?: boolean }) {
+  const Section = props.chartEdit ? 'section' : 'details';
+  const Title = props.chartEdit ? 'h5' : 'summary';
   const rows = props.g.rows.drinks ?? [];
   const total = rows.length ? annualLitres(rows) : null;
   const write = (value: FieldMap[]) => writeRows(props, 'drinks', value);
   const period =
     props.g.fields.alcohol === 'Hetente' ? 'week' : props.g.fields.alcohol === 'Naponta' ? 'day' : 'year';
   return (
-    <details id="guide-drinks" className="scroll-mt-32 rounded-xl border p-3">
-      <summary className="cursor-pointer text-sm font-semibold">
+    <Section id="guide-drinks" className="scroll-mt-32 rounded-xl border p-3">
+      <Title className={props.chartEdit ? "text-sm font-semibold" : "cursor-pointer text-sm font-semibold"}>
         Tiszta szesz évente
         {total != null && (
           <output className="ml-3 text-teal-700 dark:text-teal-300" aria-live="polite">
@@ -308,7 +310,7 @@ export function AlcoholCalculator(props: Props) {
         {rows.length > 0 && total == null && (
           <span className="ml-2 text-amber-700 dark:text-amber-300">Hiányos adatok</span>
         )}
-      </summary>
+      </Title>
       <div className="mt-2 space-y-3">
         {rows.map((row, i) => (
           <fieldset
@@ -389,6 +391,6 @@ export function AlcoholCalculator(props: Props) {
           ＋ {rows.length ? 'Másik ital' : 'Ital hozzáadása'}
         </button>
       </div>
-    </details>
+    </Section>
   );
 }

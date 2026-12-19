@@ -1,3 +1,4 @@
+import type { PatientFormScope } from '@/lib/patient-chart/form-scope';
 import { episodeRequired, hasLegacyClinicalInput, requiresEpisode } from '@/lib/patient-chart/legacy-writes';
 import { savePatientProsthesisTypes } from '@/lib/patient-prosthesis-types';
 import { NextRequest, NextResponse } from 'next/server';
@@ -206,7 +207,7 @@ async function executePatientUpdate(
   userEmail: string,
   ifMatch: string | null,
   correlationId: string,
-  scope: 'profile' | 'documents' | null,
+  scope: PatientFormScope | null,
   changeDeathDate: boolean
 ): Promise<PatientUpdateResult> {
   const casToken = ifMatch ? parseLockToken(ifMatch) : null;
@@ -243,7 +244,7 @@ async function executePatientUpdate(
       ['torvenyesKepviseloKapcsolat','torvenyes_kepviselo_kapcsolat'],
       ['torvenyesKepviseloEmail','torvenyes_kepviselo_email'],
     ] as const;
-    const selected = scope==='profile' ? profileColumns.filter(([key]) => patient[key] !== undefined && (key !== 'halalDatum' || changeDeathDate)) : [];
+    const selected = scope === 'profile' || scope === 'profile-referral' ? profileColumns.filter(([key]) => patient[key] !== undefined && (key !== 'halalDatum' || changeDeathDate)) : [];
     const assignments = selected.map(([,column],i)=>`${column}=$${i+4},`).join(' ');
     const casResult = scope ? await client.query(
       `UPDATE patients SET ${assignments} updated_by=$2, updated_at=GREATEST(
@@ -304,6 +305,25 @@ async function executePatientUpdate(
         [patientId,patient.kortortenetiOsszefoglalo||null,patient.szakorvosiVelemény||null,
          patient.kortortenetiOsszefoglalo!==undefined,patient.szakorvosiVelemény!==undefined]
       );
+    } else if (scope === 'profile-referral') {
+      // Only the three referral fields belong to this editor. An omitted key
+      // preserves its column while an explicit null clears the submitted value.
+      const fields = [
+        ['beutaloOrvos', 'beutalo_orvos'],
+        ['beutaloIntezmeny', 'beutalo_intezmeny'],
+        ['beutaloIndokolas', 'beutalo_indokolas'],
+      ] as const;
+      const present = fields.filter(([key]) => patient[key] !== undefined);
+      if (present.length) {
+        const columns = present.map(([, column]) => column);
+        await client.query(
+          `INSERT INTO patient_referral (patient_id, ${columns.join(', ')})
+           VALUES ($1, ${columns.map((_, i) => '$' + (i + 2)).join(', ')})
+           ON CONFLICT (patient_id) DO UPDATE SET
+             ${columns.map(column => column + '=EXCLUDED.' + column).join(', ')}`,
+          [patientId, ...present.map(([key]) => patient[key] || null)]
+        );
+      }
     } else if (scope !== 'profile') {
     await Promise.all([
       client.query(
@@ -787,19 +807,19 @@ export const GET = authedHandler(async (req, { auth, params, correlationId }) =>
 export const PUT = authedHandler(async (req, { auth, params, correlationId }) => {
     const patientId = params.id;
 
-    const body = await req.json();
-    if (auth.role === 'technikus') {
+    if (auth.restrictedView || auth.role === 'technikus') {
       return NextResponse.json({ error: 'A betegkarton csak olvasható.' }, { status: 403 });
     }
+    const body = await req.json();
     const parsed = patientSchema.parse(body);
     const requested = req.headers.get('x-patient-section');
-    if (requested !== null && requested !== 'profile' && requested !== 'documents') {
+    if (requested !== null && requested !== 'profile' && requested !== 'profile-referral' && requested !== 'documents') {
       return NextResponse.json({error:'Érvénytelen kartonrész.'},{status:400});
     }
 
     const pool = getDbPool();
 
-    const episodeOnly = requested !== 'profile' && await requiresEpisode(pool);
+    const episodeOnly = (requested === null || requested === 'documents') && await requiresEpisode(pool);
     if (episodeOnly && !requested && hasLegacyClinicalInput(parsed)) return NextResponse.json(episodeRequired,{status:409});
     // Unscoped legacy requests must never erase the old child rows, even with an empty body.
     const scope = episodeOnly && !requested ? 'profile' : requested;

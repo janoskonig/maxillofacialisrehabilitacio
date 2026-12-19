@@ -28,6 +28,7 @@ const isOncology = (row: FieldMap) => row.category === 'oncology';
 const isFlap = (value?: string) => value?.includes('lebeny') || value?.includes('Egyéb');
 
 type Props = {
+  chartEdit?: boolean;
   g: Guide;
   reviews: Review[];
   update: (next: Guide) => void;
@@ -61,9 +62,10 @@ function Options({ title, name, value, options, onChange, multi, required }: {
   );
 }
 
-interface RowProps { row: FieldMap; edit: (row: FieldMap) => void }
+interface RowProps { chartEdit?: boolean; row: FieldMap; edit: (row: FieldMap) => void }
 
-function TnmFields({ row, edit }: RowProps) {
+function TnmFields({ row, edit, chartEdit }: RowProps) {
+  const Section = chartEdit ? 'section' : 'details';
   const report = parseTNM(row.original ?? '');
   const axes = ['T', 'N', 'M'];
   const hasOverrides = axes.some((k) => row[k] != null || row[k + 'Prefix'] != null);
@@ -76,10 +78,10 @@ function TnmFields({ row, edit }: RowProps) {
         {report.unparsed && <p className="text-amber-800 dark:text-amber-300">Ellenőrizendő rész · {report.unparsed}</p>}
         {hasOverrides && <p className="font-semibold">Kézzel pontosított jelölés · {effectiveTNMText(row) || '—'}</p>}
       </div>
-      <details className="sm:col-span-2">
-        <summary className="cursor-pointer text-sm font-semibold text-teal-700 dark:text-teal-300">
+      <Section className="sm:col-span-2">
+        {!chartEdit && <summary className="cursor-pointer text-sm font-semibold text-teal-700 dark:text-teal-300">
           Részletes szerkesztés, kiadás és forrás
-        </summary>
+        </summary>}
         <div className="mt-3 grid gap-3 md:grid-cols-3">
           {axes.map((axis) => {
             const part = report.parts.find((p) => p.axis === axis);
@@ -102,15 +104,15 @@ function TnmFields({ row, edit }: RowProps) {
         </div>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <TextField title="Kiadás" value={row.edition} onChange={(edition) => edit({ ...row, edition })} />
-          <TextField title="Forrás" value={row.source} onChange={(source) => edit({ ...row, source })} />
+          {!chartEdit && <TextField title="Forrás" value={row.source} onChange={(source) => edit({ ...row, source })} />}
         </div>
         {hasOverrides && <p className="mt-2 text-sm">Az eredeti szöveg átírásával a kézi pontosítások törlődnek.</p>}
-      </details>
+      </Section>
     </>
   );
 }
 
-function OperationFields({ row, edit }: RowProps) {
+function OperationFields({ row, edit, chartEdit }: RowProps) {
   const { confirm } = useToast();
   const change = (key: string) => (v: string) => edit({ ...row, [key]: v });
   async function setReconstruction(value: string) {
@@ -128,12 +130,14 @@ function OperationFields({ row, edit }: RowProps) {
       <Options title="Nyaki blokkdisszekció" options={neckSides} value={row.neck} onChange={change('neck')} />
       <Options title="Rekonstrukció" multi options={reconstructions} value={row.reconstruction} onChange={setReconstruction} />
       {(isFlap(row.reconstruction) || row.flap) && <TextField title="Lebeny neve" value={row.flap} onChange={change('flap')} />}
+      {chartEdit && <TextField title="Indikáció" value={row.indication} onChange={change('indication')} />}
       <TextField title="Intézmény" value={row.institution} onChange={change('institution')} />
     </>
   );
 }
 
-function RepeatedRows({ kind, rows, write }: {
+function RepeatedRows({ kind, rows, write, chartEdit }: {
+  chartEdit?: boolean;
   kind: 'tnm' | 'surgeries' | 'relapses';
   rows: FieldMap[];
   write: (next: FieldMap[]) => void;
@@ -145,7 +149,7 @@ function RepeatedRows({ kind, rows, write }: {
     : { id: crypto.randomUUID() };
   // Selecting "Igen" opens a form without committing an empty operation.
   const [placeholder] = useState(emptyRow);
-  const items = rows.length || kind === 'tnm' ? rows : [placeholder];
+  const items = rows.length || (kind === 'tnm' && !chartEdit) ? rows : [placeholder];
   const addLabel = operation ? 'További műtét' : kind === 'tnm' ? 'TNM-besorolás' : 'További recidíva';
   return (
     <div id={operation ? 'guide-operationSurgeries' : 'guide-' + kind} className="space-y-3">
@@ -154,8 +158,8 @@ function RepeatedRows({ kind, rows, write }: {
         return (
           <fieldset key={row.id} className="grid min-w-0 gap-3 rounded-xl border p-3 sm:grid-cols-2">
             <legend className="px-1 text-sm font-bold">{i + 1}. {rowTitles[kind]}</legend>
-            {kind === 'tnm' ? <TnmFields row={row} edit={edit} /> : operation ? (
-              <OperationFields row={row} edit={edit} />
+            {kind === 'tnm' ? <TnmFields chartEdit={chartEdit} row={row} edit={edit} /> : operation ? (
+              <OperationFields chartEdit={chartEdit} row={row} edit={edit} />
             ) : (
               <>
                 <TextField title="Recidíva időpontja" date value={row.day} onChange={(day) => edit({ ...row, day })} />
@@ -174,7 +178,7 @@ function RepeatedRows({ kind, rows, write }: {
           </fieldset>
         );
       })}
-      {(kind === 'tnm' || rows.length > 0) && (
+      {((kind === 'tnm' && !chartEdit) || rows.length > 0) && (
         <button type="button" className="text-sm font-semibold text-teal-700 dark:text-teal-300"
           disabled={rows.length >= 200} onClick={() => write([...rows, emptyRow()])}>
           ＋ {addLabel} hozzáadása
@@ -184,7 +188,7 @@ function RepeatedRows({ kind, rows, write }: {
   );
 }
 
-export function OncologyFields({ g, reviews, update, field, collection }: Props) {
+export function OncologyFields({ g, reviews, update, field, collection, chartEdit }: Props) {
   const { confirm } = useToast();
   const f = g.fields;
   const h = facts(g, reviews);
@@ -310,22 +314,22 @@ export function OncologyFields({ g, reviews, update, field, collection }: Props)
         <OncologyLookup name="histology" title="Szövettan" value={f.histology} groups={histologies} onChange={set('histology')} />
         <TextField name="diagnosed" title="Diagnózis időpontja" date value={f.diagnosed} onChange={set('diagnosed')} />
       </div>
-      <RepeatedRows key={'tnm-' + g.tumourId} kind="tnm" rows={g.rows.tnm ?? []} write={(rows) => writeRows('tnm', rows)} />
+      <RepeatedRows chartEdit={chartEdit} key={'tnm-' + g.tumourId} kind="tnm" rows={g.rows.tnm ?? []} write={(rows) => writeRows('tnm', rows)} />
       <Options name="relapse" title="Recidíva" options={yes} value={f.relapse} onChange={(v) => void answer('relapse', v)} />
       {(f.relapse === 'Igen' || events.length > 0) && (
-        <RepeatedRows key={'relapse-' + g.tumourId} kind="relapses" rows={events} write={(rows) => writeRows('relapses', rows)} />
+        <RepeatedRows chartEdit={chartEdit} key={'relapse-' + g.tumourId} kind="relapses" rows={events} write={(rows) => writeRows('relapses', rows)} />
       )}
       <Options name={operationKey} title={h.operation ? 'Történt azóta újabb daganatsebészeti műtét?' : 'Daganatsebészeti műtét'}
         options={yes} value={f[operationKey]} required={!h.operation && required} onChange={(v) => void answer(operationKey, v)} />
       {(f[operationKey] === 'Igen' || surgeries.length > 0) && (
-        <RepeatedRows key={'surgery-' + g.tumourId} kind="surgeries" rows={surgeries} write={(rows) => writeRows('surgeries', rows)} />
+        <RepeatedRows chartEdit={chartEdit} key={'surgery-' + g.tumourId} kind="surgeries" rows={surgeries} write={(rows) => writeRows('surgeries', rows)} />
       )}
       {h.irradiation
         ? field('newRadiation', yes, false, 'Kapott azóta újabb sugárkezelést?')
         : field('irradiation', yes, required)}
-      {(h.irradiation ? f.newRadiation : f.irradiation) === 'Igen' && collection('radiation')}
+      {((h.irradiation ? f.newRadiation : f.irradiation) === 'Igen' || (chartEdit && !!g.rows.radiation?.length)) && collection('radiation')}
       {field('chemo', yes)}
-      {f.chemo === 'Igen' && collection('medication')}
+      {(f.chemo === 'Igen' || (chartEdit && !!g.rows.medication?.length)) && collection('medication')}
     </div>
   );
 }

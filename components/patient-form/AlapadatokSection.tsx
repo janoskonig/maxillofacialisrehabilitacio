@@ -13,6 +13,7 @@ interface AlapadatokSectionProps {
   watch: UseFormWatch<Patient>;
   errors: FieldErrors<Patient>;
   isViewOnly: boolean;
+  alwaysEditing?: boolean;
   handleTAJChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   handlePhoneChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   sectionErrors: Record<string, number>;
@@ -27,6 +28,7 @@ export function AlapadatokSection({
   watch,
   errors,
   isViewOnly,
+  alwaysEditing = false,
   handleTAJChange,
   handlePhoneChange,
   userRole,
@@ -34,7 +36,8 @@ export function AlapadatokSection({
   minimalNewPatient = false,
 }: AlapadatokSectionProps) {
   const isTechnikus = userRole === 'technikus';
-  const [editing, setEditing] = useState(!isViewOnly && minimalNewPatient);
+  const [sectionEditing, setEditing] = useState(!isViewOnly && minimalNewPatient);
+  const editing = !isViewOnly && (alwaysEditing || sectionEditing);
   const req = (key: keyof Patient) =>
     minimalNewPatient
       ? key === 'nev' || key === 'taj'
@@ -63,7 +66,7 @@ export function AlapadatokSection({
       missingCount={missingCount}
       editing={editing}
       onToggleEdit={() => setEditing(e => !e)}
-      isViewOnly={isViewOnly}
+      isViewOnly={isViewOnly || alwaysEditing}
     >
       {editing ? (
         <div className="space-y-4">

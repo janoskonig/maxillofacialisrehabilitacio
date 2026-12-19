@@ -1,5 +1,5 @@
 import { Patient } from './types';
-import { patientFormFields } from './patient-chart/form-scope';
+import { patientFormFields, type PatientFormScope } from './patient-chart/form-scope';
 
 // Sentry import (conditional, only if enabled)
 let Sentry: typeof import('@sentry/nextjs') | null = null;
@@ -254,7 +254,7 @@ async function fetchWithTimeout(
 // Beteg mentése (új vagy frissítés) - támogatja a cancellation-t és konfliktuskezelést
 export async function savePatient(
   patient: Patient,
-  options?: { signal?: AbortSignal; source?: "auto" | "manual"; scope?: 'profile' | 'documents'; confirmedDeathDate?: string | null }
+  options?: { signal?: AbortSignal; source?: "auto" | "manual"; scope?: PatientFormScope; confirmedDeathDate?: string | null }
 ): Promise<Patient> {
   const isUpdate = !!patient.id;
   const url = isUpdate ? `${API_BASE_URL}/${patient.id}` : API_BASE_URL;

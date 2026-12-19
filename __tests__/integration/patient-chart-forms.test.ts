@@ -67,6 +67,34 @@ describe('limited patient forms',()=>{
     expect(listing.status).toBe(200);
   });
 
+  it('saves a referral with the profile and preserves neighboring surgery and assignment data', async () => {
+    const db = getDbPool();
+    const patient = await createTestPatient();
+    const doctor = await createTestUser(undefined, {role:'admin'});
+    const user = { ...doctor, role:'admin' as const };
+    const url = `http://test.local/api/patients/${patient.id}`;
+    const token = async () => new Date((await db.query('SELECT updated_at FROM patients WHERE id=$1', [patient.id])).rows[0].updated_at).toISOString();
+    const put = async (data: object, section = 'profile-referral', stale?: string) => {
+      const req = await authedRequest(url, { user, body: data, method: 'PUT' });
+      req.headers.set('if-match', stale ?? await token());
+      req.headers.set('x-patient-section', section);
+      return PUT(req, { params: { id: patient.id } });
+    };
+    await db.query("UPDATE patients SET kezeleoorvos='Minta Kezelő' WHERE id=$1", [patient.id]);
+    await db.query("INSERT INTO patient_referral(patient_id,primer_mutet_leirasa,szovettani_diagnozis) VALUES($1,'Műtét','Szövettan')", [patient.id]);
+    const old = await token();
+    const referral = { beutaloOrvos:'Minta Orvos', beutaloIntezmeny:'Minta Egyetem', beutaloIndokolas:'Konzílium' };
+    const result = await put({ ...referral, varos:'Budapest', kezeleoorvos:'Másik', primerMutetLeirasa:'Másik' });
+    expect(result.status).toBe(200);
+    expect((await result.json()).patient).toMatchObject({ ...referral, varos:'Budapest', kezeleoorvos:'Minta Kezelő' });
+    expect((await put({ beutaloOrvos:null }, 'profile-referral', old)).status).toBe(409);
+    expect((await put({ nev:'Teszt Elek', beutaloOrvos:null }, 'profile')).status).toBe(200);
+    expect((await put({ beutaloIndokolas:null })).status).toBe(200);
+    expect((await db.query('SELECT * FROM patients_full WHERE id=$1', [patient.id])).rows[0]).toMatchObject({
+      nev:'Teszt Elek', varos:'Budapest', beutalo_orvos:'Minta Orvos', beutalo_intezmeny:'Minta Egyetem',
+      beutalo_indokolas:null, primer_mutet_leirasa:'Műtét', szovettani_diagnozis:'Szövettan',
+    });
+  });
   it('does not disclose or allow changes to the chart to technicians',async()=>{
     const tech=await createTestUser(undefined,{role:'technikus'}),patient=await createTestPatient();
     const user={...tech,role:'technikus' as const};

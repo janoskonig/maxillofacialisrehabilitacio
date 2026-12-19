@@ -50,7 +50,7 @@ interface AppShellProps {
  */
 export function AppShell({ beforeLeaveRef, title, authenticatedUser, chatViewport = false, focusChart = false, backTo, actions, maxWidth = 'lg', children }: AppShellProps) {
   const router = useRouter();
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(true);
   const chrome = !focusChart || menuOpen;
   const viewportRef = useChatViewport(chatViewport);
   const { openModal: openFeedback } = useFeedback();
@@ -92,7 +92,7 @@ export function AppShell({ beforeLeaveRef, title, authenticatedUser, chatViewpor
   const content = (
     <main id="main-content" tabIndex={-1} className={chatViewport ? 'flex-1 min-h-0 outline-none' : 'flex-1 pb-mobile-nav-staff md:pb-6 outline-none'}>
       <div className={`${MAX_WIDTH_CLASS[maxWidth]} mx-auto w-full ${chatViewport ? 'chat-main flex flex-col h-full min-h-0' : focusChart ? 'relative' : 'px-3 sm:px-5 lg:px-7 py-4 lg:py-6'}`}>
-        {focusChart && <button type="button" aria-label="Főmenü" aria-expanded={menuOpen}
+        {focusChart && <button type="button" aria-label="Főmenü" title={menuOpen ? "Oldalsáv és fejléc elrejtése" : "Oldalsáv és fejléc megjelenítése"} aria-expanded={menuOpen}
           onClick={() => setMenuOpen(open => !open)}
           className="absolute right-3 top-5 z-10 inline-flex h-11 w-11 items-center justify-center rounded-full bg-[#264750] text-[#68e0c3] hover:bg-[#305b64] md:right-5">
           {menuOpen ? <X size={21} /> : <Menu size={21} />}

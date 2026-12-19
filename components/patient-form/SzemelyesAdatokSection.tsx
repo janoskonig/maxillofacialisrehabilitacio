@@ -19,6 +19,7 @@ interface SzemelyesAdatokSectionProps {
   setValue: UseFormSetValue<Patient>;
   errors: FieldErrors<Patient>;
   isViewOnly: boolean;
+  alwaysEditing?: boolean;
   sectionErrors: Record<string, number>;
   userRole?: string;
   /** Csak születési dátum + nem (gyors új beteg rögzítés) */
@@ -45,11 +46,13 @@ export function SzemelyesAdatokSection({
   setValue,
   errors,
   isViewOnly,
+  alwaysEditing = false,
   userRole,
   compactPersonalFields = false,
   onConfirmDeathDate,
 }: SzemelyesAdatokSectionProps) {
-  const [editing, setEditing] = useState(!isViewOnly && compactPersonalFields);
+  const [sectionEditing, setEditing] = useState(!isViewOnly && compactPersonalFields);
+  const editing = !isViewOnly && (alwaysEditing || sectionEditing);
   // This draft must never be part of an ordinary form submit or autosave.
   const [deathDraft, setDeathDraft] = useState<string | undefined>();
   const [savingStatus, setSavingStatus] = useState(false);
@@ -92,7 +95,7 @@ export function SzemelyesAdatokSection({
       missingCount={missingCount}
       editing={editing}
       onToggleEdit={() => setEditing(e => !e)}
-      isViewOnly={isViewOnly}
+      isViewOnly={isViewOnly || alwaysEditing}
     >
       {editing ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

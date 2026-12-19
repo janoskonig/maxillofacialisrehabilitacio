@@ -15,7 +15,9 @@ import {
   type Review,
 } from '@/lib/episode-clinical/guide';
 import { asContent, decide, type Packet } from '@/lib/episode-clinical/guide-data';
-import { normalizeToothData } from '@/lib/tooth-data';
+import { normalizeToothData, stableStringify } from '@/lib/tooth-data';
+import type { ExamChart } from '@/components/patient-form/odontogram/Odontogram';
+import type { EpisodeClinicalContent } from '@/lib/episode-clinical/model';
 import { REASON_VALUES } from '@/lib/types/episode';
 import { EpisodeClinicalFields } from '../EpisodeClinicalFields';
 import { Choices } from './HistoryFields';
@@ -39,17 +41,140 @@ const symbols: Record<Status, string> = {
   denture_tooth: 'M',
   necrotic: 'El',
 };
-export function DentalStep({
-  p,
-  reviews,
-  onChange,
-  patientId,
-}: {
+type DentalProps = {
   p: Packet;
   patientId: string;
   reviews: Review[];
   onChange: (v: Packet) => void;
+};
+
+export function DentalStep({ chartEdit = false, ...props }: DentalProps & { chartEdit?: boolean }) {
+  return chartEdit ? <ChartDental {...props} /> : <GuidedDental {...props} />;
+}
+
+function recordTooth(g: Guide, n: string, status?: Status, reason = '') {
+  if (status) g.teeth[n] = { status, reason };
+  else delete g.teeth[n];
+  const copy = g.copies['tooth' + n];
+  if (copy) copy.decision = status ? 'changed' : 'skipped';
+}
+
+// The graphical editor changes the detailed findings. Keep the corresponding
+// guide observations in sync, since asContent projects those over the packet.
+function ChartDental({ p, reviews, onChange, patientId }: DentalProps) {
+  const { confirm } = useToast();
+  const g = p.guide;
+  const { agenesis } = facts(g, reviews);
+  const done = documented(g, reviews);
+  const content = asContent(p, reviews, g.reason || REASON_VALUES[0]);
+  const dental = content.dental ?? p.dental;
+  const positions: ExamChart['positions'] = {};
+  const pending: string[] = [];
+  for (const n of fdi) {
+    const status = g.teeth[n]?.status ?? (agenesis.has(n) ? 'absent' : null);
+    const copy = g.copies['tooth' + n]?.decision === 'pending';
+    if (copy) pending.push(n);
+    const label = status ? statuses[status] : dental.meglevoImplantatumok?.[n] != null ? 'Implantátum' :
+      dental.meglevoFogak?.[n] != null ? 'Részleges adat' : '';
+    if (label) positions[n] = { label, locked: status === 'blocked' || status === 'absent', pending: copy };
+  }
+  const empty = fdi.filter(n => !positions[n]);
+  const partial = fdi.filter(n => positions[n] && !done.includes(n) && !pending.includes(n));
+  function edit(next: EpisodeClinicalContent) {
+    const d = next.dental!;
+    const guide = structuredClone(g);
+    // asContent overlays guided statuses. Never copy those synthetic findings
+    // back to unrelated positions when the user edits another field.
+    const teeth = { ...p.dental.meglevoFogak };
+    for (const n of fdi) {
+      const current = normalizeToothData(d.meglevoFogak?.[n]);
+      const previous = normalizeToothData(dental.meglevoFogak?.[n]);
+      if (stableStringify(current) === stableStringify(previous) || positions[n]?.locked) continue;
+      if (current) teeth[n] = current;
+      else delete teeth[n];
+      const status = current?.caries && current.base !== 'missing' ? 'caries' : current?.base;
+      if (status !== guide.teeth[n]?.status) recordTooth(guide, n, status);
+    }
+    onChange({ ...p, dental: { ...d, meglevoFogak: teeth }, ancillary: next.anamnesis, guide });
+  }
+  function mark(n: string, status?: Status, reason?: string) {
+    const guide = structuredClone(g);
+    recordTooth(guide, n, status, reason);
+    const teeth = { ...p.dental.meglevoFogak };
+    if (status !== 'blocked' || g.teeth[n]?.status !== 'blocked') delete teeth[n];
+    onChange({ ...p, dental: { ...p.dental, meglevoFogak: teeth }, guide });
+  }
+  const toolbar = <div className="flex w-full flex-wrap items-center gap-2">
+    <strong className="rounded-lg bg-teal-50 px-3 py-1.5 text-sm text-teal-900">{done.length} / 32 foghely</strong>
+    <span>Halvány fog · nincs adat</span>
+    {partial.length > 0 && <span className="font-medium text-amber-800 dark:text-amber-200">
+      Hiányos lelet · {partial.join(', ')}
+    </span>}
+    {empty.length > 0 && <button type="button" className="btn-secondary" onClick={async () => {
+      if (!await confirm('Megvizsgáltad és épnek találtad az összes jelöletlen foghelyet (' + empty.length + ')?\n' + empty.join(', '))) return;
+      const guide = structuredClone(g);
+      for (const n of empty) recordTooth(guide, n, 'sound');
+      onChange({ ...p, guide });
+    }}>Jelöletlen foghelyek épként rögzítése ({empty.length})</button>}
+    {pending.length > 0 && <button type="button" className="btn-secondary" onClick={async () => {
+      if (await confirm('Megvizsgáltad és változatlannak találtad ezeket a foghelyeket?\n' + pending.join(', '))) {
+        onChange({ ...p, guide: pending.reduce((s,n) => decide(s, 'tooth' + n, 'confirmed'), g) });
+      }
+    }}>Átemelt helyek ellenőrzése ({pending.length})</button>}
+  </div>;
+  const chartDental: ExamChart = {
+    positions, toolbar, confirm,
+    editor: n => <ChartTooth key={n} n={n} patientId={patientId} p={p} onChange={onChange}
+      inherited={agenesis.has(n) && !g.teeth[n]} mark={mark} />,
+  };
+  return <div id="guide-teeth">
+    <EpisodeClinicalFields chartDental={chartDental} onChange={edit}
+      content={{ ...content, dental, anamnesis: p.ancillary, guided: undefined }} />
+  </div>;
+}
+
+function ChartTooth({ n, patientId, p, onChange, inherited, mark }: Omit<DentalProps, 'reviews'> & {
+  n: string; inherited: boolean; mark: (n: string, status?: Status, reason?: string) => void;
 }) {
+  const { confirm } = useToast();
+  const [why, setWhy] = useState('');
+  const tooth = p.guide.teeth[n];
+  const blocked = tooth?.status === 'blocked';
+  const absent = tooth?.status === 'absent' || inherited;
+  const history = useToothHistory(patientId);
+  async function replace(status?: Status) {
+    if ((tooth || p.dental.meglevoFogak?.[n] || inherited) &&
+      !await confirm('Módosítod ezt a leletet (' + n + '. foghely)? A helyhez tartozó fogfelszíni adatok és megjegyzések is törlődnek ebből a változatból.')) return;
+    mark(n, status, status === 'blocked' ? why.trim() : '');
+    setWhy('');
+  }
+  return <div className="mb-3 space-y-3 text-sm">
+    <div className="flex flex-wrap items-center gap-2">
+      {inherited && <button type="button" className="btn-secondary" onClick={() => void replace('missing')}>Eltérő mai lelet · hiányzó fog</button>}
+      {!absent && <button type="button" className="btn-secondary" onClick={() => void replace('absent')}>Fogcsírahiány</button>}
+      {!inherited && <button type="button" className="btn-secondary" onClick={() => void replace()}>Foghely leletének törlése</button>}
+      <input className="form-input min-w-32 flex-1" aria-label="Vizsgálati akadály indoka" maxLength={500}
+        placeholder="Vizsgálati akadály indoka" value={blocked ? tooth.reason : why}
+        onChange={e => blocked ? mark(n, 'blocked', e.target.value) : setWhy(e.target.value)} />
+      {!blocked && <button type="button" className="btn-secondary" disabled={!why.trim()} onClick={() => void replace('blocked')}>Nem vizsgálható</button>}
+    </div>
+    <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+      <strong className="col-span-full">Parodontális mérések</strong>
+      {['MB', 'B', 'DB', 'ML', 'L', 'DL'].map(site => {
+        const key = 'perio' + n + site;
+        return <label key={site}>{site} (mm)
+          <input type="number" step="0.1" min="0" className="form-input mt-1"
+            value={p.guide.fields[key] || ''} onChange={e => onChange({
+              ...p, guide: { ...p.guide, fields: { ...p.guide.fields, [key]: e.target.value } },
+            })} />
+        </label>;
+      })}
+    </div>
+    <div className="[&_svg]:inline [&_svg]:w-4"><ToothHistory fdi={Number(n)} {...history}/></div>
+  </div>;
+}
+
+function GuidedDental({ p, patientId, reviews, onChange }: DentalProps) {
   const { confirm } = useToast();
   const [chosen, setChosen] = useState<string[]>([]),
     [why, setWhy] = useState('');

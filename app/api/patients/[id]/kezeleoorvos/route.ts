@@ -53,6 +53,7 @@ export const GET = authedHandler(async (_req, { params }) => {
  */
 export const PATCH = roleHandler(['admin', 'fogpótlástanász'], async (req, { auth, params }) => {
   const patientId = params.id;
+  if (auth.restrictedView) return NextResponse.json({ error: 'Nincs hozzáférés.' }, { status: 403 });
   const body = await req.json().catch(() => ({}));
 
   if (!('userId' in body)) {

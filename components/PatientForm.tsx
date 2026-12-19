@@ -5,6 +5,7 @@ import type { BeforeLeave } from '@/components/layout/AppShell';
 import { useForm, useWatch, type FieldErrors } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Patient, type PatientEpisode, patientQuickIntakeSchema, patientSchema } from '@/lib/types';
+import { patientFormFields } from '@/lib/patient-chart/form-scope';
 import { hasReferral, formatPatientPhone } from '@/lib/patient-form-values';
 import { formatDateForInput } from '@/lib/dateUtils';
 import { X, Calendar, User, MapPin, FileText, AlertTriangle, History, ClipboardList } from 'lucide-react';
@@ -249,7 +250,9 @@ export function PatientForm({
   beforeLeaveRef,
   onCompletenessChange,
 }: PatientFormProps) {
-  const isViewOnly = readOnly || (showOnlySections?.length === 1 && showOnlySections[0] === 'idopont');
+  const staff = useStaffUser();
+  const isViewOnly = readOnly || !!staff?.restrictedView || staff?.role === 'technikus'
+    || (showOnlySections?.length === 1 && showOnlySections[0] === 'idopont');
   const router = useRouter();
   const { confirm: confirmDialog, showToast } = useToast();
   
@@ -261,7 +264,6 @@ export function PatientForm({
     return showOnlySections.includes(sectionId);
   };
   
-  const staff = useStaffUser();
   const userRole = staff?.role ?? '';
   const canSeeTasks = userRole !== 'technikus' && !!staff?.intezmeny?.trim();
   const [kezeloorvosOptions, setKezeloorvosOptions] = useState<Array<{ name: string; intezmeny: string | null }>>([]);
@@ -271,7 +273,9 @@ export function PatientForm({
   // Keep the hidden clinical sections out of writes from the smaller tab-specific forms.
   const saveScope = !patient?.id || !showOnlySections?.length ? undefined
     : showOnlySections.every(tab=>tab==='alapadatok'||tab==='szemelyes') ? 'profile'
+    : showOnlySections.every(tab=>tab==='alapadatok'||tab==='szemelyes'||tab==='beutalo') ? 'profile-referral'
     : showOnlySections.every(tab=>tab==='adminisztracio') ? 'documents' : undefined;
+  const editProfile = saveScope === 'profile-referral' && !isViewOnly;
   const [currentPatient, setCurrentPatient] = useState<Patient | null | undefined>(patient);
   const patientId = currentPatient?.id || null;
   
@@ -426,7 +430,11 @@ export function PatientForm({
     trigger,
     control,
   } = useForm<Patient>({
-    resolver: zodResolver(patientValidationSchema),
+    // A prior clinical record may predate the current validation rules.
+    // Validate the same fields for the manual save as for autosave.
+    resolver: (values, context, options) => zodResolver(patientValidationSchema)(
+      editProfile ? patientFormFields(values, saveScope) as Patient : values, context, options,
+    ),
     defaultValues: patient ? {
       ...patient,
       szuletesiDatum: formatDateForInput(patient.szuletesiDatum),
@@ -724,7 +732,9 @@ export function PatientForm({
 
   // Automatikus intézet beállítás a beutaló orvos alapján
   useEffect(() => {
-    const currentBeutaloIntezmeny = watch('beutaloIntezmeny');
+    if (saveScope && (!editProfile || !dirtyFields.beutaloOrvos)) return;
+    const currentBeutaloIntezmeny = getValues('beutaloIntezmeny');
+    if (editProfile && currentBeutaloIntezmeny) return;
     if (beutaloOrvos && !isViewOnly && vanBeutalo && beutaloOrvos.trim() !== '' && doctorOptions.length > 0) {
       // Először próbáljuk megkeresni a lokális listában
       const foundDoctor = doctorOptions.find(
@@ -743,7 +753,8 @@ export function PatientForm({
             const response = await fetch(`/api/users/by-name?name=${encodeURIComponent(beutaloOrvos.trim())}`);
             if (response.ok) {
               const data = await response.json();
-              if (data.intezmeny && (!currentBeutaloIntezmeny || currentBeutaloIntezmeny !== data.intezmeny)) {
+              if (getValues('beutaloOrvos') !== beutaloOrvos || getValues('beutaloIntezmeny') !== currentBeutaloIntezmeny) return;
+              if (data.intezmeny && currentBeutaloIntezmeny !== data.intezmeny) {
                 setValue('beutaloIntezmeny', data.intezmeny);
               }
             }
@@ -757,7 +768,7 @@ export function PatientForm({
         return () => clearTimeout(timeoutId);
       }
     }
-  }, [beutaloOrvos, vanBeutalo, doctorOptions, setValue, isViewOnly, watch]);
+  }, [beutaloOrvos, vanBeutalo, doctorOptions, setValue, isViewOnly, getValues, saveScope, editProfile, dirtyFields.beutaloOrvos]);
 
   // Implantátumok frissítése a form-ban
   useEffect(() => {
@@ -1389,7 +1400,7 @@ export function PatientForm({
 
   return (
     <div
-      className={saveScope ? 'relative min-w-0' : `${minimalNewPatient ? '' : 'p-3 sm:p-6'} relative ${
+      className={saveScope && !editProfile ? 'relative min-w-0' : `${minimalNewPatient ? '' : 'p-3 sm:p-6'} relative ${
         isViewOnly
           ? 'pb-[max(5rem,calc(5rem+env(safe-area-inset-bottom)))] sm:pb-24'
           : /* Mobil: alsó nav + fix CTA (akár 2 soros „Következő szekció”); desktop: egy soros CTA + lélegző tér */
@@ -1430,7 +1441,7 @@ export function PatientForm({
 
       {/* Szakasz-navigáció: xl+ képernyőn bal oldali tartalomjegyzék-sáv, alatta felső sáv/mobil lenyíló */}
       <div className="xl:flex xl:items-start xl:gap-6">
-        {!minimalNewPatient && !saveScope && visibleSections.length > 1 && (
+        {!minimalNewPatient && (!saveScope || editProfile) && visibleSections.length > 1 && (
           <PatientFormSectionNavigation
             sections={visibleSections}
             activeSectionId={activeSectionId}
@@ -1441,7 +1452,7 @@ export function PatientForm({
           />
         )}
         <div className="min-w-0 xl:flex-1">
-          {!minimalNewPatient && !saveScope && visibleSections.length > 1 && (
+          {!minimalNewPatient && (!saveScope || editProfile) && visibleSections.length > 1 && (
             <PatientFormSectionNavigation
               sections={visibleSections}
               activeSectionId={activeSectionId}
@@ -1503,6 +1514,7 @@ export function PatientForm({
         {/* ALAPADATOK */}
         {shouldShowSection('alapadatok') && (
           <AlapadatokSection
+            alwaysEditing={editProfile}
             register={register}
             watch={watch}
             errors={errors}
@@ -1519,6 +1531,7 @@ export function PatientForm({
         {/* SZEMÉLYES ADATOK */}
         {shouldShowSection('szemelyes') && (
           <SzemelyesAdatokSection
+            alwaysEditing={editProfile}
             register={register}
             watch={watch}
             setValue={setValue}
@@ -1535,6 +1548,7 @@ export function PatientForm({
         {/* BEUTALÓ */}
         {shouldShowSection('beutalo') && (
           <BeutaloSection
+            alwaysEditing={editProfile}
             register={register}
             watch={watch}
             isViewOnly={isViewOnly}
@@ -1800,9 +1814,9 @@ export function PatientForm({
       />
 
       {/* Sticky Submit Bar */}
-      {!isViewOnly && (!saveScope || hasUnsavedChanges || savingSource || lastAutoSaveError) && (
+      {!isViewOnly && (!saveScope || editProfile || hasUnsavedChanges || savingSource || lastAutoSaveError) && (
         <StickySubmitBar
-          scoped={!!saveScope}
+          scoped={!!saveScope && !editProfile}
           patient={patient}
           breakpoint={breakpoint}
           visibleSections={visibleSections}

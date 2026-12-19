@@ -5,7 +5,7 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter, useParams, useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { CalendarDays } from 'lucide-react';
+import { CalendarDays, Pencil } from 'lucide-react';
 import { useRemoteData } from '@/hooks/useRemoteData';
 import type { OutcomeAppointment } from '@/hooks/useAppointmentOutcomes';
 import { calendarVisitHref, visitTime } from '@/lib/appointment-navigation';
@@ -21,6 +21,9 @@ import { PatientTabsNav, type PatientProfileTabId } from '@/components/PatientTa
 import { isOhip14Timepoint } from '@/lib/types/ohip14';
 import { episodeAnamnesisHref, episodeOhipHref, episodeOverviewHref, newReviewHref } from '@/lib/episode-overview';
 
+const PatientChartEditor = dynamic(() => import('@/components/patient-chart/PatientChartEditor').then(m => m.PatientChartEditor), {
+  loading: () => <p role="status" className="p-5">Szerkesztő betöltése…</p>,
+});
 const PatientForm = dynamic(() => import('@/components/PatientForm').then(m => m.PatientForm), {
   loading: () => <p role="status" className="py-4">Űrlap betöltése…</p>,
 });
@@ -78,8 +81,9 @@ const SECTION_TAB_MAP: Record<string, TabType> = {
 
 export default function PatientViewPage() {
   const params = useParams();
-  // Switching between two charts must never retain a previous patient's draft or header.
-  return <PatientView key={String(params.id)} />;
+  const mode = useSearchParams().get('edit') === '1' ? 'edit' : 'view';
+  // Re-read the patient when returning from edits or switching charts, never between form fields.
+  return <PatientView key={String(params.id) + ':' + mode} />;
 }
 
 function PatientView() {
@@ -90,6 +94,9 @@ function PatientView() {
   const [authenticatedUser, setAuthenticatedUser] = useState<AuthUser | null>(null);
   const authorized = !!authenticatedUser;
   const userRole = authenticatedUser?.role ?? null;
+  const isSchedulingRole = userRole === 'admin' || userRole === 'beutalo_orvos' || userRole === 'fogpótlástanász';
+  const canEditChart = isSchedulingRole && !authenticatedUser?.restrictedView && !searchParams.get('appointmentId');
+  const editing = canEditChart && searchParams.get('edit') === '1';
   const canSeeTasks = userRole !== 'technikus' && !!authenticatedUser?.intezmeny?.trim();
   const requestedEpisode = searchParams.get('episodeId');
   const appointmentId = searchParams.get('appointmentId');
@@ -176,7 +183,7 @@ function PatientView() {
 
   // Deep-link: ?tab=… (régi nevekkel is) + #section-… horgonyból fül kikövetkeztetése.
   useEffect(() => {
-    if (!authorized || (appointmentId && !selectedAppointment)) return;
+    if (!authorized || editing || (appointmentId && !selectedAppointment)) return;
     const tabParam = searchParams.get('tab');
     const hash = typeof window !== 'undefined' ? window.location.hash.replace(/^#/, '') : '';
 
@@ -222,7 +229,7 @@ function PatientView() {
     }
     setActiveTab(resolved);
     setLoadedTabs((prev) => new Set<TabType>([...Array.from(prev), resolved!]));
-  }, [authorized, searchParams, router, patientId, userRole, episodeContextId, treatmentHref, appointmentId, selectedAppointment]);
+  }, [authorized, editing, searchParams, router, patientId, userRole, episodeContextId, treatmentHref, appointmentId, selectedAppointment]);
 
   // A hivatkozott űrlap lassú hálózaton is a megfelelő szakasznál nyíljon meg.
   useEffect(() => {
@@ -284,8 +291,6 @@ function PatientView() {
     window.scrollTo({ top: 0 });
   }, [activeTab, canLeave, navigate, searchParams, router, patientId, episodeContextId, appointmentId]);
 
-  const isSchedulingRole =
-    userRole === 'admin' || userRole === 'beutalo_orvos' || userRole === 'fogpótlástanász';
 
   if (loading || (authorized && appointmentId && visit.status === 'loading')) {
     return (
@@ -297,6 +302,11 @@ function PatientView() {
 
   if (!authenticatedUser || !patient) {
     return null;
+  }
+
+  if (editing && patient.id === patientId) {
+    return <PatientChartEditor patientId={patientId} patient={patient} user={authenticatedUser}
+      episodeId={episodeContextId} onPatientChange={handleSavePatient} />;
   }
 
   if (appointmentId && !selectedAppointment) {
@@ -323,6 +333,8 @@ function PatientView() {
   } : undefined;
 
   const focusChart = dashboard && loadedTabs.has('attekintes') && isSchedulingRole && !authenticatedUser.restrictedView && !selectedAppointment;
+  const editParams = new URLSearchParams({ edit: '1', tab: 'torzsadatok' });
+  if (episodeContextId) editParams.set('episodeId', episodeContextId);
   const controls = (
     <>
       {/* Állandó beteg-fejléc — minden fülön */}
@@ -337,7 +349,7 @@ function PatientView() {
         onImpersonate={userRole === 'admin' ? handleImpersonate : undefined}
         onEditDetails={userRole === 'technikus' && activeTab === 'attekintes' ? undefined : () => handleTabChange('torzsadatok')}
         onOpenPlan={isSchedulingRole ? () => navigate(treatmentHref + '#kezelesi-terv') : undefined}
-        canAssignDoctor={userRole === 'admin' || userRole === 'fogpótlástanász'}
+        canAssignDoctor={!authenticatedUser.restrictedView && (userRole === 'admin' || userRole === 'fogpótlástanász')}
         onGoToScheduling={openScheduling}
       />
 
@@ -376,10 +388,16 @@ function PatientView() {
       backTo="/patients"
       maxWidth={focusChart ? "full" : "xl"}
       focusChart={focusChart}
-      actions={canPlan && <button type="button" className="btn-primary inline-flex items-center gap-2"
+      actions={<>
+        {dashboard && canEditChart && <button type="button" className="btn-secondary inline-flex items-center gap-2"
+          onClick={() => navigate('/patients/' + encodeURIComponent(patientId) + '/view?' + editParams)}>
+          <Pencil size={16} aria-hidden /> Szerkesztés
+        </button>}
+        {canPlan && <button type="button" className="btn-primary inline-flex items-center gap-2"
         aria-label="Kezeléstervező" onClick={() => navigate(treatmentPlannerHref(patientId, episodeContextId))}>
         <CalendarDays className="h-4 w-4" aria-hidden /><span className="hidden sm:inline">Kezeléstervező</span>
-      </button>}
+        </button>}
+      </>}
     >
       {!focusChart && controls}
       {/* Fültartalom */}

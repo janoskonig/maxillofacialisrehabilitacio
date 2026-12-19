@@ -13,7 +13,7 @@ import {
 } from '../ToothTreatmentPanel';
 import { OPInlinePreview } from '../OPInlinePreview';
 import { DentalStatusTimeline } from '../DentalStatusTimeline';
-import { Odontogram } from './odontogram/Odontogram';
+import { Odontogram, type ExamChart } from './odontogram/Odontogram';
 import {
   readConditions,
   computeDMFT,
@@ -246,6 +246,7 @@ interface BetegvizsgalatSectionProps {
   showToast: (message: string, type?: 'success' | 'error' | 'info', duration?: number) => string;
   sectionErrors: Record<string, number>;
   showToothTreatments?: boolean;
+  chartDental?: ExamChart;
   /**
    * A fog-kezelés lezárása után a szerver érvényteleníti a beteg zár-tokenjét.
    * Ezen keresztül jut vissza az új token a formhoz — az átvétel feltételeit a
@@ -275,9 +276,30 @@ export function BetegvizsgalatSection({
   showToast,
   sectionErrors,
   showToothTreatments = true,
+  chartDental,
   onPatientLockTokenRefreshed,
 }: BetegvizsgalatSectionProps) {
   const [showPerio, setShowPerio] = useState(false);
+
+  async function changeProsthesis(jaw: 'felso' | 'also', present: boolean) {
+    // The episode snapshot also shows saved types and problems independently.
+    // Avoid publishing a negative finding with stale, hidden details.
+    if (chartDental && !present && (
+      watch(`${jaw}FogpotlasTipusok`)?.length || watch(`${jaw}FogpotlasTipus`) ||
+      watch(`${jaw}FogpotlasMikor`) || watch(`${jaw}FogpotlasKeszito`) ||
+      watch(`${jaw}FogpotlasProblema`) || watch(`${jaw}FogpotlasElegedett`) != null
+    )) {
+      const label = jaw === 'felso' ? 'felső' : 'alsó';
+      if (!await chartDental.confirm('Nincs ' + label + ' fogpótlás? A megadott részletek törlődnek ebből a változatból.')) return;
+      setValue(`${jaw}FogpotlasTipusok`, [], { shouldDirty: true });
+      setValue(`${jaw}FogpotlasTipus`, null, { shouldDirty: true });
+      setValue(`${jaw}FogpotlasMikor`, null, { shouldDirty: true });
+      setValue(`${jaw}FogpotlasKeszito`, null, { shouldDirty: true });
+      setValue(`${jaw}FogpotlasProblema`, null, { shouldDirty: true });
+      setValue(`${jaw}FogpotlasElegedett`, null, { shouldDirty: true });
+    }
+    setValue(`${jaw}FogpotlasVan`, present, { shouldDirty: true });
+  }
   return (
     <div id="section-betegvizsgalat" className="card scroll-mt-20 sm:scroll-mt-24">
       <h4 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-4 flex items-center">
@@ -309,6 +331,7 @@ export function BetegvizsgalatSection({
             egy foghelyhez több elem választható.
           </p>
           <Odontogram
+            exam={chartDental}
             fogak={fogak}
             setFogak={setFogak}
             editing={!isViewOnly}
@@ -489,7 +512,7 @@ export function BetegvizsgalatSection({
             <FogpotlasCard
               jawLabel="Felső állcsont"
               van={felsoFogpotlasVan ?? null}
-              onVanChange={(v) => setValue('felsoFogpotlasVan', v, { shouldDirty: true })}
+              onVanChange={(v) => void changeProsthesis('felso', v)}
               elegedett={felsoFogpotlasElegedett ?? null}
               onElegedettChange={(v) => setValue('felsoFogpotlasElegedett', v, { shouldDirty: true })}
               tipusok={existingTypes(watch('felsoFogpotlasTipusok'),watch('felsoFogpotlasTipus'))}
@@ -502,7 +525,7 @@ export function BetegvizsgalatSection({
             <FogpotlasCard
               jawLabel="Alsó állcsont"
               van={alsoFogpotlasVan ?? null}
-              onVanChange={(v) => setValue('alsoFogpotlasVan', v, { shouldDirty: true })}
+              onVanChange={(v) => void changeProsthesis('also', v)}
               elegedett={alsoFogpotlasElegedett ?? null}
               onElegedettChange={(v) => setValue('alsoFogpotlasElegedett', v, { shouldDirty: true })}
               tipusok={existingTypes(watch('alsoFogpotlasTipusok'),watch('alsoFogpotlasTipus'))}

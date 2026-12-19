@@ -51,8 +51,6 @@ function open(patient: Patient | null = original) {
   const rendered = render(<PatientForm patient={patient} onSave={vi.fn()} onCancel={vi.fn()}
     minimalNewPatient={!patient} beforeLeaveRef={beforeLeaveRef}
     showOnlySections={patient ? ['alapadatok', 'szemelyes', 'beutalo'] : ['alapadatok', 'szemelyes']} />);
-  // Existing production chart sections open in read mode. Intake is immediately editable.
-  if (patient) screen.getAllByRole('button', { name: 'Szerkesztés' }).forEach(button => fireEvent.click(button));
   const leave = async () => {
     let allowed = false;
     await act(async () => { allowed = await beforeLeaveRef.current!(); });
@@ -93,6 +91,38 @@ it.each([
   });
   expect(await leave()).toBe(true);
   expect(savePatient).toHaveBeenCalledTimes(1);
+});
+
+it('opens all profile and referral fields directly and scopes a manual save', async () => {
+  const { leave } = open({ ...original, primerMutetLeirasa: 'Megőrzendő műtét' });
+  expect(screen.queryByRole('button', {name:'Szerkesztés'})).toBeNull();
+  expect(screen.getByLabelText('Név')).toHaveValue('Teszt');
+  expect(screen.getByLabelText('Város')).toBeEnabled();
+  fireEvent.change(screen.getByLabelText('Beutaló orvos'), { target: { value: 'Minta Orvos' } });
+  fireEvent.change(screen.getByLabelText('Beutaló intézmény'), { target: { value: 'Minta Klinika' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Beteg frissítése' }));
+  await waitFor(() => expect(savePatient).toHaveBeenCalledOnce());
+  const [saved, options] = vi.mocked(savePatient).mock.calls[0];
+  expect(options).toMatchObject({ scope: 'profile-referral', source: 'manual' });
+  expect(saved).toMatchObject({ beutaloOrvos: 'Minta Orvos', beutaloIntezmeny: 'Minta Klinika', beutaloIndokolas: 'Korábbi indoklás' });
+  expect(saved).not.toHaveProperty('primerMutetLeirasa');
+  expect(await leave()).toBe(true);
+});
+
+it('removes referral values only after confirmation', async () => {
+  const { leave } = open();
+  const toggle = screen.getByLabelText('Van beutaló?');
+  toast.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  await act(async () => { fireEvent.click(toggle); });
+  expect(toggle).toBeChecked();
+  expect(savePatient).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(toggle); });
+  expect(toggle).not.toBeChecked();
+  expect(await leave()).toBe(true);
+  expect(savePatient).toHaveBeenCalledWith(
+    expect.objectContaining({ beutaloOrvos: null, beutaloIntezmeny: null, beutaloIndokolas: null }),
+    expect.objectContaining({ scope: 'profile-referral', source: 'auto' }),
+  );
 });
 
 it('sends an undo after a previously acknowledged save and uses its new version', async () => {

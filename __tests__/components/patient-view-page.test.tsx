@@ -53,6 +53,7 @@ it('az áthelyezett vizitnél csak a régi időpontot húzza át, a naptárban a
   render(<PatientViewPage />);
   const link = await screen.findByRole('link', { name: /Időpont ·/ });
   expect(screen.queryByRole('button', { name: 'Kezeléstervező' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Szerkesztés' })).toBeNull();
   expect(link.querySelector('s')?.textContent).toContain('08:00');
   expect(link.textContent).toMatch(/08:00.*09:30/);
   expect(link.getAttribute('href')).toBe('/calendar?view=day&date=2026-11-03&appointmentId=test-visit');
@@ -141,6 +142,17 @@ it('a megőrzött vizsgálatra mutató hivatkozás nem hoz létre új vizsgálat
   const finish = renderWithPendingStage();
   await waitFor(() => expect(page.router.replace).toHaveBeenCalledWith(
     '/patients/test-patient/anamnesis?episodeId=episode-1&clinicalReviewId=review-2#adatfelulvizsgalat',
+  ));
+  finish();
+  await screen.findByText('Próbastádium');
+});
+
+it('a szerkesztési mód a kiválasztott epizódot és beteget megtartva nyitja meg a törzsadatokat', async () => {
+  page.query.set('episodeId', 'episode-1');
+  const finish = renderWithPendingStage();
+  fireEvent.click(await screen.findByRole('button', { name: 'Szerkesztés' }));
+  await waitFor(() => expect(page.router.push).toHaveBeenCalledWith(
+    '/patients/test-patient/view?edit=1&tab=torzsadatok&episodeId=episode-1',
   ));
   finish();
   await screen.findByText('Próbastádium');

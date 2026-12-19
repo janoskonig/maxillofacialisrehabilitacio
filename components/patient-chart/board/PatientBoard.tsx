@@ -108,7 +108,7 @@ function HistoryCard({ chart, patient, reviews, facts, href }: {
       {diagnosis.bno && <span>{diagnosis.bno}</span>}{tnm && <span>{tnm}</span>}
     </div>}
     <dl>{rows.length ? rows.map(([label, text], i) => <div key={i}><dt>{label}</dt><dd>{text}</dd></div>) :
-      <div><dt>{chart.summary || 'Nincs további rögzített kórelőzmény.'}</dt></div>}</dl>
+      <div><dt>{value('Kórtörténeti összefoglaló') || chart.summary || 'Nincs további rögzített kórelőzmény.'}</dt></div>}</dl>
     <div className="mr-complaint">
       <b>{complaint || !chart.reason ? 'Jelenlegi panasz' : 'Érkezés indoka'}</b>
       <p>{complaint || chart.reason || 'Nincs rögzítve'}</p>

@@ -10,6 +10,7 @@ interface BeutaloSectionProps {
   register: UseFormRegister<Patient>;
   watch: UseFormWatch<Patient>;
   isViewOnly: boolean;
+  alwaysEditing?: boolean;
   vanBeutalo: boolean;
   onVanBeutaloChange: () => void;
   doctorOptions: Array<{ name: string; intezmeny: string | null }>;
@@ -20,12 +21,14 @@ export function BeutaloSection({
   register,
   watch,
   isViewOnly,
+  alwaysEditing = false,
   vanBeutalo,
   onVanBeutaloChange,
   doctorOptions,
   institutionOptions,
 }: BeutaloSectionProps) {
-  const [editing, setEditing] = useState(false);
+  const [sectionEditing, setEditing] = useState(false);
+  const editing = !isViewOnly && (alwaysEditing || sectionEditing);
 
   const beutaloOrvos = watch('beutaloOrvos');
   const beutaloIntezmeny = watch('beutaloIntezmeny');
@@ -43,7 +46,7 @@ export function BeutaloSection({
       missingCount={missingCount}
       editing={editing}
       onToggleEdit={() => setEditing(e => !e)}
-      isViewOnly={isViewOnly}
+      isViewOnly={isViewOnly || alwaysEditing}
     >
       {editing ? (
         <>
@@ -62,9 +65,9 @@ export function BeutaloSection({
           {vanBeutalo && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label className="form-label">Beutaló orvos</label>
+                <label htmlFor="patient-beutaloOrvos" className="form-label">Beutaló orvos</label>
                 <input
-                  {...register('beutaloOrvos')}
+                  id="patient-beutaloOrvos" {...register('beutaloOrvos')}
                   list="beutalo-orvos-options"
                   className="form-input"
                   placeholder="Beutaló orvos neve"
@@ -78,9 +81,9 @@ export function BeutaloSection({
                 </datalist>
               </div>
               <div>
-                <label className="form-label">Beutaló intézmény</label>
+                <label htmlFor="patient-beutaloIntezmeny" className="form-label">Beutaló intézmény</label>
                 <input
-                  {...register('beutaloIntezmeny')}
+                  id="patient-beutaloIntezmeny" {...register('beutaloIntezmeny')}
                   list="beutalo-intezmeny-options"
                   className="form-input"
                   placeholder="Válasszon vagy írjon be új intézményt..."
@@ -94,9 +97,9 @@ export function BeutaloSection({
                 </datalist>
               </div>
               <div className="md:col-span-2">
-                <label className="form-label">Indokolás</label>
+                <label htmlFor="patient-beutaloIndokolas" className="form-label">Indokolás</label>
                 <textarea
-                  {...register('beutaloIndokolas')}
+                  id="patient-beutaloIndokolas" {...register('beutaloIndokolas')}
                   rows={3}
                   className="form-input"
                   placeholder="Miért kapott beutalót?"

@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import type { ZodType, ZodTypeDef } from 'zod';
 import { Patient, patientQuickIntakeSchema, patientSchema } from '@/lib/types';
-import { patientFormFields } from '@/lib/patient-chart/form-scope';
+import { patientFormFields, type PatientFormScope } from '@/lib/patient-chart/form-scope';
 import { savePatient, ApiError, TimeoutError } from '@/lib/storage';
 import { logEvent } from '@/lib/event-logger';
 let Sentry: typeof import('@sentry/nextjs') | null = null;
@@ -90,7 +90,7 @@ function isRetryableError(err: any): boolean {
 // ---------------------------------------------------------------------------
 
 export interface UsePatientAutoSaveOptions {
-  saveScope?: 'profile' | 'documents';
+  saveScope?: PatientFormScope;
   pauseAutoSave?: boolean;
   patientId: string | null | undefined;
   currentPatientRef: React.MutableRefObject<Patient | null | undefined>;

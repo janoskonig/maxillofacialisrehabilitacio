@@ -18,7 +18,7 @@ import { DefectRaster } from '@/components/patient-form/DefectRaster';
 import { useToast } from '@/contexts/ToastContext';
 import { FormErrors,formInput,primaryButton,secondaryButton } from '@/components/prosthesis-lifecycle/WorkflowForm';
 
-type Props={patientId:string;episodeId:string;canEdit:boolean;states:StateEvidence[];onSaved:()=>void;onStateChange:(state:{dirty:boolean;saving:boolean})=>void};
+type Props={chartEdit?:boolean;patientId:string;episodeId:string;canEdit:boolean;states:StateEvidence[];onSaved:()=>void;onStateChange:(state:{dirty:boolean;saving:boolean})=>void};
 const steps=['Alapadatok','Anamnézis és állapot','Műtétek és jóváhagyás'];
 async function read(url:string,signal?:AbortSignal):Promise<EpisodeClinicalWorkspace>{const response=await fetch(url,{signal,cache:'no-store'});const value=await response.json();if(!response.ok)throw new Error(value.error||'Az adatfelülvizsgálat nem tölthető be.');return value;}
 
@@ -34,7 +34,7 @@ function ReviewDetails({review}:{review:EpisodeClinicalReview}){
   </div>;
 }
 
-export function EpisodeClinicalReviewPanel({patientId,episodeId,canEdit,states,onSaved,onStateChange}:Props){
+export function EpisodeClinicalReviewPanel({chartEdit=false,patientId,episodeId,canEdit,states,onSaved,onStateChange}:Props){
   const {confirm,showToast}=useToast();
   const [invalidReview,setInvalidReview]=useState(false);
   const [workspace,setWorkspace]=useState<EpisodeClinicalWorkspace|null>(null),[draft,setDraft]=useState<EpisodeClinicalContent|null>(null);
@@ -91,7 +91,7 @@ export function EpisodeClinicalReviewPanel({patientId,episodeId,canEdit,states,o
     <p>A kiválasztott vizsgálat nem található ennél a kezelésnél.</p>
     <Link href={`/patients/${patientId}/view`} className="btn-secondary mt-3 inline-flex">Vissza a kartonhoz</Link>
   </section>;
-  if('guidedContext' in workspace)return <GuidedExam key={episodeId} initial={workspace as Workspace} patientId={patientId} url={url} canEdit={canEdit} selectedId={selectedId} renderReview={r=><ReviewDetails review={r}/>} onSaved={onSaved} onStateChange={onStateChange}/>;
+  if('guidedContext' in workspace)return <GuidedExam chartEdit={chartEdit} key={episodeId} initial={workspace as Workspace} patientId={patientId} url={url} canEdit={canEdit} selectedId={selectedId} renderReview={r=><ReviewDetails review={r}/>} onSaved={onSaved} onStateChange={onStateChange}/>;
   const viewed=workspace.history.find(r=>r.id===selectedId)??workspace.current;
   const earliestDay=workspace.history.at(-1)?.effectiveOn;
   const startingReview=workspace.history.find(r=>r.effectiveOn===earliestDay);

@@ -7,6 +7,7 @@ import { Comorbidities, BloodThinners, Allergies, PortalAnswer, AlcoholCalculato
 export { Choices } from './GuideChoices';
 import { BNOAutocomplete } from '@/components/BNOAutocomplete';
 import { REASON_VALUES } from '@/lib/types/episode';
+import type { Packet } from '@/lib/episode-clinical/guide-data';
 import { labels, packYears, type Guide, type FieldMap, type Review } from '@/lib/episode-clinical/guide';
 import { useToast } from '@/contexts/ToastContext';
 
@@ -128,7 +129,13 @@ export function HistoryFields({
   reviews,
   focus,
   portalHabits,
+  chartEdit = false,
+  ancillary,
+  onAncillary,
 }: {
+  chartEdit?: boolean;
+  ancillary?: Packet['ancillary'];
+  onAncillary?: (value: Packet['ancillary']) => void;
   g: Guide;
   update: (g: Guide) => void;
   reviews: Review[];
@@ -212,17 +219,48 @@ export function HistoryFields({
     if (next.copies[k]) next.copies[k].decision = next.fields[k] ? 'changed' : 'skipped';
     update(next);
   };
+  // These are visit-specific free text fields. Derived values such as the diagnosis,
+  // TNM and radiotherapy still go through their structured guide controls.
+  function note(key: 'kortortenetiOsszefoglalo' | 'szakorvosiVelemény' | 'chemoterapiaLeiras' |
+    'veleszuletettMutetekLeirasa' | 'primerMutetLeirasa' | 'mutetIdeje' | 'nyakiBlokkdisszekcio', label: string) {
+    if (!chartEdit || !ancillary || !onAncillary) return null;
+    return (
+      <label className="block min-w-0 text-sm font-semibold">
+        {label}
+        <textarea
+          className="form-input mt-1 font-normal"
+          rows={key === 'mutetIdeje' || key === 'nyakiBlokkdisszekcio' ? 1 : 2}
+          maxLength={10000}
+          value={ancillary[key] ?? ''}
+          onChange={event => onAncillary({ ...ancillary, [key]: event.target.value || null })}
+        />
+      </label>
+    );
+  }
   function field(k: string, options?: string[], required = false, title?: string, multi = false) {
     const name = title ?? labels[k as keyof typeof labels] ?? k;
+    const multiline = chartEdit && ['complaint', 'injury', 'notes', 'cause', 'changes', 'conservativeNote'].includes(k);
+    const grouped = !chartEdit || (!!options && !multiline);
     return (
-      <div key={k} id={'guide-' + k} role="group" aria-label={name} className="space-y-2 scroll-mt-32">
+      <div key={k} id={'guide-' + k} role={grouped ? 'group' : undefined}
+        aria-label={grouped ? name : undefined} className="space-y-2 scroll-mt-32">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="text-sm font-semibold" htmlFor={'input-' + k}>
             {name}
             {required && <span className="text-teal-700"> *</span>}
           </label>
         </div>
-        {options ? (
+        {multiline ? (
+          <textarea
+            id={'input-' + k}
+            className="form-input"
+            rows={2}
+            maxLength={10000}
+            aria-label={name}
+            value={f[k] ?? ''}
+            onChange={(e) => void set(k, e.target.value)}
+          />
+        ) : options ? (
           <Choices
             options={options}
             multi={multi}
@@ -268,7 +306,7 @@ export function HistoryFields({
               <legend className="px-1 text-sm font-bold">
                 {i + 1}. {rowLabels[k]}
               </legend>
-              {columns[k].map(([key, title, opts, multi]) => (
+              {columns[k].filter(([key]) => !chartEdit || key !== 'source').map(([key, title, opts, multi]) => (
                 <div key={key} className={opts ? 'space-y-1 sm:col-span-2' : ''}>
                   {opts ? (
                     <>
@@ -317,6 +355,13 @@ export function HistoryFields({
     );
   }
   const active = (i: number) =>
+    (chartEdit && [
+      false,
+      !!(ancillary?.veleszuletettMutetekLeirasa || f.otherDefect || f.syndromeName),
+      !!(ancillary?.chemoterapiaLeiras || ancillary?.primerMutetLeirasa || ancillary?.mutetIdeje ||
+        ancillary?.nyakiBlokkdisszekcio || f.chemo || f.newRadiation || f.newOperation || g.rows.radiation?.length),
+      !!(f.state || f.onset || f.mronjDate || f.stage || f.trigger || f.conservative || f.conservativeNote),
+    ][i]) ||
     [
       !!(f.injury || f.cause || f.accident || g.rows.accidents?.length),
       !!(f.defects || f.syndrome),
@@ -357,6 +402,8 @@ export function HistoryFields({
     (i === 1 && ['syndrome', 'defects'].includes(focus)) ||
     (i === 3 &&
       ['indication', 'onset', 'trigger', 'mronjDrugs', 'state', 'jaw', 'drugClass', 'stage'].includes(focus));
+  const extras = REASON_VALUES.filter((x, i) => chartEdit ? !active(i) : x !== g.reason);
+  const ExtraSection = chartEdit ? 'section' : 'details';
   const full = g.kind === 'full',
     smokes = ['Dohányzik', 'Leszokott'].includes(f.smoker),
     sum = packYears(g.smoking);
@@ -386,7 +433,7 @@ export function HistoryFields({
         </div>
       )}
       <div id="guide-reason" className="space-y-2">
-        <div className="text-sm font-semibold">Kezelés indoka {full && ' *'}</div>
+        <div className="text-sm font-semibold">{chartEdit ? 'Kezelésre érkezés indoka' : 'Kezelés indoka'} {full && ' *'}</div>
         <Choices
           options={REASON_VALUES}
           value={g.reason}
@@ -397,25 +444,34 @@ export function HistoryFields({
         />
       </div>
       {field('complaint', undefined, full)}
-      {field('diagnosis', undefined, full)}
-      <div id="guide-bno">
-        <label className="text-sm font-semibold" htmlFor="guide-code">
-          BNO-kód keresése
-        </label>
-        <BNOAutocomplete
-          id="guide-code"
-          value={f.bno ?? ''}
-          onChange={(code, name) =>
-            change({ fields: { ...f, bno: code, ...(name && !f.diagnosis ? { diagnosis: name } : {}) } })
-          }
-        />
+      <div className={chartEdit ? 'grid gap-4 md:grid-cols-2' : 'space-y-5'}>
+        {field('diagnosis', undefined, full)}
+        <div id="guide-bno">
+          <label className="text-sm font-semibold" htmlFor="guide-code">
+            BNO-kód keresése
+          </label>
+          <BNOAutocomplete
+            id="guide-code"
+            value={f.bno ?? ''}
+            onChange={(code, name) =>
+              change({ fields: { ...f, bno: code, ...(name && !f.diagnosis ? { diagnosis: name } : {}) } })
+            }
+          />
+        </div>
       </div>
+      {chartEdit && <div className="grid gap-4 md:grid-cols-2">
+        {note('kortortenetiOsszefoglalo', 'Kórtörténeti összefoglaló')}
+        {note('szakorvosiVelemény', 'Szakorvosi vélemény')}
+      </div>}
+      {chartEdit && <h4 className="border-t pt-4 font-bold">Általános anamnézis</h4>}
       <Comorbidities g={g} update={update} />
       {field('anticoagulant', yes, full, 'Szed vérhígítót?')}
-      {f.anticoagulant === 'Igen' && <BloodThinners g={g} update={update} />}
+      {(f.anticoagulant === 'Igen' || (chartEdit && !!(f.drug || g.rows.bloodThinners?.length))) && (
+        <BloodThinners g={g} update={update} />
+      )}
       <PortalAnswer submission={portalHabits?.[0]} field="dohanyzasSzam" />
       {field('smoker', ['Soha nem dohányzott', 'Leszokott', 'Dohányzik', unknown, refused])}
-      {smokes && (
+      {(smokes || (chartEdit && !!g.smoking.length)) && (
         <div className="space-y-3 rounded-xl bg-slate-50 p-3 dark:bg-slate-900">
           {g.smoking.map((x, i) => (
             <div key={x.id} className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
@@ -464,10 +520,12 @@ export function HistoryFields({
           {f.smoker === 'Leszokott' && field('quit')}
         </div>
       )}
-      <details>
-        <summary className="cursor-pointer text-sm">Egyéb dohánytermékek</summary>
-        {field('otherTobacco')}
-      </details>
+      {chartEdit ? field('otherTobacco') : (
+        <details>
+          <summary className="cursor-pointer text-sm">Egyéb dohánytermékek</summary>
+          {field('otherTobacco')}
+        </details>
+      )}
       <PortalAnswer submission={portalHabits?.[0]} field="alkoholfogyasztas" />
       {field('alcohol', [
         'Soha',
@@ -478,9 +536,9 @@ export function HistoryFields({
         unknown,
         refused,
       ])}
-      {['Alkalmanként', 'Hetente', 'Naponta'].includes(f.alcohol) && (
+      {(['Alkalmanként', 'Hetente', 'Naponta'].includes(f.alcohol) || (chartEdit && !!g.rows.drinks?.length)) && (
         <>
-          <AlcoholCalculator g={g} update={update} />
+          <AlcoholCalculator g={g} update={update} chartEdit={chartEdit} />
           {field('amount', ['1–2', '3–4', '5–6', '7–9', '10+'])}
           <p className="text-xs text-slate-500">
             Egy egység 10 g alkohol, közelítőleg 1 dl bor, 2,5 dl sör vagy 3 cl tömény ital.
@@ -501,16 +559,30 @@ export function HistoryFields({
       {active(1) && (
         <div className="space-y-4 border-t pt-4">
           <h4 className="font-bold">Veleszületett eltérések</h4>
-          {field('defects', congenital, full && g.reason === REASON_VALUES[1], undefined, true)}
-          {f.defects?.includes('Egyéb') && field('otherDefect', undefined, true)}
+          {field('defects', chartEdit ? Array.from(new Set([...congenital, ...(f.defects?.split(' · ').filter(Boolean) ?? [])])) : congenital,
+            full && g.reason === REASON_VALUES[1], undefined, true)}
+          {(f.defects?.includes('Egyéb') || (chartEdit && f.otherDefect)) && field('otherDefect', undefined, true)}
           {field('side', side)}
           {field('syndrome', [...yes, 'Gyanú'])}
-          {['Igen', 'Gyanú'].includes(f.syndrome) && field('syndromeName')}
+          {(['Igen', 'Gyanú'].includes(f.syndrome) || (chartEdit && f.syndromeName)) && field('syndromeName')}
           {f.defects?.includes('Fogcsírahiány') && <p>A foghelyek a fogábrán jelölhetők.</p>}
+          {note('veleszuletettMutetekLeirasa', 'Műtétek leírása, legutolsó beavatkozás')}
         </div>
       )}
       {active(2) && (
-        <OncologyFields g={g} update={update} reviews={reviews} field={field} collection={collection} />
+        <>
+          <OncologyFields g={g} update={update} reviews={reviews} field={field} collection={collection} chartEdit={chartEdit} />
+          {chartEdit && (ancillary?.primerMutetLeirasa || ancillary?.mutetIdeje || ancillary?.nyakiBlokkdisszekcio) && (
+            <div className="space-y-3">
+              {note('primerMutetLeirasa', 'Korábbi primer műtét leírása')}
+              <div className="grid gap-4 md:grid-cols-2">
+                {note('mutetIdeje', 'Korábbi műtét ideje')}
+                {note('nyakiBlokkdisszekcio', 'Korábbi nyaki blokkdisszekció')}
+              </div>
+            </div>
+          )}
+          {(f.chemo === 'Igen' || !!ancillary?.chemoterapiaLeiras) && note('chemoterapiaLeiras', 'Kemoterápia leírása')}
+        </>
       )}
       {active(3) && (
         <div className="space-y-4 border-t pt-4">
@@ -542,16 +614,18 @@ export function HistoryFields({
           ])}
           {field('state', ['Aktív', 'Gyógyult', 'Recidíva', unknown])}
           {field('conservative', yes)}
-          {f.conservative === 'Igen' &&
+          {(f.conservative === 'Igen' || (chartEdit && f.conservativeNote)) &&
             field('conservativeNote', undefined, false, 'Konzervatív kezelés leírása')}
         </div>
       )}
+      {chartEdit && <h4 className="border-t pt-4 font-bold">Műtéti előzmények</h4>}
       {field('surgery', yes, false, active(2) ? 'Egyéb korábbi műtét' : undefined)}
       {collection('surgeries')}
-      <details className="rounded-xl border p-3">
-        <summary className="cursor-pointer font-semibold">További előzmények</summary>
+      {extras.length > 0 && <ExtraSection className="rounded-xl border p-3">
+        {chartEdit ? <h4 className="font-semibold">További előzmények</h4> :
+          <summary className="cursor-pointer font-semibold">További előzmények</summary>}
         <div className="mt-2 flex flex-wrap gap-2">
-          {REASON_VALUES.filter((x) => x !== g.reason).map((x) => (
+          {extras.map((x) => (
             <button
               type="button"
               className="rounded-lg border px-3 py-2 text-sm"
@@ -562,7 +636,7 @@ export function HistoryFields({
             </button>
           ))}
         </div>
-      </details>
+      </ExtraSection>}
     </div>
   );
 }

@@ -49,6 +49,7 @@ export function ToothEditor({
   onChange,
   touch = false,
   showBase = true,
+  unrecorded = false,
   disabled = false,
 }: {
   fdi: number | string;
@@ -56,6 +57,7 @@ export function ToothEditor({
   onChange: (patch: Partial<ToothConditions>) => void;
   touch?: boolean;
   showBase?: boolean;
+  unrecorded?: boolean;
   disabled?: boolean;
 }) {
   return (
@@ -63,7 +65,7 @@ export function ToothEditor({
       {showBase&&<div>
       <div className="text-xs text-gray-500 dark:text-gray-400 mb-1">Saját fog állapota</div>
       <div className="mb-3">
-        <BaseChips value={conditions.base} onPick={(b) => onChange({ base: b })} touch={touch} />
+        <BaseChips value={unrecorded ? null : conditions.base} onPick={(b) => onChange({ base: b })} touch={touch} />
         {!NATURAL_TOOTH_BASE_OPTIONS.includes(conditions.base)&&<p className="mt-2 text-xs text-amber-700 dark:text-amber-300">Korábbi összetett jelölés: {BASE_LABELS[conditions.base]}. Ez megmarad; a részletes elemeket külön adhatod meg.</p>}
       </div>
       </div>}
