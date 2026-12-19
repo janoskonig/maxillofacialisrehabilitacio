@@ -4,7 +4,7 @@ import { ArrowUpRight } from 'lucide-react';
 import Link from 'next/link';
 import { RemoteDataState } from '@/components/ui/RemoteDataState';
 import { useRemoteData } from '@/hooks/useRemoteData';
-import { episodeOhipHref } from '@/lib/episode-overview';
+import { patientPanelHref } from '@/lib/patient-navigation';
 import type { ChartEpisode, PatientChart } from '@/lib/patient-chart/model';
 import { OHIP14_TIMEPOINTS, type OHIP14Timepoint } from '@/lib/types/ohip14';
 import './outcomes.css';
@@ -139,7 +139,7 @@ function EpisodeScores({ patientId, episode, number, current }: {
   if (summary && !points.length) return null;
   return (
     <div className={`mro-group${current ? ' mro-active' : ''}`} style={{ flexGrow: points.length || 1, flexBasis: 25 + points.length * 52 }}>
-      <Link prefetch={false} href={episodeOhipHref(patientId, id)}>{label}</Link>
+      <Link prefetch={false} href={patientPanelHref(patientId, 'exam', { episodeId: id }, 'section-ohip14')}>{label}</Link>
       <RemoteDataState label="Az OHIP-14 eredmények" status={status === 'success' && !summary ? 'error' : status} onRetry={retry}>
         <OhipGraph label={label} points={points} />
       </RemoteDataState>
@@ -150,22 +150,21 @@ function EpisodeScores({ patientId, episode, number, current }: {
 export function Outcomes({ chart, episodeId }: { chart: PatientChart; episodeId?: string | null }) {
   const { patientId, episodes } = chart;
   const selected = episodes.find(e => e.id === episodeId)?.id;
-  const params = new URLSearchParams({ view: 'prostheses' });
-  if (selected) params.set('episodeId', selected);
+
   const chronological = episodes.length ? [...episodes].sort((a, b) => a.openedOn.localeCompare(b.openedOn)) : [null];
   return (
     <>
       <section className="mr-card">
         <div className="mr-card-head">
           <h2>Fogpótlások</h2>
-          <Link className="mr-arrow" prefetch={false} href={`/patients/${patientId}/stages?${params}#fogpotlasok`} aria-label="Fogpótlások megnyitása"><ArrowUpRight size={20} /></Link>
+          <Link className="mr-arrow" prefetch={false} href={patientPanelHref(patientId,'care',{episodeId:selected,view:'prostheses'},'fogpotlasok')} aria-label="Fogpótlások megnyitása"><ArrowUpRight size={20} /></Link>
         </div>
         <Prostheses patientId={patientId} />
       </section>
       <section className="mr-card">
         <div className="mr-card-head">
           <h2>OHIP-14 · Életminőség</h2>
-          <Link className="mr-arrow" prefetch={false} href={episodeOhipHref(patientId, selected)} aria-label="OHIP-14 megnyitása"><ArrowUpRight size={20} /></Link>
+          <Link className="mr-arrow" prefetch={false} href={patientPanelHref(patientId, 'exam', { episodeId: selected }, 'section-ohip14')} aria-label="OHIP-14 megnyitása"><ArrowUpRight size={20} /></Link>
         </div>
         <div className="mro-groups">
           {chronological.map((episode, i) => (

@@ -1231,13 +1231,7 @@ export function PatientForm({
           'max-md:pb-[calc(12rem+env(safe-area-inset-bottom,0px))] md:pb-40'
       }`}
     >
-      {saveScope ? <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        {saveScope==='documents' && <h2 className="text-xl font-semibold">Dokumentumok</h2>}
-        {patient?.id && userRole!=='technikus' && <Link href={`/patients/${patient.id}/history`}
-          className="ml-auto inline-flex min-h-[44px] items-center gap-2 text-sm font-medium text-teal-800 hover:underline dark:text-teal-200">
-          <History aria-hidden size={16}/>Életút
-        </Link>}
-      </div> : !minimalNewPatient && <div className="flex justify-between items-center mb-6">
+      {!saveScope && !minimalNewPatient && <div className="flex justify-between items-center mb-6">
         <div className="flex items-center gap-4">
           <h3 className="text-2xl font-bold text-gray-900 dark:text-gray-100">
             {isViewOnly ? 'Beteg megtekintése' : patient ? 'Beteg szerkesztése' : 'Új beteg'}

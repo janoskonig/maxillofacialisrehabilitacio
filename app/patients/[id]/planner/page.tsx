@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { CalendarDays, ChevronRight, Users, ClipboardList, CreditCard, CalendarClock } from 'lucide-react';
 import { getCurrentUser, type AuthUser } from '@/lib/auth';
-import { episodeOverviewHref } from '@/lib/episode-overview';
+import { patientPanelHref } from '@/lib/patient-navigation';
 import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import type { Patient, PatientEpisode } from '@/lib/types';
 import { useRemoteData } from '@/hooks/useRemoteData';
@@ -98,7 +98,9 @@ function ChartPlan({ patientId: id, patient, user, episodes, selected, searchPar
   const router = useRouter();
   const episode = selected?.status === 'open' && !patient.halalDatum ? selected : undefined;
   const open = episodes.filter(ep => ep.status === 'open');
-  const workspace = episodeOverviewHref(id, selected?.id);
+  const workspace = patientPanelHref(id, 'episodes', {
+    episodeId: selected?.id, appointmentId: selected && searchParams.appointmentId,
+  });
   const { action, section, recallTaskId, statusAppointmentId } = searchParams;
   const historyEntry = searchParams.appointments === '1' || !!statusAppointmentId || !!recallTaskId;
   const [history, setHistory] = useState(historyEntry);

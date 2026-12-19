@@ -41,7 +41,7 @@ const slots = [
   { id: 'later', startTime: '2027-01-25T13:00:00Z', durationMinutes: 60 },
 ].map(slot => ({ ...slot, dentistUserId: providerId, dentistName: upper.assignedProviderName, slotPurpose: 'work' }));
 
-type Search = { section?: string; appointments?: string; statusAppointmentId?: string; slotId?: string; episodeId?: string; appointmentId?: string; workPhaseId?: string; stepCode?: string; pool?: string };
+type Search = { action?: string; section?: string; appointments?: string; statusAppointmentId?: string; slotId?: string; episodeId?: string; appointmentId?: string; workPhaseId?: string; stepCode?: string; pool?: string };
 const plan = () => within(screen.getByRole('region', { name: 'Kezelési terv' }));
 const selectedVisit = () => plan().getByRole('button', { name: /Vázpróba/, pressed: true });
 const openDentition = () => act(async () => {
@@ -166,7 +166,11 @@ describe('Patient planner page', () => {
     expect(screen.getByRole('banner')).toHaveTextContent('Betegkarton · Teszt Anna');
     const tabs = within(screen.getByRole('navigation', { name: 'Betegkarton fülei' }));
     expect(tabs.getByRole('link', { current: 'page' })).toHaveAttribute('href', '/patients/patient/planner?episodeId=upper');
-    expect(tabs.getByRole('link', { name: /Kezelések/ })).toHaveAttribute('href', '/patients/patient/episodes?episodeId=upper');
+    expect(tabs.getByRole('link', { current: 'page' })).toHaveAccessibleName('Kezelési terv és időpont');
+    expect(tabs.getAllByRole('link')).toHaveLength(4);
+    expect(tabs.getByRole('link', { name: 'Alapadatok' })).toHaveAttribute('href', '/patients/patient/view?episodeId=upper');
+    expect(tabs.getByRole('link', { name: 'Anamnézis és vizsgálat' })).toHaveAttribute('href', '/patients/patient/view?panel=exam&episodeId=upper');
+    expect(tabs.getByRole('link', { name: 'Dokumentumok' })).toHaveAttribute('href', '/patients/patient/view?panel=documents&episodeId=upper');
     fireEvent.click(screen.getByRole('button', { name: 'Összes időpont és előzmény' }));
     expect(await screen.findByRole('combobox', { name: 'Időpontok kezelései' })).toHaveValue('current');
     fireEvent.click(screen.getByRole('button', { name: 'Vissza a tervhez' }));
@@ -190,7 +194,7 @@ describe('Patient planner page', () => {
     expect(screen.getByRole('button', { name: '26 · Gyökércsúcsi elváltozás' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '45 · Implantátum' })).toBeInTheDocument();
     expect(screen.getByText(/Helye ellenőrzendő/)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Betegvizsgálat' })).toHaveAttribute('href', '/patients/patient/episodes?episodeId=upper&newReview=1#adatfelulvizsgalat');
+    expect(screen.getByRole('link', { name: 'Betegvizsgálat' })).toHaveAttribute('href', '/patients/patient/view?panel=exam&episodeId=upper&newReview=1#adatfelulvizsgalat');
     fireEvent.click(screen.getByRole('button', { name: 'Vissza' }));
     fireEvent.click(plan().getByRole('button', { name: /Vázpróba.*60 perc/, pressed: false }));
     expect(selectedVisit()).toHaveTextContent('60 perc');
@@ -202,9 +206,11 @@ describe('Patient planner page', () => {
 
   it('retains a verified appointment when going back to the episode', async () => {
     await setup({ search: { episodeId: 'upper', appointmentId: 'linked' } });
-    expect(screen.getByRole('link', { name: 'Kezelések' })).toHaveAttribute('href', '/patients/patient/episodes?episodeId=upper&appointmentId=linked');
+    const tabs = within(screen.getByRole('navigation', { name: 'Betegkarton fülei' }));
+    expect(tabs.getByRole('link', { name: 'Anamnézis és vizsgálat' })).toHaveAttribute('href', '/patients/patient/view?panel=exam&episodeId=upper&appointmentId=linked');
+    expect(tabs.getByRole('link', { current: 'page' })).toHaveAttribute('href', '/patients/patient/planner?episodeId=upper&appointmentId=linked');
     await openDentition();
-    expect(screen.getByRole('link', {name:'Betegvizsgálat'})).toHaveAttribute('href','/patients/patient/episodes?episodeId=upper&appointmentId=linked&newReview=1#adatfelulvizsgalat');
+    expect(screen.getByRole('link', {name:'Betegvizsgálat'})).toHaveAttribute('href','/patients/patient/view?panel=exam&episodeId=upper&appointmentId=linked&newReview=1#adatfelulvizsgalat');
     fireEvent.click(screen.getByRole('button', { name: 'Vissza' }));
     expectReadOnly();
   });
@@ -259,8 +265,21 @@ describe('Patient planner page', () => {
 
   it('opens the patient chart to start a treatment when no episode is active', async () => {
     const { calls } = await setup({ episodes: [] });
-    expect(screen.getByRole('link', { name: 'Kezelések megnyitása' })).toHaveAttribute('href', '/patients/patient/episodes');
+    expect(screen.getByRole('link', { name: 'Kezelések megnyitása' })).toHaveAttribute('href', '/patients/patient/view?panel=episodes');
     expect(calls).toHaveLength(2);
+  });
+
+  it('returns to the closed episode with the verified appointment', async () => {
+    await setup({ episodes: [{ ...upper, status: 'closed' }], search: { episodeId: 'upper', appointmentId: 'linked' } });
+    expect(screen.getByRole('link', { name: 'Kezelések megnyitása' })).toHaveAttribute(
+      'href', '/patients/patient/view?panel=episodes&episodeId=upper&appointmentId=linked',
+    );
+  });
+
+  it('closes a standalone device form into the chart’s episode panel', async () => {
+    await setup({ episodes: [], search: { action: 'repair' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Vissza a kezeléstervezőhöz' }));
+    expect(mocks.router.replace).toHaveBeenCalledWith('/patients/patient/view?panel=episodes');
   });
 
   it('keeps the booking workflow closed after death even with an open episode', async () => {

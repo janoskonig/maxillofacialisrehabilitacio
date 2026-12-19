@@ -5,7 +5,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { AftercareWorkspace, Prosthesis } from '@/lib/aftercare/model';
 import type { TimelineEpisode } from '@/components/TreatmentPlanGantt/types';
 import { careWorkspace, prosthesis, timelineEpisode, timelineStep } from '../fixtures/treatment-workspace';
-import PatientStagesPage from '@/app/patients/[id]/stages/page';
+import { TreatmentCareWorkspace } from '@/components/patient-chart/TreatmentCareWorkspace';
+import { patientSchema } from '@/lib/types/patient';
 
 const mocks = vi.hoisted(() => ({ router: { push: vi.fn(),replace:vi.fn() }, toast: vi.fn(), confirm: vi.fn(), user: vi.fn(), timeline: [] as TimelineEpisode[] }));
 vi.mock('next/navigation', () => ({ useRouter: () => mocks.router, useParams: () => ({ id: 'patient' }),useSearchParams:()=>new URLSearchParams(window.location.search) }));
@@ -44,10 +45,10 @@ vi.mock('@/components/EpisodeProviderControl', () => ({ EpisodeProviderControl: 
 vi.mock('@/components/EpisodeObstaclesPanel', () => ({ EpisodeObstaclesPanel: ({ episodeId }: { episodeId: string }) => <div data-testid="obstacles">{episodeId}</div> }));
 vi.mock('@/components/ConditionalAppointmentOffers', () => ({ ConditionalAppointmentOffers: () => <div /> }));
 
-async function setup({ deceased = false, stage = 'STAGE_5', prostheses = [], pendingWork = false, appointments = [], episodes = [
+async function setup({ embedded = false, deceased = false, stage = 'STAGE_5', prostheses = [], pendingWork = false, appointments = [], episodes = [
   { id: 'upper', caseTitle: 'Felső fogpótlás', status: 'open', reason:'MRONJ' },
   { id: 'lower', caseTitle: 'Alsó fogpótlás', status: 'open' },
-] }: { deceased?: boolean; stage?: string; prostheses?: Prosthesis[]; pendingWork?: boolean; appointments?: AftercareWorkspace['appointments']; episodes?: Array<{ id: string; caseTitle: string; status: string; reason?:string }> } = {}) {
+] }: { embedded?: boolean; deceased?: boolean; stage?: string; prostheses?: Prosthesis[]; pendingWork?: boolean; appointments?: AftercareWorkspace['appointments']; episodes?: Array<{ id: string; caseTitle: string; status: string; reason?:string }> } = {}) {
   if(window.location.pathname==='/'&&!window.location.search&&episodes.some(e=>e.id==='upper')){
     window.history.replaceState(null,'','/?episodeId=upper'+window.location.hash);
   }
@@ -61,7 +62,12 @@ async function setup({ deceased = false, stage = 'STAGE_5', prostheses = [], pen
         : { patient: { id: 'patient', nev: 'Tesztbeteg', halalDatum: deceased ? '2026-10-01' : null } };
     return { ok: true, json: async () => data } as Response;
   }));
-  await act(async () => { render(<PatientStagesPage />); });
+  await act(async () => {
+    render(embedded ? <TreatmentCareWorkspace embedded
+      user={{ id: 'user', email: 'tester@example.test', role: 'admin' }}
+      patient={patientSchema.parse({ id: 'patient', nev: 'Tesztbeteg', halalDatum: deceased ? '2026-10-01' : null })}
+    /> : <TreatmentCareWorkspace />);
+  });
 }
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); window.history.replaceState(null, '', '/'); });
@@ -305,4 +311,82 @@ it('limits the appointment drawer to read-only history after care closes on deat
   await setup({ deceased: true });
   expect(await screen.findByTestId('appointments')).toHaveAttribute('data-can-plan','false');
   expect(screen.queryByRole('button', { name: 'Kontroll és visszarendelés' })).not.toBeInTheDocument();
+});
+
+describe('Treatment care embedded in the patient record', () => {
+  function lastCareLink() {
+    const [href, options] = mocks.router.replace.mock.lastCall!;
+    const link = new URL(href, window.location.href);
+    expect(options).toEqual({ scroll: false });
+    expect(link.pathname).toBe('/patients/patient/view');
+    expect(link.searchParams.get('panel')).toBe('care');
+    return link;
+  }
+
+  it('uses the chart identity, omits the second shell and links to the selected episode and examination', async () => {
+    window.history.replaceState(null, '', '/patients/patient/view?panel=care&episodeId=upper#fogpotlasok');
+    await setup({ embedded: true, stage: 'STAGE_2' });
+    expect(screen.getByTestId('prostheses')).toHaveTextContent('upper:');
+    expect(screen.queryByRole('main')).toBeNull();
+    expect(screen.queryByText('Betegfejléc')).toBeNull();
+    expect(screen.queryByText('Fülek')).toBeNull();
+    expect(mocks.user).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalledWith('/api/patients/patient', expect.anything());
+    for (const part of ['aftercare', 'episodes', 'stages']) {
+      expect(fetch).toHaveBeenCalledWith('/api/patients/patient/' + part, expect.anything());
+    }
+    expect(screen.getByRole('link', { name: 'Kezelés összefoglalója' })).toHaveAttribute('href', '/patients/patient/view?panel=episodes&episodeId=upper');
+    expect(screen.getByRole('link', { name: 'Anamnézis és vizsgálati adatok' })).toHaveAttribute('href', '/patients/patient/view?panel=exam&episodeId=upper');
+  });
+
+  it('guards a draft before changing the work view inside the chart', async () => {
+    window.history.replaceState(null, '', '/patients/patient/view?panel=care&episodeId=upper&view=prostheses');
+    await setup({ embedded: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Nem mentett fogpótlás' }));
+    mocks.confirm.mockResolvedValueOnce(false);
+    const change = () => fireEvent.click(screen.getByRole('button', { name: 'Gondozás / igazítás' }));
+    await act(async () => { change(); });
+    expect(mocks.confirm).toHaveBeenCalledTimes(1);
+    expect(mocks.router.replace).not.toHaveBeenCalled();
+    expect(screen.getByTestId('prostheses')).toBeInTheDocument();
+    await act(async () => { change(); });
+    const link = lastCareLink();
+    expect(link.searchParams.get('episodeId')).toBe('upper');
+    expect(link.searchParams.get('view')).toBe('aftercare');
+    expect(link.hash).toBe('#gondozas');
+    expect(screen.getByTestId('aftercare')).toHaveTextContent('upper:');
+  });
+
+  it('keeps the original visit in the chart and drops the visit when the user changes episode', async () => {
+    window.history.replaceState(null, '', '/patients/patient/view?panel=care&episodeId=upper&view=prostheses');
+    await setup({ embedded: true, appointments: [
+      { id: 'legacy-visit', episodeId: 'lower', startTime: '2026-10-01T10:00:00Z', occurredOn: '2026-10-01', appointmentStatus: 'completed', clinician: 'Doctor' },
+    ] });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Korábbi vizit megnyitása' })); });
+    expect(screen.getByTestId('aftercare')).toHaveTextContent('lower:legacy-visit');
+    const visit = lastCareLink();
+    expect(visit.searchParams.get('episodeId')).toBe('lower');
+    expect(visit.searchParams.get('appointmentId')).toBe('legacy-visit');
+    expect(visit.searchParams.get('view')).toBe('aftercare');
+    expect(visit.hash).toBe('#gondozas');
+    await act(async () => { fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'), { target: { value: 'upper' } }); });
+    const next = lastCareLink();
+    expect(next.searchParams.get('appointmentId')).toBeNull();
+    expect(next.searchParams.get('episodeId')).toBe('upper');
+    expect(next.searchParams.get('view')).toBe('aftercare');
+    expect(next.hash).toBe('#gondozas');
+    expect(screen.getByTestId('aftercare')).toHaveTextContent('upper:');
+  });
+
+  it.each([
+    { id: 'another-patient', role: 'admin', restrictedView: false },
+    { id: 'patient', role: 'technikus', restrictedView: false },
+    { id: 'patient', role: 'beutalo_orvos', restrictedView: true },
+  ] as const)('blocks care requests for a mismatched patient or unauthorized chart ($role)', ({ id, role, restrictedView }) => {
+    vi.stubGlobal('fetch', vi.fn());
+    render(<TreatmentCareWorkspace embedded user={{ email: 'tester@example.test', role, restrictedView }} patient={patientSchema.parse({ id })} />);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(mocks.user).not.toHaveBeenCalled();
+  });
 });

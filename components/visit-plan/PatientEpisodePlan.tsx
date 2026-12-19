@@ -3,7 +3,7 @@
 import { useCallback, useState } from 'react';
 import { useRemoteData } from '@/hooks/useRemoteData';
 import type { EpisodeTreatmentPlanRecord } from '@/lib/episode-treatment-plan';
-import { newReviewHref } from '@/lib/episode-overview';
+import { patientPanelHref } from '@/lib/patient-navigation';
 import type { Patient, PatientEpisode } from '@/lib/types';
 import { FlowLoader } from './planner/flow/FlowWorkspace';
 import { loadEpisodePlan } from './planner/flow/clinic';
@@ -89,7 +89,7 @@ function PatientFlow({ canWrite, canEditScope, patientId, patient, episode, work
       recordedOn: latest?.occurred_on,
       loading,
       retry: !loading && (!plan || (latest && !latest.layers)) ? retry : undefined,
-      chartHref: newReviewHref(patientId, id, appointmentId),
+      chartHref: patientPanelHref(patientId, 'exam', { episodeId: id, appointmentId, newReview: '1' }, 'adatfelulvizsgalat'),
     }} />
   </>;
 }

@@ -6,7 +6,8 @@ import { useCallback,useEffect,useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight,CalendarDays,Plus } from 'lucide-react';
-import { getCurrentUser } from '@/lib/auth';
+import { getCurrentUser, type AuthUser } from '@/lib/auth';
+import { patientPanelHref } from '@/lib/patient-navigation';
 import type { Patient,PatientEpisode } from '@/lib/types';
 import { repairStatus } from '@/lib/prosthesis-lifecycle/closure';
 import type { ClinicalWorkspace } from '@/lib/prosthesis-lifecycle/service';
@@ -14,7 +15,7 @@ import type { EpisodeTreatmentPlanRecord } from '@/lib/episode-treatment-plan';
 import { episodeDevices,episodeOverviewHref,episodeAnamnesisHref,EPISODE_TRIGGER_LABELS,resolveTreatment,type EpisodeContext } from '@/lib/episode-overview';
 import { financingAt,financingSummary,formatFinancingAmount } from '@/lib/episode-financing/model';
 import { budapestToday } from '@/lib/aftercare/model';
-import { useUnsavedNavigation } from '@/hooks/useUnsavedNavigation';
+import { canNavigateAway, useUnsavedNavigation } from '@/hooks/useUnsavedNavigation';
 import { useToast } from '@/contexts/ToastContext';
 import { PatientHeaderBar } from '@/components/PatientHeaderBar';
 import { PatientTabsNav } from '@/components/PatientTabsNav';
@@ -36,11 +37,32 @@ const idle={dirty:false,saving:false};
 const statusLabel:Record<string,string>={open:'Folyamatban',closed:'Lezárt',paused:'Szünetel'};
 const day=(value:string)=>new Intl.DateTimeFormat('hu-HU',{timeZone:'Europe/Budapest',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value));
 
-export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppointmentId,initiallyEditing=false,initiallyCreating=false,section='episode'}:{patientId:string;initialEpisodeId?:string;initialAppointmentId?:string;initiallyEditing?:boolean;initiallyCreating?:boolean;section?:'episode'|'anamnesis'}){
+type WorkspaceProps = {
+  patientId: string;
+  initialEpisodeId?: string;
+  initialAppointmentId?: string;
+  initiallyEditing?: boolean;
+  initiallyCreating?: boolean;
+  section?: 'episode' | 'anamnesis';
+  embedded?: boolean;
+  patient?: Patient;
+  user?: AuthUser;
+};
+
+export function PatientEpisodeWorkspace({
+  patientId, initialEpisodeId, initialAppointmentId, initiallyEditing=false, initiallyCreating=false,
+  section='episode', embedded=false, patient: chartPatient, user: chartUser,
+}: WorkspaceProps){
   const anamnesis=section==='anamnesis';
+  const panel=anamnesis?'exam':'episodes';
+  const suppliedPatient=embedded&&chartPatient?.id===patientId?chartPatient:undefined;
+  const hasPatient=!!suppliedPatient;
+  const suppliedRole=embedded?chartUser?.role:undefined;
+  const restricted=embedded&&chartUser?.restrictedView;
   const router=useRouter(),{confirm,showToast}=useToast();
   const [headerRevision, setHeaderRevision] = useState(0);
-  const [patient,setPatient]=useState<Patient|null>(null),[episodes,setEpisodes]=useState<PatientEpisode[]>([]),[data,setData]=useState<ClinicalWorkspace|null>(null),[role,setRole]=useState('');
+  const [profile,setProfile]=useState<Patient|null>(null),[episodes,setEpisodes]=useState<PatientEpisode[]>([]),[data,setData]=useState<ClinicalWorkspace|null>(null),[role,setRole]=useState('');
+  const patient=suppliedPatient??profile;
   const [selected,setSelected]=useState<string|null>(initialEpisodeId??null),[loading,setLoading]=useState(true),[error,setError]=useState('');
   const [creating,setCreating]=useState(initiallyCreating),[clinicalAction,setClinicalAction]=useState<'status'|'repair_result'>('status'),[registering,setRegistering]=useState(false),[registrationDirty,setRegistrationDirty]=useState(false),[registrationSaving,setRegistrationSaving]=useState(false),[planRefresh,setPlanRefresh]=useState(0);
   const [creationState,setCreationState]=useState(idle),[contextState,setContextState]=useState(idle),[clinicalState,setClinicalState]=useState(idle),[records,setRecords]=useState<Record<string,EpisodeTreatmentPlanRecord>>({});
@@ -51,6 +73,16 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
   const saving=closureState.saving||creationState.saving||contextState.saving||clinicalState.saving||registrationSaving;
   const canEdit=role==='admin'||role==='fogpótlástanász';
   const [appointmentId,setAppointmentId]=useState(initialAppointmentId);
+  const [firstDismissed,setFirstDismissed]=useState(false);
+  const [createdEpisodeId,setCreatedEpisodeId]=useState<string>();
+  // Explicit links belong to the guided viewer. Its appointment/date selection
+  // must not be replaced by a correction of the latest examination.
+  const [linkedExam]=useState(()=>{
+    if(!embedded||typeof window==='undefined')return false;
+    const query=new URLSearchParams(window.location.search);
+    return !!query.get('clinicalReviewId')||query.get('newReview')==='1'||!!query.get('timepoint')||
+      !!query.get('appointmentId')||window.location.hash==='#section-ohip14';
+  });
   const [editContext, setEditContext]=useState(false);
   const {episode:active,issue}=resolveTreatment(episodes,selected,appointmentId,data?.appointments);
   useEffect(()=>{setOhipDirty(false);},[active?.id]);
@@ -60,10 +92,10 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
       if (window.location.hash !== '#section-ohip14') return;
       const requested = new URLSearchParams(window.location.search).get('episodeId');
       if (requested && requested !== active?.id) return;
-      const panel = document.querySelector<HTMLDetailsElement>('details#section-ohip14');
-      if (panel) {
-        panel.open = true;
-        panel.scrollIntoView?.({ block: 'start' });
+      const ohip = document.getElementById('section-ohip14');
+      if (ohip) {
+        if (ohip instanceof HTMLDetailsElement) ohip.open = true;
+        ohip.scrollIntoView?.({ block: 'start' });
       }
     }
     openOhip();
@@ -72,18 +104,46 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
   }, [anamnesis, active?.id, loading]);
   async function navigate(href:string){if(await canLeave())router.push(href);}
   const load=useCallback(async(signal?:AbortSignal)=>{
-    const [profile,ep,clinical]=await Promise.all([read<{patient:Patient}>(`/api/patients/${patientId}`,signal),read<{episodes:PatientEpisode[]}>(`/api/patients/${patientId}/episodes`,signal),read<ClinicalWorkspace>(`/api/patients/${patientId}/prosthesis-lifecycle`,signal)]);
-    if(!signal?.aborted){setPatient(profile.patient);setEpisodes(ep.episodes);setData(clinical);setError('');}
+    const [result,ep,clinical]=await Promise.all([
+      hasPatient ? null : read<{patient:Patient}>(`/api/patients/${patientId}`,signal),
+      read<{episodes:PatientEpisode[]}>(`/api/patients/${patientId}/episodes`,signal),
+      read<ClinicalWorkspace>(`/api/patients/${patientId}/prosthesis-lifecycle`,signal),
+    ]);
+    if(!signal?.aborted){if(result)setProfile(result.patient);setEpisodes(ep.episodes);setData(clinical);setError('');}
     return clinical;
-  },[patientId]);
+  },[patientId,hasPatient]);
   useEffect(()=>{
     const controller=new AbortController();
-    void(async()=>{try{const user=await getCurrentUser();if(controller.signal.aborted)return;if(!user){router.push('/login');return;}if(!['admin','fogpótlástanász','beutalo_orvos'].includes(user.role)){router.push(`/patients/${patientId}/view`);return;}setRole(user.restrictedView ? 'restricted' : user.role);await load(controller.signal);}catch(e){if(!controller.signal.aborted)setError((e as Error).message);}finally{if(!controller.signal.aborted)setLoading(false);}})();
+    void(async()=>{try{
+      const user=suppliedRole?{role:suppliedRole,restrictedView:restricted}:await getCurrentUser();
+      if(controller.signal.aborted)return;
+      if(!user){router.push('/login');return;}
+      if(!['admin','fogpótlástanász','beutalo_orvos'].includes(user.role)){router.push(`/patients/${patientId}/view`);return;}
+      setRole(user.restrictedView ? 'restricted' : user.role);
+      await load(controller.signal);
+    }catch(e){if(!controller.signal.aborted)setError((e as Error).message);}finally{if(!controller.signal.aborted)setLoading(false);}})();
     return()=>controller.abort();
-  },[load,patientId,router]);
+  },[load,patientId,router,suppliedRole,restricted]);
 
   useEffect(()=>{setSelected(initialEpisodeId??null);setAppointmentId(initialAppointmentId);},[initialEpisodeId,initialAppointmentId]);
-  useEffect(()=>{if(!anamnesis&&window.location.hash==='#adatfelulvizsgalat')router.replace(episodeAnamnesisHref(patientId,initialEpisodeId));},[anamnesis,patientId,initialEpisodeId,router]);
+  // The form calls onClose on both cancellation and success. Resolve its final
+  // selection once, after onEpisodeCreated has supplied the new episode.
+  useEffect(()=>{
+    if(embedded&&(createdEpisodeId||initiallyCreating&&!creating)){
+      router.replace(patientPanelHref(patientId,panel,createdEpisodeId?
+        {episodeId:createdEpisodeId}:{episodeId:selected,appointmentId}));
+    }
+  },[embedded,initiallyCreating,creating,createdEpisodeId,patientId,panel,selected,appointmentId,router]);
+  useEffect(()=>{
+    if(anamnesis)return;
+    const hash=window.location.hash;
+    if(hash!=='#adatfelulvizsgalat'&&!(embedded&&hash==='#section-ohip14'))return;
+    const query=new URLSearchParams(window.location.search);
+    router.replace(embedded?patientPanelHref(patientId,'exam',{
+      episodeId:initialEpisodeId,appointmentId:initialAppointmentId,newReview:query.get('newReview'),
+      clinicalReviewId:query.get('clinicalReviewId'),timepoint:query.get('timepoint'),
+    },hash):episodeAnamnesisHref(patientId,initialEpisodeId));
+  },[anamnesis,embedded,patientId,initialEpisodeId,initialAppointmentId,router]);
   useEffect(() => {
     if (anamnesis || loading || active?.status !== 'open' || patient?.halalDatum || dirty || saving) return;
     const episodeId = active.id;
@@ -111,9 +171,18 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
     if(active&&!selected)setSelected(active.id);
   },[active,selected]);
   const recordChanged=useCallback((record:EpisodeTreatmentPlanRecord)=>setRecords(previous=>previous[record.episodeId]===record?previous:{...previous,[record.episodeId]:record}),[]);
-  async function canLeave(){if(saving)return false;return !dirty||await confirm('A kezelés módosításai még nincsenek mentve. Elveted őket és továbblépsz?');}
+  async function canLeave(){
+    if(saving)return false;
+    if(embedded)return canNavigateAway();
+    return !dirty||await confirm('A kezelés módosításai még nincsenek mentve. Elveted őket és továbblépsz?');
+  }
   async function choose(id:string){
     if(!await canLeave())return;
+    if(embedded){
+      // Choosing another episode must clear a previous appointment, review or OHIP target.
+      router.replace(patientPanelHref(patientId,panel,{episodeId:id}));
+      return;
+    }
     setSelected(id);setAppointmentId(undefined);setEditContext(false);setRegistering(false);setRegistrationDirty(false);setContextState(idle);setClinicalState(idle);setCreating(false);setError('');
     window.history.replaceState(null,'',anamnesis?episodeAnamnesisHref(patientId,id):episodeOverviewHref(patientId,id));
   }
@@ -128,8 +197,10 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
   }
   async function closeRegistration(){if(registrationSaving)return;if(registrationDirty&&!await confirm('A kitöltött klinikai adatok még nincsenek mentve. Elveted őket?'))return;setRegistering(false);setRegistrationDirty(false);}
 
-  if(loading)return <p role="status" className="p-4">Kezelések betöltése…</p>;
+  if(loading||createdEpisodeId)return <p role="status" className="p-4">Kezelések betöltése…</p>;
   if(!patient||!data)return <div role="alert" className="rounded-xl border p-4">{error||'A kezelés adatai nem érhetők el.'}<button type="button" className="ml-3 underline" onClick={()=>load().catch(e=>setError(e.message))}>Újrapróbálás</button></div>;
+  if(embedded&&(patient.id!==patientId||episodes.some(e=>e.patientId!==patientId)))
+    return <p role="alert">A kezelés és a beteg adatai eltérnek.</p>;
   const devices=active?episodeDevices(data,active.id):[];
   const cached=active?records[active.id]:null;
   const plan=cached??data.episodePlans.find(p=>p.episodeId===active?.id);
@@ -143,7 +214,8 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
   const related=active?episodes.filter(e=>e.id!==active.id&&(e.id===active.parentEpisodeId||e.parentEpisodeId===active.id||!!active.parentEpisodeId&&e.parentEpisodeId===active.parentEpisodeId)):[];
   const isDeceased=!!patient.halalDatum;
   const actualReason=active?.chiefComplaint?.trim();
-  const stageUrl='/patients/'+patientId+'/stages?episodeId='+active?.id;
+  const stageUrl=embedded?patientPanelHref(patientId,'care',{episodeId:active?.id,appointmentId}):
+    '/patients/'+patientId+'/stages?episodeId='+active?.id;
   const title=(e:PatientEpisode)=>e.caseTitle||e.chiefComplaint||'Kezelés';
   function nextAppointment(id:string, textOnly = false){
     const next=(data?.appointments??[]).filter(a=>a.episodeId===id && a.appointment_status==null && new Date(a.startTime).getTime()>=Date.now())
@@ -153,7 +225,11 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
   }
   const hasOpen=episodes.some(e=>e.status==='open');
   const allowEdit=canEdit&&!isDeceased&&active?.status==='open'&&!closureState.dirty;
-  const mayCreate=role!=='restricted'&&!isDeceased&&!hasOpen;
+  const clinician=['admin','fogpótlástanász','beutalo_orvos'].includes(role);
+  const mayCreate=clinician&&!isDeceased&&!hasOpen;
+  const writable=clinician&&active?.status==='open'&&!isDeceased;
+  const chartEdit=embedded&&writable&&!linkedExam&&!appointmentId;
+  const showCreation=mayCreate&&(creating||embedded&&anamnesis&&!episodes.length&&!issue&&!firstDismissed);
   const planner = plannerTarget(patientId, active?.id, { appointmentId });
   const clinical = plannerTarget(patientId, active?.id, { appointmentId, section: 'clinical' });
   const appointments = plannerTarget(patientId, active?.id, { appointments: '1', statusAppointmentId: appointmentId });
@@ -161,21 +237,21 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
 
 
   return <div className="min-w-0 space-y-4 break-words">
-    <PatientHeaderBar patient={patient} completenessRevision={headerRevision} episodeId={active?.id} currentStage={null} canSeeNextStep={!!active} canAssignDoctor={canEdit}
+    {!embedded&&<><PatientHeaderBar patient={patient} completenessRevision={headerRevision} episodeId={active?.id} currentStage={null} canSeeNextStep={!!active} canAssignDoctor={canEdit}
       onEditDetails={()=>navigate(`/patients/${patientId}/view?tab=torzsadatok${active?`&episodeId=${active.id}`:""}${appointmentId?`&appointmentId=${appointmentId}`:""}`)}
       onGoToScheduling={()=>navigate(appointments)}/>
-    <PatientTabsNav patientId={patientId} activeTab={anamnesis?'anamnezis':'epizod'} episodeId={active?.id} appointmentId={appointmentId} onNavigate={navigate}/>
+    <PatientTabsNav patientId={patientId} activeTab={anamnesis?'anamnezis':'epizod'} episodeId={active?.id} appointmentId={appointmentId} onNavigate={navigate}/></>}
     <div className="flex flex-wrap items-center justify-between gap-2">
-      {anamnesis&&<><h1 className="text-xl font-semibold">Anamnézis és vizsgálat</h1></>}
+      {anamnesis&&!embedded&&<h1 className="text-xl font-semibold">Anamnézis és vizsgálat</h1>}
       {!anamnesis&&active&&episodes.length===1&&<h1 className="text-xl font-semibold">{title(active)} · <span className="text-base font-normal">{statusLabel[active.status]}</span></h1>}
       {active&&episodes.length>1&&<label className="min-w-0 flex-auto text-sm font-medium sm:max-w-md">Kezelés kiválasztása
         <select className="mt-1 block min-h-11 w-full rounded-lg border border-slate-300 bg-white p-2 dark:border-slate-700 dark:bg-slate-900"
           value={active.id} disabled={saving} onChange={e=>{void choose(e.target.value);}}>
-          {episodes.map(e=><option key={e.id} value={e.id}>{title(e)} · {statusLabel[e.status]} · {e.id.slice(0,8)} · {e.status==='open'?nextAppointment(e.id, true):day(e.openedAt)}</option>)}
+          {episodes.map(e=><option key={e.id} value={e.id}>{title(e)} · {statusLabel[e.status]} · {embedded ? day(e.openedAt) : e.id.slice(0,8)+' · '+(e.status==='open'?nextAppointment(e.id, true):day(e.openedAt))}</option>)}
         </select>
       </label>}
-      {!isDeceased&&(!creating||hasOpen)&&(!anamnesis||mayCreate)&&<div className="flex flex-wrap gap-2">
-        {active?.status==='open'&&<button type="button" className={secondaryButton} disabled={saving}
+      {!isDeceased&&!showCreation&&(mayCreate||(!anamnesis&&!embedded))&&<div className="flex flex-wrap gap-2">
+        {!embedded&&active?.status==='open'&&<button type="button" className={secondaryButton} disabled={saving}
           onClick={()=>navigate(planner)}>
           <CalendarDays className="h-4 w-4" aria-hidden/>Kezeléstervező
         </button>}
@@ -186,9 +262,15 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
       </div>}
     </div>
     {error&&<p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p>}
-    {creating&&mayCreate?<div className="rounded-xl border bg-white p-4 dark:border-slate-700 dark:bg-slate-950">
-      <PatientEpisodeForm patientId={patientId} embedded onStateChange={setCreationState} onClose={()=>setCreating(false)}
+    {showCreation?<div className="rounded-xl border bg-white p-4 dark:border-slate-700 dark:bg-slate-950">
+      <PatientEpisodeForm patientId={patientId} embedded onStateChange={setCreationState} onClose={()=>{setCreating(false);setFirstDismissed(true);}}
         onEpisodeCreated={episode=>{
+          if(embedded){
+            // Wait for the new URL before mounting the exam. Otherwise it reads
+            // the old appointment and requests the same records a second time.
+            setCreatedEpisodeId(episode.id);
+            return;
+          }
           setCreating(false);setSelected(episode.id);setAppointmentId(undefined);setRecords({});setEditContext(false);
           setEpisodes(current=>[episode,...current]);
           window.history.replaceState(null,'',anamnesis?episodeAnamnesisHref(patientId,episode.id):episodeOverviewHref(patientId,episode.id));void load().catch(e=>setError(e.message));
@@ -205,18 +287,25 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
         <ArrowRight className="h-4 w-4"/>
       </button>)}
     </section>:anamnesis?<>
-      <section aria-label="A vizsgálathoz tartozó kezelés" className="rounded-2xl border border-blue-200 bg-blue-50 p-4 dark:border-blue-900 dark:bg-blue-950/30">
+      {!chartEdit && <section aria-label="A vizsgálathoz tartozó kezelés" className="rounded-2xl border border-blue-200 bg-blue-50 p-4 dark:border-blue-900 dark:bg-blue-950/30">
         <p className="text-xs font-medium uppercase tracking-wide text-slate-500">{statusLabel[active.status]} · Indítás: {day(active.openedAt)}</p>
         <h2 className="mt-1 font-semibold">{active.caseTitle||active.chiefComplaint||'Kezelés'}</h2>
         <p className="mt-1 text-sm">{[active.reason,actualReason].filter(Boolean).join(' · ')}</p>
-        <Link className="mt-3 inline-block text-sm font-medium underline" href={active.status==='open'&&!isDeceased?clinical:episodeOverviewHref(patientId,active.id)}>Kezelési terv megnyitása</Link>
-      </section>
-      <EpisodeClinicalReviewPanel key={`clinical-${active.id}`} patientId={patientId} episodeId={active.id} canEdit={active.status==='open'&&!isDeceased&&['admin','fogpótlástanász','beutalo_orvos'].includes(role)} states={data.states} onStateChange={setClinicalState} onSaved={()=>{setHeaderRevision(v=>v+1);void refreshEpisodes();}}/>
+        {!embedded&&<Link className="mt-3 inline-block text-sm font-medium underline" href={active.status==='open'&&!isDeceased?clinical:episodeOverviewHref(patientId,active.id)}>Kezelési terv megnyitása</Link>}
+      </section>}
+      <EpisodeClinicalReviewPanel key={`clinical-${active.id}`} patientId={patientId} episodeId={active.id} chartEdit={chartEdit} canEdit={writable}
+        states={data.states} onStateChange={setClinicalState} onSaved={()=>{if(!embedded)setHeaderRevision(v=>v+1);void refreshEpisodes();}}/>
       {canEdit&&!isDeceased&&<EpisodeSourceReview key={active.id} patientId={patientId} episodeId={active.id}/>}
-      <details key={'ohip-panel-'+active.id} id="section-ohip14" className="scroll-mt-24 rounded-2xl border bg-white p-4 dark:border-slate-700 dark:bg-slate-950"><summary className="cursor-pointer text-sm font-medium">Életminőség-felmérések · OHIP-14</summary><div className="mt-3"><OHIP14Section key={`ohip-${active.id}`} patientId={patientId} episodeId={active.id} isViewOnly={!canEdit} onDirtyChange={setOhipDirty}/></div></details>
+      {embedded?<section key={'ohip-panel-'+active.id} id="section-ohip14" className="card scroll-mt-24">
+        <OHIP14Section patientId={patientId} episodeId={active.id} isViewOnly={!writable} onDirtyChange={setOhipDirty}/>
+      </section>:<details key={'ohip-panel-'+active.id} id="section-ohip14" className="scroll-mt-24 rounded-2xl border bg-white p-4 dark:border-slate-700 dark:bg-slate-950"><summary className="cursor-pointer text-sm font-medium">Életminőség-felmérések · OHIP-14</summary><div className="mt-3"><OHIP14Section key={`ohip-${active.id}`} patientId={patientId} episodeId={active.id} isViewOnly={!canEdit} onDirtyChange={setOhipDirty}/></div></details>}
 
     </>:<>
-      <div id="kezelesi-terv" className="min-w-0 scroll-mt-24 space-y-4">
+      {embedded && active.status === 'open' && !isDeceased ? <div className="flex flex-wrap gap-x-4 text-sm font-medium">
+        <Link className="py-2 underline" href={stageUrl}>Idővonal és előzmények</Link>
+        <Link className="py-2 underline" href={stageUrl+'&view=prostheses'}>Fogpótlások és javítások</Link>
+        <Link className="py-2 underline" href={stageUrl+'&view=aftercare'}>Gondozás és igazítás</Link>
+      </div> : <div id="kezelesi-terv" className="min-w-0 scroll-mt-24 space-y-4">
         <EpisodeTreatmentPlanEditor key={'plan-'+active.id+'-'+planRefresh} episodeId={active.id}
           canEdit={false} unified planVisible={false} repair={repair} onRecordChange={recordChanged}>
           <div className="flex flex-wrap items-center gap-x-4 text-sm font-medium">
@@ -227,14 +316,14 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
             <Link className="py-3 underline" href={active.status==='open'&&!isDeceased?appointments:stageUrl+'#gyors-foglalas'}>Időpontok és előzmények</Link>
           </div>
         </EpisodeTreatmentPlanEditor>
-      </div>
+      </div>}
       {(finance?.requiresReview||finance?.event)&&<div aria-label="A kezelés finanszírozásának összefoglalója" role="region" className="rounded-xl border p-3 text-sm">
         {financingSummary(finance)}{finance.event&&<> · Beteg terhe <strong>{formatFinancingAmount(finance.event.patient_amount,finance.event.currency)}</strong></>}
       </div>}
       <EpisodeClosure key={'closure-'+active.id} data={data} patientId={patientId} episodeId={active.id}
         canEdit={canEdit&&!isDeceased&&active.status==='open'} disabled={otherDirty||registering||creationState.saving||contextState.saving}
         onStateChange={setClosureState} onSaved={async()=>{await load();setEditContext(false);}}/>
-      <details key={active.id} id="epizod-szerkesztes"  className="rounded-xl border bg-white p-4 dark:border-slate-700 dark:bg-slate-950">
+      <details key={active.id} open={embedded || undefined} id="epizod-szerkesztes"  className="rounded-xl border bg-white p-4 dark:border-slate-700 dark:bg-slate-950">
         <summary className="cursor-pointer py-2 font-semibold">A kezelés részletei · {active.assignedProviderName||'Felelős orvos'}{contextState.dirty||registrationDirty?' · mentésre vár':''}</summary>
         <section aria-label="A kezelés áttekintése" className="mt-4 space-y-3">
           <p className="text-sm">{statusLabel[active.status]} · {day(active.openedAt)}{active.closedAt&&' – '+day(active.closedAt)}</p>
@@ -244,7 +333,6 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
             <button type="button" className={secondaryButton} onClick={()=>setEditContext(true)}>Panasz és megnevezés szerkesztése</button>)}
           <EpisodeProviderControl key={active.id} episodeId={active.id} patientId={patientId} assignedProviderId={active.assignedProviderId??null}
             assignedProviderName={active.assignedProviderName??null} canEdit={allowEdit} onChanged={()=>{void refreshEpisodes();}} compact/>
-          <Link className="inline-block py-3 text-sm font-medium underline" href={episodeAnamnesisHref(patientId,active.id)} onClick={e=>{e.preventDefault();void navigate(episodeAnamnesisHref(patientId,active.id));}}>Anamnézis és vizsgálat</Link>
         </section>
         <section aria-label="A kezeléshez tartozó fogpótlások" className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-950 lg:col-span-2"><h3 className="font-semibold">{repair?'Melyik fogpótlást javítjuk?':devices.length>1?'Milyen fogpótlásokat tervezünk?':'Milyen fogpótlást tervezünk?'}</h3>
           {devices.length?devices.map(p=><article key={p.id} className="mt-3 rounded-xl bg-slate-50 p-3 dark:bg-slate-900"><p className="font-semibold">{p.label}</p><p className="mt-1 text-sm">{p.jaw==='felso'?'Felső':'Alsó'} állcsont · {p.role==='provisional'?'Ideiglenes':p.role==='definitive'?'Végleges':'Szerepe nem ismert'} · {prosthesisTypeLabel(p.prosthesis_type,p.specification??{})}</p><p className="mt-1 text-xs text-slate-500">{p.episode_id!==active.id?'A meglévő készülék javítása':p.origin==='external'?'Máshol készült készülék':p.origin==='local'?'Itt készül / készült':'Eredete nem ismert'}{p.mapping_review_required?' · korábbi megfeleltetés ellenőrizendő':''}</p><Link className="mt-2 inline-block text-xs underline" href={stageUrl + "&view=prostheses"} onClick={e=>{e.preventDefault();void navigate(stageUrl + "&view=prostheses");}}>Készülék és gondozási előzmények</Link></article>):<><p className="mt-3 text-sm text-slate-500">Még nincs ehhez a kezeléshez kapcsolt fogpótlás.</p></>}

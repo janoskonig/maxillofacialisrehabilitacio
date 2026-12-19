@@ -128,11 +128,36 @@ describe('Patient selection and modal navigation', () => {
     expect(trigger).toHaveFocus();
   });
 
-  it('keeps the active episode in both chart navigation directions', () => {
-    const { rerender } = render(<PatientTabsNav patientId="p" activeTab="attekintes" episodeId="e2" />);
-    expect(screen.getAllByRole('link').map(n => n.getAttribute('href'))).toContain('/patients/p/episodes?episodeId=e2');
-    rerender(<PatientTabsNav patientId="p" activeTab="stadiumok" episodeId="e2" />);
-    expect(screen.getAllByRole('link').map(n => n.getAttribute('href'))).toContain('/patients/p/view?tab=attekintes&episodeId=e2');
+  it.each(['stadiumok', 'epizod', 'aftercare', 'anamnezis'] as const)(
+    'highlights the exam on %s and keeps the selected episode', activeTab => {
+      render(<PatientTabsNav patientId="p" activeTab={activeTab} episodeId="e2" />);
+      expect(screen.getByRole('link', { current: 'page' })).toHaveAccessibleName('Anamnézis és vizsgálat');
+      expect(screen.getByRole('link', { current: 'page' })).toHaveAttribute('href', '/patients/p/view?panel=exam&episodeId=e2');
+      expect(screen.getByRole('link', { name: 'Alapadatok' })).toHaveAttribute('href', '/patients/p/view?episodeId=e2');
+    },
+  );
+
+  it('limits chart tabs to permitted views and carries the caller’s layout classes', () => {
+    render(<PatientTabsNav patientId="p" activeTab="attekintes" showStadiumok={false} className="mb-2" />);
+    const nav = screen.getByRole('navigation', { name: 'Betegkarton fülei' });
+    expect(nav).toHaveClass('mb-2');
+    expect(within(nav).getAllByRole('link').map(link => link.textContent)).toEqual(['Alapadatok', 'Dokumentumok']);
+  });
+
+  it('uses the unsaved-changes hooks and preserves encoded episode and appointment context', () => {
+    const onTabChange = vi.fn();
+    const onNavigate = vi.fn();
+    const props = { patientId: 'patient/a', episodeId: 'a+b', appointmentId: 'v 1', activeTab: 'attekintes' as const, onNavigate };
+    const { rerender } = render(<PatientTabsNav {...props} onTabChange={onTabChange} />);
+    fireEvent.click(screen.getByRole('link', { name: 'Anamnézis és vizsgálat' }));
+    fireEvent.click(screen.getByRole('link', { name: 'Dokumentumok' }));
+    expect(onTabChange.mock.calls).toEqual([['anamnezis'], ['adminisztracio']]);
+    expect(onNavigate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('link', { name: 'Kezelési terv és időpont' }));
+    expect(onNavigate).toHaveBeenLastCalledWith('/patients/patient%2Fa/planner?episodeId=a%2Bb&appointmentId=v+1');
+    rerender(<PatientTabsNav {...props} />);
+    fireEvent.click(screen.getByRole('link', { name: 'Dokumentumok' }));
+    expect(onNavigate).toHaveBeenLastCalledWith('/patients/patient%2Fa/view?panel=documents&episodeId=a%2Bb&appointmentId=v+1');
   });
 
   it('switches the compact inbox between the list and the selected thread', () => {

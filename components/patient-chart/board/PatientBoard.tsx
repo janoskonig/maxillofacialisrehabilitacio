@@ -11,7 +11,7 @@ import type { ChartEpisode, PatientChart } from '@/lib/patient-chart/model';
 import type { Patient } from '@/lib/types';
 import type { WorklistItemBackend } from '@/lib/worklist-types';
 import { calculateAge } from '@/lib/dateUtils';
-import { episodeAnamnesisHref, episodeOverviewHref, newReviewHref } from '@/lib/episode-overview';
+import { patientPanelHref } from '@/lib/patient-navigation';
 import { ScheduleDetails, usePatientAppointments } from '../CareSchedule';
 import type { DocumentRow } from '../ChartDocuments';
 import { clinicalFacts, finalReviews } from '../snapshotFacts';
@@ -31,6 +31,7 @@ interface Props {
   plan: Query<{ items: WorklistItemBackend[] }>;
   messages: Query<{ logs: CommLogRow[] }>;
   onGoToTab: (tab: string) => void;
+  navigation?: ReactNode;
   children: ReactNode;
 }
 
@@ -58,7 +59,7 @@ function BoardHeader({ patient, episode, chart, requested }: Pick<Props, 'patien
       <span aria-hidden>{marker}</span>
       <div><h1>{patient.nev || 'Névtelen beteg'}</h1>{details.length > 0 && <p>{details.join(' / ')}</p>}</div>
     </div>
-    <Link prefetch={false} href={episodeOverviewHref(chart.patientId, episode?.id)} className="mr-episode">
+    <Link prefetch={false} href={patientPanelHref(chart.patientId,'episodes',{episodeId:episode?.id})} className="mr-episode">
       <b>{episode?.status === 'closed' ? 'Lezárt epizód' : 'Aktuális epizód'}</b>
       {episode ? String(index + 1).padStart(2, '0') + ' ' + episode.title : requested ? 'Nem található' :
         count > 1 ? count + ' nyitott epizód' : 'Nincs nyitott epizód'}
@@ -164,15 +165,17 @@ export function PatientBoard(props: Props) {
     .sort((a, b) => Date.parse(b.uploadedAt) - Date.parse(a.uploadedAt));
   const logs = (messages.data?.logs || []).filter(l => l.patientId === patientId)
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  const href = episode?.status === 'open' && !patient.halalDatum ? newReviewHref(patientId, episode.id) :
-    episodeAnamnesisHref(patientId, episode?.id);
-  const dentalHref = dental.review ? episodeAnamnesisHref(patientId, dental.review.episodeId, dental.review.id) : href;
+  const href = patientPanelHref(patientId, 'exam', {episodeId: episode?.id});
+  const dentalHref = dental.review ? patientPanelHref(patientId, 'exam', {
+    episodeId: dental.review.episodeId, clinicalReviewId: dental.review.id,
+  }, 'adatfelulvizsgalat') : href;
   const deceased = !!patient.halalDatum || visits.some(v => v.patientDeceased);
   if (patient.id !== patientId) return null;
   return <>
     <div className="mr-board">
       <BoardHeader {...props} />
       <div className="mr-content">
+        {props.navigation}
         {requested && !episode && <p role="alert" className="mr-alert">A megadott kezelés nem található ezen a kartonon.</p>}
         {warnings.length > 0 && <div className="mr-alert">{warnings.map(w => <span key={w.label}><strong>{w.label}</strong> · {w.value}</span>)}</div>}
         <div className="mr-primary">

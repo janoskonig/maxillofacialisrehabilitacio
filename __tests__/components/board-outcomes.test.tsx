@@ -48,7 +48,7 @@ describe('Betegkarton – fogpótlások és életminőség', () => {
     expect(within(rows[1]).getByText('Átadva')).toBeTruthy();
     expect(within(rows[1]).getByText('2025. június')).toBeTruthy();
     expect(within(rows[2]).getByText('Kivonva')).toBeTruthy();
-    expect(screen.getByLabelText('Fogpótlások megnyitása').getAttribute('href')).toBe('/patients/patient-1/stages?view=prostheses&episodeId=new#fogpotlasok');
+    expect(screen.getByLabelText('Fogpótlások megnyitása').getAttribute('href')).toBe('/patients/patient-1/view?panel=care&episodeId=new&view=prostheses#fogpotlasok');
   });
 
   it('plots actual scores including zero, separates episodes and leaves missing measurements unconnected', async () => {
@@ -68,7 +68,7 @@ describe('Betegkarton – fogpótlások és életminőség', () => {
     expect(plots[1].getAttribute('aria-label')).toContain('02 Második pótlás');
     expect(plots[1].getAttribute('aria-label')).toContain('21 pont');
     expect(screen.getByText('24.10.13.')).toBeTruthy();
-    expect(screen.getByLabelText('OHIP-14 megnyitása').getAttribute('href')).toBe('/patients/patient-1/anamnesis?episodeId=new#section-ohip14');
+    expect(screen.getByLabelText('OHIP-14 megnyitása').getAttribute('href')).toBe('/patients/patient-1/view?panel=exam&episodeId=new#section-ohip14');
     rerender(<Outcomes chart={{ ...chart, patientId: 'patient-2', episodes: [] }} />);
     expect(screen.queryAllByRole('img')).toHaveLength(0);
     expect(await screen.findByRole('alert')).toBeTruthy();

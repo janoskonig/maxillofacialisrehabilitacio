@@ -1,4 +1,5 @@
 'use client';
+import { LegacyPatientRoute } from '@/components/patient-chart/LegacyPatientRoute';
 import { AppShell } from '@/components/layout/AppShell';
 import { PatientEpisodeWorkspace } from '@/components/episode-overview/PatientEpisodeWorkspace';
 
@@ -11,10 +12,12 @@ export default function PatientEpisodesPage({params,searchParams}:{params:{id:st
   // Route directly into the examination. A second hash redirect would lose the
   // requested review and appointment, or silently change an edit into a read.
   const exam = searchParams.newReview==='1' || !!searchParams.clinicalReviewId;
-  return <AppShell title={exam ? 'Anamnézis és vizsgálat' : 'Kezelések'} backTo={`/patients/${params.id}/view`} maxWidth="xl">
+  return <LegacyPatientRoute panel={exam ? 'exam' : 'episodes'}>
+    <AppShell title={exam ? 'Anamnézis és vizsgálat' : 'Kezelések'} backTo={`/patients/${params.id}/view`} maxWidth="xl">
     <PatientEpisodeWorkspace key={params.id+(exam?'-exam':'-episode')} patientId={params.id}
       initialEpisodeId={searchParams.episodeId} initialAppointmentId={searchParams.appointmentId}
       section={exam?'anamnesis':'episode'} initiallyEditing={!exam && searchParams.edit==='1'}
       initiallyCreating={!exam && searchParams.new==='1'}/>
-  </AppShell>;
+  </AppShell>
+  </LegacyPatientRoute>;
 }

@@ -44,8 +44,8 @@ export default function KezelesiUtUtmutatoPage() {
                 A javaslatokat szabadon kipróbálhatod. A megerősített foglalás, módosítás vagy törlés a rendelő naptárát frissíti, és értesítést is küldhet.
               </p>
               <ol className="list-decimal pl-6 space-y-2">
-                <li>A betegkarton <strong>Kezelések</strong> fülén válassz kezelést, vagy az <strong>Új kezelés</strong> gombbal nyiss epizódot. Rögzítsd az anamnézist, a fogazati státuszt és az elvégzett beavatkozásokat. A lelet kezelési terv nélkül is véglegesíthető.</li>
-                <li>A betegkartonon válaszd a <strong>Treatment Flow</strong> fület (telefonon <strong>Flow</strong>). A <Link href="/treatment-plans" className="underline">Kezelési tervek</Link> oldalon név vagy TAJ-szám alapján is megnyithatod a kezelést.</li>
+                <li>A betegkarton <strong>Anamnézis és vizsgálat</strong> fülén válassz kezelést, vagy az <strong>Új kezelés</strong> gombbal nyiss epizódot. Rögzítsd az anamnézist, a fogazati státuszt és az elvégzett beavatkozásokat. A lelet kezelési terv nélkül is véglegesíthető.</li>
+                <li>A betegkartonon válaszd a <strong>Kezelési terv és időpont</strong> fület a Treatment Flow megnyitásához. A <Link href="/treatment-plans" className="underline">Kezelési tervek</Link> oldalon név vagy TAJ-szám alapján is megnyithatod a kezelést.</li>
                 <li>A <strong>Klinikai terv</strong> nézetben rögzítheted a fogpótlásokat és a tervezett ellátást. Az <strong>Árajánlat és finanszírozás</strong> nézetben kezelheted a költségeket.</li>
                 <li>Az <strong>Alkalmak és ütemezés</strong> nézetben válaszd a <strong>Szerkesztés</strong> gombot. Az önálló, még le nem foglalt munkafázisoknál megadhatod az érintett foghelyeket és fogpótlásokat.</li>
                 <li>Az <strong>Összes időpont és előzmény</strong> gombbal áttekintheted a kiválasztott kezelés foglalásait. A <strong>Minden kezelés</strong> szűrő a beteg többi időpontját is megmutatja. Az időpont sorát megnyitva módosíthatod vagy törölheted a foglalást.</li>

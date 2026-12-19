@@ -59,6 +59,7 @@ interface TaskRow {
 
 interface PatientOverviewTabProps {
   boardControls?: React.ReactNode;
+  boardNavigation?: React.ReactNode;
   episodeId?:string|null;
   selectedAppointment?:SelectedAppointment|null;
   patient: Patient;
@@ -161,6 +162,7 @@ function LegacyHistory({chart,onGoToTab}:{chart:PatientChart;onGoToTab:(tab:stri
 
 export function PatientOverviewTab({
   boardControls,
+  boardNavigation,
   episodeId: requestedEpisode,
   selectedAppointment,
   patient,
@@ -202,13 +204,14 @@ export function PatientOverviewTab({
   const contextValid = !episodeId || !!selected;
   return (
     <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
-      {board && chart && <PatientBoard key={chart.patientId} chart={chart} patient={patient}
+      {board && chart && <PatientBoard navigation={boardNavigation} key={chart.patientId} chart={chart} patient={patient}
         episode={selected} requested={episodeId} plan={nextSteps} messages={logData}
         onGoToTab={onGoToTab}>{boardControls}</PatientBoard>}
       {board && !chart && <div className="space-y-3 px-3 sm:px-5">
         <div className="-mx-3 flex min-h-[87px] items-center bg-[#132e38] pl-5 pr-16 text-xl font-bold text-white sm:-mx-5">
           {patient.nev || 'Betegkarton'}
         </div>
+        {boardNavigation}
         {clinical.status !== 'loading' && boardControls}
       </div>}
       <div className={board ? "space-y-4 px-3 sm:px-5" : "space-y-4"}>

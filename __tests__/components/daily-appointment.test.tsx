@@ -98,9 +98,24 @@ describe('Mai nap', () => {
   });
   it('keeps the same appointment across the chart and Treatment Flow', () => {
     render(<PatientTabsNav patientId="patient" episodeId="episode" appointmentId="visit" activeTab="torzsadatok"/>);
-    expect(screen.getAllByRole('link')).toHaveLength(5);
-    expect(screen.getByRole('link',{name:'Treatment Flow'}).getAttribute('href')).toBe('/patients/patient/planner?episodeId=episode&appointmentId=visit');
-    expect(screen.getByRole('link',{name:'Karton'}).getAttribute('aria-current')).toBe('page');
-    expect(screen.getByRole('link',{name:'Kezelések'}).getAttribute('href')).toBe('/patients/patient/episodes?episodeId=episode&appointmentId=visit');
+    const links = screen.getAllByRole('link');
+    expect(links.map(link => link.textContent)).toEqual([
+      'Alapadatok', 'Anamnézis és vizsgálat', 'Dokumentumok', 'Kezelési terv és időpont',
+    ]);
+    expect(links.map(link => link.getAttribute('href'))).toEqual([
+      '/patients/patient/view?episodeId=episode&appointmentId=visit',
+      '/patients/patient/view?panel=exam&episodeId=episode&appointmentId=visit',
+      '/patients/patient/view?panel=documents&episodeId=episode&appointmentId=visit',
+      '/patients/patient/planner?episodeId=episode&appointmentId=visit',
+    ]);
+    expect(screen.getByRole('link', { current: 'page' })).toBe(links[0]);
+  });
+  it('keeps an unmatched appointment on the record without opening another treatment in the planner', () => {
+    render(<PatientTabsNav patientId="patient" appointmentId="unmatched" activeTab="adminisztracio" />);
+    expect(screen.queryByRole('link', { name: 'Kezelési terv és időpont' })).toBeNull();
+    const links = screen.getAllByRole('link');
+    expect(links).toHaveLength(3);
+    expect(links.every(link => link.getAttribute('href')?.includes('appointmentId=unmatched'))).toBe(true);
+    expect(screen.getByRole('link', { current: 'page' }).textContent).toBe('Dokumentumok');
   });
 });

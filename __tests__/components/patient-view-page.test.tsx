@@ -83,8 +83,8 @@ it('a jogosult felhasználó a stádium válasza előtt is látja a kartont', as
 it('a karton az aktív kezelést, a következő lépés a konkrét munkafázist nyitja meg a tervezőben', async () => {
   page.query.set('episodeId', 'episode-1');
   const finish = renderWithPendingStage();
-  fireEvent.click(await screen.findByRole('button', { name: 'Kezeléstervező' }));
-  await waitFor(() => expect(page.router.push).toHaveBeenCalledWith('/patients/test-patient/planner?episodeId=episode-1'));
+  await screen.findByText('Kartonadatok');
+  expect(screen.queryByRole('button', { name: 'Kezeléstervező' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Következő lépés' }));
   await waitFor(() => expect(page.router.push).toHaveBeenCalledWith('/patients/test-patient/planner?episodeId=episode-1&workPhaseId=phase-2'));
   finish();
@@ -117,7 +117,7 @@ it.each(['anamnezis','betegvizsgalat','beutalo','fogazat'])('a régi %s hivatkoz
   page.query.set('episodeId','episode-1');
   const finish = renderWithPendingStage();
   await waitFor(() => expect(page.router.replace).toHaveBeenCalledWith(
-    '/patients/test-patient/episodes?episodeId=episode-1&newReview=1#adatfelulvizsgalat',
+    '/patients/test-patient/view?panel=exam&episodeId=episode-1&newReview=1#adatfelulvizsgalat',
   ));
   finish();
   await screen.findByText('Próbastádium');
@@ -129,7 +129,7 @@ it('az OHIP-hivatkozás megőrzi az epizódot és a mérési pontot', async () =
   page.query.set('timepoint', 'T2');
   const finish = renderWithPendingStage();
   await waitFor(() => expect(page.router.replace).toHaveBeenCalledWith(
-    '/patients/test-patient/anamnesis?episodeId=episode-1&timepoint=T2#section-ohip14',
+    '/patients/test-patient/view?panel=exam&episodeId=episode-1&timepoint=T2#section-ohip14',
   ));
   finish();
   await screen.findByText('Próbastádium');
@@ -141,7 +141,7 @@ it('a megőrzött vizsgálatra mutató hivatkozás nem hoz létre új vizsgálat
   page.query.set('clinicalReviewId','review-2');
   const finish = renderWithPendingStage();
   await waitFor(() => expect(page.router.replace).toHaveBeenCalledWith(
-    '/patients/test-patient/anamnesis?episodeId=episode-1&clinicalReviewId=review-2#adatfelulvizsgalat',
+    '/patients/test-patient/view?panel=exam&episodeId=episode-1&clinicalReviewId=review-2#adatfelulvizsgalat',
   ));
   finish();
   await screen.findByText('Próbastádium');
@@ -152,7 +152,7 @@ it('a szerkesztési mód a kiválasztott epizódot és beteget megtartva nyitja 
   const finish = renderWithPendingStage();
   fireEvent.click(await screen.findByRole('button', { name: 'Szerkesztés' }));
   await waitFor(() => expect(page.router.push).toHaveBeenCalledWith(
-    '/patients/test-patient/view?edit=1&tab=torzsadatok&episodeId=episode-1',
+    '/patients/test-patient/view?panel=profile&episodeId=episode-1',
   ));
   finish();
   await screen.findByText('Próbastádium');

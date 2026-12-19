@@ -244,7 +244,7 @@ it('waits for a slow chart write before switching tabs and uses the saved email 
   expect(email).toBeInTheDocument();
   expect(navigation.router.push).not.toHaveBeenCalled();
   await act(async () => { resolveSave({ ...original, email: 'sample@example.test', updatedAt: savedAt }); });
-  expect(navigation.router.push).toHaveBeenCalledWith('/patients/test-record/view?tab=kommunikacio&episodeId=current');
+  expect(navigation.router.push).toHaveBeenCalledWith('/patients/test-record/view?panel=messages&episodeId=current');
   expect(vi.mocked(savePatient).mock.calls[0][1]?.scope).toBe('profile');
   navigation.search = new URLSearchParams('tab=kommunikacio&episodeId=current');
   page.rerender(<PatientViewPage />);
@@ -262,11 +262,11 @@ it('does not request the staff task panel for technicians and renders a read-onl
   expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/chart'))).toBe(false);
   fireEvent.click(details);
   await waitFor(() => expect(navigation.router.push).toHaveBeenCalledWith(
-    '/patients/test-record/view?tab=torzsadatok', { scroll: false },
+    '/patients/test-record/view?panel=profile',
   ));
   navigation.search = new URLSearchParams('tab=torzsadatok');
   page.rerender(<PatientViewPage />);
-  await screen.findByText('Alapadatok');
+  await screen.findAllByText('Alapadatok');
   expect(screen.queryByText('Szerkesztés')).not.toBeInTheDocument();
   expect(screen.queryByText('Beteg frissítése')).not.toBeInTheDocument();
   expect(screen.queryByRole('textbox', { name: 'Név' })).not.toBeInTheDocument();

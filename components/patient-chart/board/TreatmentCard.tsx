@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { ArrowUpRight, Check } from 'lucide-react';
 import { appointmentManagementHref, nextVisit, visitTime } from '@/lib/appointment-navigation';
-import { episodeOverviewHref } from '@/lib/episode-overview';
+import { patientPanelHref } from '@/lib/patient-navigation';
 import type { ChartEpisode, PatientChart } from '@/lib/patient-chart/model';
 import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import type { WorklistItemBackend as Phase } from '@/lib/worklist-types';
@@ -46,7 +46,7 @@ export function TreatmentCard({ chart, episode, visits, items, deceased, status,
   const open = chart.episodes.filter(e => e.status === 'open');
   const closed = deceased || (!!episode && episode.status !== 'open');
   const planner = treatmentPlannerHref(patientId, episode?.id);
-  const target = closed ? episodeOverviewHref(patientId, episode?.id) : planner;
+  const target = closed ? patientPanelHref(patientId, 'episodes', { episodeId: episode?.id }) : planner;
   const phases = items.filter(p => p.episodeId === episode?.id && (p.workPhaseId || p.status !== 'blocked'))
     .sort((a, b) => (a.stepSeq ?? 0) - (b.stepSeq ?? 0));
   const suggested = phases.length === 1 && phases[0].stepCode === 'consult_1' &&
@@ -74,7 +74,7 @@ export function TreatmentCard({ chart, episode, visits, items, deceased, status,
           {e.title} <ArrowUpRight size={16} />
         </Link>) : <>
           <p>Nincs nyitott epizód.</p>
-          <Link className="mr-action" prefetch={false} href={episodeOverviewHref(patientId) + '?new=1'}>Új kezelés indítása <ArrowUpRight size={16} /></Link>
+          <Link className="mr-action" prefetch={false} href={patientPanelHref(patientId, 'episodes', {new: '1'})}>Új kezelés indítása <ArrowUpRight size={16} /></Link>
         </> : <RemoteDataState label="A kezelési terv" status={status} onRetry={retry}>
           {obstacle && <p className="mr-blocked">{obstacle.blockedReason || 'Az ütemezés akadályozott.'}</p>}
           {suggested || !phases.length ? <>

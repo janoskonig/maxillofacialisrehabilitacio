@@ -3,17 +3,17 @@ import { cleanup,fireEvent,render,screen,waitFor,within } from '@testing-library
 import { EpisodeStageCard } from '@/components/EpisodeStageCard';
 import { PlanValidationPanel } from '@/components/PlanValidationPanel';
 import { PatientEpisodeWorkspace } from '@/components/episode-overview/PatientEpisodeWorkspace';
-const mocks=vi.hoisted(()=>({router:{push:vi.fn(),replace:vi.fn()},confirm:vi.fn(),registered:vi.fn()}));
+import { patientSchema } from '@/lib/types/patient';
+const mocks=vi.hoisted(()=>({router:{push:vi.fn(),replace:vi.fn()},confirm:vi.fn(),registered:vi.fn(),auth:vi.fn(async()=>({role:'admin'}))}));
 vi.mock('next/navigation',()=>({useRouter:()=>mocks.router}));
 vi.mock('next/link',()=>({default:({children,prefetch,...props}:any)=><a {...props}>{children}</a>}));
-vi.mock('@/lib/auth',()=>({getCurrentUser:async()=>({role:'admin'})}));
+vi.mock('@/lib/auth',()=>({getCurrentUser:mocks.auth}));
 vi.mock('@/contexts/ToastContext',()=>({useToast:()=>({confirm:mocks.confirm,showToast:vi.fn()})}));
-vi.mock('@/components/PatientHeaderBar',()=>({PatientHeaderBar:()=>null}));
+vi.mock('@/components/PatientHeaderBar',()=>({PatientHeaderBar:()=> <header>Beteg fejléc</header>}));
 vi.mock('@/components/EpisodeProviderControl',()=>({EpisodeProviderControl:({assignedProviderName}:any)=><p>{assignedProviderName}</p>}));
 vi.mock('@/components/EpisodePathwayEditor',()=>({EpisodePathwayEditor:()=>null}));
-vi.mock('@/components/PatientEpisodeForm',()=>({PatientEpisodeForm:()=>null}));
-vi.mock('@/components/episode-overview/EpisodeClinicalReviewPanel',()=>({EpisodeClinicalReviewPanel:({episodeId,onStateChange}:any)=><section data-testid="clinical-review">{episodeId}<button onClick={()=>onStateChange({dirty:true,saving:false})}>Nem mentett anamnézis</button></section>}));
-vi.mock('@/components/OHIP14Section',()=>({OHIP14Section:()=> <p>Életminőség-felmérés</p>}));
+vi.mock('@/components/episode-overview/EpisodeClinicalReviewPanel',()=>({EpisodeClinicalReviewPanel:({episodeId,onStateChange,chartEdit,canEdit}:any)=><section data-testid="clinical-review" data-flat={chartEdit} data-write={canEdit}>{episodeId}<button onClick={()=>onStateChange({dirty:true,saving:false})}>Nem mentett anamnézis</button></section>}));
+vi.mock('@/components/OHIP14Section',()=>({OHIP14Section:({isViewOnly}:any)=> <p data-view={isViewOnly}>Életminőség-felmérés</p>}));
 vi.mock('@/components/visit-plan/PatientEpisodePlan',()=>({PatientEpisodePlan:({episode}:any)=><section data-testid="visits">{episode.id}</section>}));
 vi.mock('@/components/prosthesis-lifecycle/ClinicalEntryForm',()=>({ClinicalEntryForm:({initial}:any)=>{mocks.registered(initial);return <p>Fogpótlás rögzítése az epizódhoz</p>;}}));
 const patientId=crypto.randomUUID(),upper=crypto.randomUUID(),lower=crypto.randomUUID(),device=crypto.randomUUID(),planId=crypto.randomUUID();
@@ -33,9 +33,11 @@ describe('Episode overview',()=>{
     setup(upper);fireEvent.click(await screen.findByText(/A kezelés részletei/));await screen.findByRole('region',{name:'A kezelés áttekintése'});
     expect(screen.queryByTestId('clinical-review')).toBeNull();expect(screen.queryByText('Életminőség-felmérés')).toBeNull();
     const nav=within(screen.getByRole('navigation',{name:'Betegkarton fülei'}));
-    expect(screen.getByRole('link',{name:/Anamnézis/}).getAttribute('href')).toBe(`/patients/${patientId}/anamnesis?episodeId=${upper}`);
-    expect(nav.getByRole('link',{name:/^Kezelés/}).getAttribute('href')).toBe(`/patients/${patientId}/episodes?episodeId=${upper}`);
-    expect(nav.queryByRole('link',{name:/^Fogpótlások/})).toBeNull();
+    expect(nav.getAllByRole('link')).toHaveLength(4);
+    expect(nav.getByRole('link',{name:'Alapadatok'}).getAttribute('href')).toBe(`/patients/${patientId}/view?episodeId=${upper}`);
+    expect(nav.getByRole('link',{name:'Anamnézis és vizsgálat',current:'page'}).getAttribute('href')).toBe(`/patients/${patientId}/view?panel=exam&episodeId=${upper}`);
+    expect(nav.getByRole('link',{name:'Dokumentumok'}).getAttribute('href')).toBe(`/patients/${patientId}/view?panel=documents&episodeId=${upper}`);
+    expect(nav.getByRole('link',{name:'Kezelési terv és időpont'}).getAttribute('href')).toBe(`/patients/${patientId}/planner?episodeId=${upper}`);
   });
   it('shows clinical history and OHIP on Anamnesis without episode, plan or financing forms',async()=>{
     setup(lower,false,clinical,'anamnesis');await screen.findByRole('region',{name:'A vizsgálathoz tartozó kezelés'});
@@ -44,7 +46,7 @@ describe('Episode overview',()=>{
     expect(screen.queryByRole('region',{name:'A kezelés áttekintése'})).toBeNull();
     expect(screen.queryByTestId('visits')).toBeNull();expect(screen.queryByRole('region',{name:'Az epizód finanszírozása'})).toBeNull();
     const nav=within(screen.getByRole('navigation',{name:'Betegkarton fülei'}));
-    expect(nav.getByRole('link',{name:/Karton/})).toBeTruthy();
+    expect(nav.getByRole('link',{name:'Alapadatok'})).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'),{target:{value:upper}});
     await waitFor(()=>expect(window.location.pathname).toBe(`/patients/${patientId}/anamnesis`));
     expect(new URLSearchParams(window.location.search).get('episodeId')).toBe(upper);
@@ -103,7 +105,7 @@ describe('Episode overview',()=>{
     await waitFor(()=>expect(mocks.confirm).toHaveBeenCalledTimes(1));
     expect((screen.getByLabelText('Kezelés kiválasztása') as HTMLSelectElement).value).toBe(upper);
     expect((screen.getByLabelText('Aktuális panasz') as HTMLTextAreaElement).value).toBe('Saját még nem mentett indok');
-    fireEvent.click(within(screen.getByRole('navigation',{name:'Betegkarton fülei'})).getByRole('link',{name:/^Karton/}));await waitFor(()=>expect(mocks.confirm).toHaveBeenCalledTimes(2));expect(mocks.router.push).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole('navigation',{name:'Betegkarton fülei'})).getByRole('link',{name:'Alapadatok'}));await waitFor(()=>expect(mocks.confirm).toHaveBeenCalledTimes(2));expect(mocks.router.push).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:'Kezeléstervező'}));await waitFor(()=>expect(mocks.confirm).toHaveBeenCalledTimes(3));expect(mocks.router.push).not.toHaveBeenCalled();
     mocks.confirm.mockResolvedValue(true);fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'),{target:{value:lower}});await screen.findByText('Alsó lemez törése');
   });
@@ -137,6 +139,80 @@ describe('Episode overview',()=>{
   });
   it('reports a mismatched episode link instead of displaying an unrelated current episode',async()=>{
     setup(crypto.randomUUID());await screen.findByText(/A hivatkozott kezelés nem található/);expect(screen.queryByRole('region',{name:'A kezelés áttekintése'})).toBeNull();
+  });
+});
+
+describe('Embedded episode and examination panels',()=>{
+  const view='/patients/'+patientId+'/view?panel=';
+  const visit=crypto.randomUUID();
+  function mount(panel:'exam'|'episodes'='exam',episodeId:string|null=upper,query='',restrictedView=false){
+    const url=view+panel+(episodeId?'&episodeId='+episodeId:'')+query;
+    window.history.replaceState(null,'',url);
+    const params=new URLSearchParams(location.search);
+    const fetch=vi.fn(async (path:string,init?:RequestInit)=>{
+      if(path.endsWith('/episodes'))return Response.json(init?.method==='POST'?{episode:episodes[0]}:{episodes:episodeId?episodes:[]});
+      if(path.endsWith('/prosthesis-lifecycle'))return Response.json({...clinical,appointments:[{id:visit,episodeId:upper}]});
+      if(path.endsWith('/treatment-plan'))return Response.json({plan:{...clinical.episodePlans[0],version:2}});
+      throw new Error('Unexpected request: '+path);
+    });
+    vi.stubGlobal('fetch',fetch);
+    render(<PatientEpisodeWorkspace embedded patientId={patientId} patient={patientSchema.parse({id:patientId,nev:'Beteg'})}
+      user={{role:'admin',email:'admin@example.invalid',restrictedView}} section={panel==='exam'?'anamnesis':'episode'}
+      initialEpisodeId={episodeId??undefined} initialAppointmentId={params.get('appointmentId')??undefined}
+      initiallyCreating={params.get('new')==='1'}/>);
+    return fetch;
+  }
+  it('uses the flat chart editor without another header, tabs, profile or auth request',async()=>{
+    const fetch=mount();
+    const review=await screen.findByTestId('clinical-review');
+    expect(review.dataset.flat).toBe('true');
+    expect(review.dataset.write).toBe('true');
+    expect(screen.queryByRole('banner')).toBeNull();
+    expect(screen.queryByRole('navigation',{name:'Betegkarton fülei'})).toBeNull();
+    expect(screen.getByText('Életminőség-felmérés').closest('details')).toBeNull();
+    expect(mocks.auth).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it.each(['&newReview=1','&clinicalReviewId=prior','&appointmentId='+visit,'&timepoint=T2#section-ohip14'])(
+    'keeps the explicit exam target %s out of chart correction mode',async query=>{
+      mount('exam',upper,query);
+      expect((await screen.findByTestId('clinical-review')).dataset.flat).toBe('false');
+      expect(location.pathname+location.search+location.hash).toBe(view+'exam&episodeId='+upper+query);
+      expect(mocks.router.replace).not.toHaveBeenCalled();
+    });
+  it.each([{id:lower,restricted:false},{id:upper,restricted:true}])('keeps closed or restricted exams and OHIP read-only',async({id,restricted})=>{
+    mount('exam',id,'',restricted);
+    const review=await screen.findByTestId('clinical-review');
+    expect(review.dataset.write).toBe('false');
+    expect(review.dataset.flat).toBe('false');
+    expect(screen.getByText('Életminőség-felmérés').dataset.view).toBe('true');
+  });
+  it('protects the current exam before changing episodes and clears the old appointment and review',async()=>{
+    mount('exam',upper,'&appointmentId='+visit+'&clinicalReviewId=prior');
+    await screen.findByTestId('clinical-review');
+    fireEvent.click(screen.getByText('Nem mentett anamnézis'));
+    mocks.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const select=screen.getByLabelText('Kezelés kiválasztása');
+    fireEvent.change(select,{target:{value:lower}});
+    await waitFor(()=>expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    expect(mocks.router.replace).not.toHaveBeenCalled();
+    fireEvent.change(select,{target:{value:lower}});
+    await waitFor(()=>expect(mocks.router.replace).toHaveBeenCalledWith(view+'exam&episodeId='+lower));
+  });
+  it('opens history in care without leaving the chart or losing the appointment',async()=>{
+    mount('episodes',upper,'&appointmentId='+visit);
+    const care=view+'care&episodeId='+upper+'&appointmentId='+visit;
+    expect((await screen.findByRole('link',{name:'Idővonal és előzmények'})).getAttribute('href')).toBe(care);
+    expect(screen.getByRole('link',{name:'Fogpótlások és javítások'}).getAttribute('href')).toBe(care+'&view=prostheses');
+    fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'),{target:{value:lower}});
+    await waitFor(()=>expect(mocks.router.replace).toHaveBeenCalledWith(view+'episodes&episodeId='+lower));
+  });
+  it.each(['exam','episodes'] as const)('creates the first episode inside %s and stays in that panel',async panel=>{
+    const fetch=mount(panel,null,panel==='episodes'?'&new=1':'');
+    fireEvent.click(await screen.findByRole('button',{name:'Kezelés indítása'}));
+    await waitFor(()=>expect(mocks.router.replace).toHaveBeenCalledWith(view+panel+'&episodeId='+upper));
+    expect(mocks.router.replace).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
   });
 });
 
