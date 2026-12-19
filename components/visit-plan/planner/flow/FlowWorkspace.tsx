@@ -9,16 +9,31 @@ import { Scope, type DentalStatus } from '../Scope';
 import { Alternatives, profiles } from './Alternatives';
 import { Panel, Openings, Timeline, Week, WeekControls, type Cell, type TimelineRow } from './Views';
 import { useSimulation } from './useSimulation';
+import { LiveVisitActions, type FlowTarget } from './LiveVisitActions';
 import { AddOpening, PlanEditor } from './PlanEditor';
 import '../planner.css';
 import './flow.css';
 
-export type FlowData = Context & { snapshot: FlowSnapshot; today: string; warnings: string[] };
-type Context = { initialVisitId?: string; visits?: PlannerVisit[]; dentalStatus?: DentalStatus };
+export type FlowData = Context & { planRevisions?: Record<string, string>; snapshot: FlowSnapshot; today: string; warnings: string[] };
+type Context = {
+  targets?: FlowTarget[];
+  slotId?: string;
+  onManage?: (id?: string) => void;
+  initialVisitId?: string; visits?: PlannerVisit[]; dentalStatus?: DentalStatus };
 type View = 'saved' | 'proposal' | 'manual';
 
 export function FlowLoader({ load, ...context }: Context & { load: (signal: AbortSignal) => Promise<FlowData> }) {
   const [revision, retry] = useState(0);
+  const [notice, setNotice] = useState('');
+  const targets = context.targets;
+  useEffect(() => {
+    function refresh(event: Event) {
+      const detail = (event as CustomEvent<FlowTarget>).detail;
+      if (detail && targets?.some(t => t.patientId === detail.patientId)) retry(n => n + 1);
+    }
+    window.addEventListener('treatment-flow:changed', refresh);
+    return () => window.removeEventListener('treatment-flow:changed', refresh);
+  }, [targets]);
   const [state, update] = useState<{ load: typeof load; value?: FlowData; loadedAt?: string; error?: string }>();
   useEffect(() => {
     const controller = new AbortController();
@@ -30,13 +45,18 @@ export function FlowLoader({ load, ...context }: Context & { load: (signal: Abor
     });
     return () => controller.abort();
   }, [load, revision]);
-  if (!state || state.load !== load) return <p role="status" className="tf-note">A kezelési terv és a szabad időpontok betöltése…</p>;
-  if (!state.value) return <div role="alert" className="tf-note">{state.error} <button type="button" className="underline" onClick={() => retry(n => n + 1)}>Újrapróbálás</button></div>;
-  return <FlowWorkspace key={revision} source={state.value} visits={state.value.visits} initialVisitId={state.value.initialVisitId}
-    loadedAt={state.loadedAt} {...context} onRefresh={() => retry(n => n + 1)} />;
+  const feedback = notice && <p className="tf-confirmed" role="status">{notice}</p>;
+  if (!state || state.load !== load) return <>{feedback} <p role="status" className="tf-note">A kezelési terv és a szabad időpontok betöltése…</p></>;
+  if (!state.value) return <>{feedback}<div role="alert" className="tf-note">{state.error} <button type="button" className="underline" onClick={() => retry(n => n + 1)}>Újrapróbálás</button></div></>;
+  return <>{feedback}<FlowWorkspace key={revision} source={state.value} visits={state.value.visits} initialVisitId={state.value.initialVisitId}
+    loadedAt={state.loadedAt} {...context} onChanged={(target, message) => {
+      setNotice(message);
+      window.dispatchEvent(new CustomEvent('treatment-flow:changed', { detail: target }));
+    }} onRefresh={() => { setNotice(''); retry(n => n + 1); }} /></>;
 }
 
-export function FlowWorkspace({ source, initialVisitId, dentalStatus, visits, loadedAt, onRefresh }: Context & {
+export function FlowWorkspace({ source, initialVisitId, dentalStatus, visits, loadedAt, onRefresh, targets, slotId, onManage, onChanged }: Context & {
+  onChanged?: (target: FlowTarget, message: string) => void;
   source: FlowData; loadedAt?: string; onRefresh?: () => void;
 }) {
   const { snapshot, today, warnings } = source;
@@ -51,7 +71,7 @@ export function FlowWorkspace({ source, initialVisitId, dentalStatus, visits, lo
   const [individual, setIndividual] = useState(false);
   const [stepId, setStep] = useState(initialVisitId);
   const [weekStart, setWeek] = useState('');
-  const [opening, setOpening] = useState<string>();
+  const [opening, setOpening] = useState<string | undefined>(slotId);
   const [dialog, showDialog] = useState<'plan' | 'opening'>();
   const [weights, setWeights] = useState<Weights>(PROFILES.balanced);
   const [option, setOption] = useState('');
@@ -154,6 +174,19 @@ export function FlowWorkspace({ source, initialVisitId, dentalStatus, visits, lo
   const invalid = response && 'error' in response;
   const preset = (Object.keys(profiles) as (keyof typeof profiles)[]).find(k => PROFILES[k].every((v, i) => v === weights[i]));
   const focusVisit = visits?.find(v => v.id === active?.id);
+  const target = targets?.find(t => t.episodeId === patient.id) ??
+    (patient.id === 'patient' && targets?.length === 1 ? targets[0] : undefined);
+  const version = target && source.planRevisions?.[target.episodeId];
+  const writable = !!(target && version && onChanged);
+  const baseline = snapshot.steps.filter(s => s.patient === patient.id);
+  const draftChanged = !saved && (steps.length !== baseline.length || steps.some((s, index) => {
+    const original = baseline[index];
+    return !original || original.id !== s.id || original.minutes !== s.minutes || original.gap !== s.gap || original.name !== s.name;
+  }));
+  function savedUpdate(message: string) {
+    showDialog(undefined);
+    if (target) onChanged?.(target, message);
+  }
   const short = data.steps.filter(s => {
     const a = forStep(s.id);
     return a && !fixed(s.id) && s.minutes > a.minutes;
@@ -166,8 +199,8 @@ export function FlowWorkspace({ source, initialVisitId, dentalStatus, visits, lo
   return <section className="vp-root tf" aria-label="Treatment Flow">
     <div className="tf-head">
       <div className="tf-status" data-saved={saved}>
-        {saved ? <span><Lock />Csak olvasható</span> : <span><FlaskConical />Szimuláció</span>}
-        <small>{!saved && <>Időtartamkorlát nélkül.<br /></>}Nincs mentés vagy foglalás.</small>
+        {saved ? <span>{writable ? <><Check />Mentett adatok</> : <><Lock />Csak olvasható</>}</span> : <span><FlaskConical />Vázlat</span>}
+        <small>{writable ? (saved ? 'Treatment Flow' : 'A javaslat külön foglalható.') : 'Nincs mentés vagy foglalás.'}</small>
       </div>
       <div className="tf-summary" role="status">
         {saved ? <>
@@ -208,6 +241,11 @@ export function FlowWorkspace({ source, initialVisitId, dentalStatus, visits, lo
           <SlidersHorizontal />Tervváltozatok{result ? ' (' + result.frontier.length + ')' : ''}</button>
       </>}
     </div>
+    {writable && <LiveVisitActions key={JSON.stringify([target.episodeId, active?.id, selected?.id])}
+      patient={patient} target={target} visit={focusVisit} active={active} slot={selected}
+      provider={doctorName(patient.doctor)} onManage={onManage} onChanged={savedUpdate}
+      draftChanged={draftChanged} onEdit={() => showDialog('plan')} />}
+    {opening && !slot && <p className="tf-note" role="alert">A megadott idősáv nem érhető el ennél a kezelésnél. Válassz másik szabad időpontot.</p>}
     {invalid && <p className="tf-note" role="alert">{response.error}</p>}
     {short.length > 0 && <details className="tf-warning">
       <summary><AlertCircle />{short.length} alkalom hosszabb a kijelölt idősávnál</summary>
@@ -226,7 +264,7 @@ export function FlowWorkspace({ source, initialVisitId, dentalStatus, visits, lo
     <div className="tf-body" data-lab={lab}>
       <div className="tf-board">
         <Panel title="Kezelési terv" icon={ListTree} className="tf-plan"
-          subtitle={patient.type} actions={!saved && <button type="button" className="tf-btn" onClick={() => showDialog('plan')}><Pencil />Szerkesztés</button>}>
+          subtitle={patient.type} actions={(writable || !saved) && <button type="button" className="tf-btn" onClick={() => showDialog('plan')}><Pencil />Szerkesztés</button>}>
           <div className="tf-identity">
             {multiple ? <select aria-label="Beteg kiválasztása" value={patientId} onChange={e => pick(e.target.value)}>
               {data.patients.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -296,7 +334,9 @@ export function FlowWorkspace({ source, initialVisitId, dentalStatus, visits, lo
       {lab && <Alternatives result={result} chosen={chosen} weights={weights} change={change}
         select={key => { setOption(key); setWeek(''); }} onClose={() => showLab(false)} />}
     </div>
-    {dialog === 'plan' && <PlanEditor data={data} patient={patient} onApply={apply} onClose={() => showDialog(undefined)} />}
+    {dialog === 'plan' && <PlanEditor data={data} patient={patient} onApply={apply} onClose={() => showDialog(undefined)}
+      preview={!saved} persist={writable ? { patientId: target.patientId, episodeId: target.episodeId, revision: version,
+        baseline: snapshot, onSaved: () => savedUpdate('A kezelési tervet mentettük. ' + patient.name) } : undefined} />}
     {dialog === 'opening' && <AddOpening data={data} patient={patient} today={today} onApply={apply} onClose={() => showDialog(undefined)} />}
   </section>;
 }

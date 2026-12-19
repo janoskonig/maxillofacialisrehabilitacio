@@ -26,7 +26,7 @@ const past = { ...future, id: 'old', startTime: '2026-12-01T10:00:00Z', stepLabe
 beforeEach(() => vi.setSystemTime(new Date('2027-01-10T00:00:00Z')));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-describe('Read-only chart appointments', () => {
+describe('Chart appointment history', () => {
   it('uses the patient form episode selector without submitting edits or loading a booking workflow', async () => {
     const read = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({
       users: [], institutions: [], quoteRequests: [], treatmentTypes: [], matches: [], episodes,

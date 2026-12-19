@@ -43,7 +43,7 @@ async function readVisits(patientId: string, episodeId: string, rows: WorklistIt
     ? 'Van alkalom nélküli munkafázis. Ellenőrizd a kezelési tervet.'
     : board.unattachedAppointments?.length ? 'Van alkalomhoz nem rendelt foglalás. Ellenőrizd a kezelési tervet.' : null;
 
-  return plannerGroups(groups).map(group => {
+  const visits = plannerGroups(groups).map(group => {
     const visit = toPlannerVisit(group, label, new Map(), {
       itemByWorkPhaseId, loading: false, convertAllBusy: false, blockedItem,
       // Simulation ignores visit duration. Still run every other worklist guard,
@@ -52,20 +52,31 @@ async function readVisits(patientId: string, episodeId: string, rows: WorklistIt
         item.durationMinutes > 0 ? item : { ...item, durationMinutes: 1 }, {}, getWorklistItemKey(item),
       ).state,
     }, true);
+    if (group.visit.appointmentId || group.phases.some(p => p.status !== 'pending' || p.appointmentId)) {
+      visit.planLocked = true;
+    }
+    if (group.phases.length > 1 || group.phases.some(p => p.mergedIntoStepId)) visit.keepGroup = true;
     if (incomplete && visit.status === 'open') visit.unavailable = incomplete;
     return visit;
   });
+  const planRevisions: Record<string, string> = {};
+  if (typeof board.planRevision === 'string') planRevisions[episodeId] = board.planRevision;
+  return { visits, planRevisions };
 }
 
 /** Read the saved plan only. The caller decides when to search for openings. */
-export async function loadEpisodeVisits(patientId: string, episodeId: string, signal: AbortSignal): Promise<PlannerVisit[]> {
+export async function loadEpisodePlan(patientId: string, episodeId: string, signal: AbortSignal) {
   if (!patientId || !episodeId) throw new Error('Hiányzik a beteg vagy a kezelés azonosítója.');
   const items = await worklist('patientId=' + encodeURIComponent(patientId), signal);
   return readVisits(patientId, episodeId, items, signal);
 }
 
+export async function loadEpisodeVisits(patientId: string, episodeId: string, signal: AbortSignal): Promise<PlannerVisit[]> {
+  return (await loadEpisodePlan(patientId, episodeId, signal)).visits;
+}
+
 export async function loadClinicSnapshot(episodes: TimelineEpisode[], signal: AbortSignal): Promise<{
-  snapshot: FlowSnapshot; today: string; warnings: string[];
+  snapshot: FlowSnapshot; today: string; warnings: string[]; visits: PlannerVisit[]; planRevisions: Record<string, string>;
 }> {
   const selected = episodes.filter(ep => ep.status === 'open' && !ep.closedAt && !ep.patientDeceased);
   if (!selected.length || selected.length > 5 || selected.some(ep => !ep.patientId || !ep.episodeId)) {
@@ -79,12 +90,17 @@ export async function loadClinicSnapshot(episodes: TimelineEpisode[], signal: Ab
   const warnings = new Set<string>();
   const doctors = new Map<string, string>();
   const slots = new Map<string, FlowAppointment>();
+  const allVisits: PlannerVisit[] = [];
+  const planRevisions: Record<string, string> = {};
   const combined: FlowSnapshot = { doctors: [], patients: [], steps: [], appointments: [], assignments: [] };
   let today = '';
 
   // loadFlowSnapshot already parallelizes slot reads. Keep one episode in flight at a time.
   for (const ep of selected) {
-    const visits = await readVisits(ep.patientId, ep.episodeId, items, signal);
+    const plan = await readVisits(ep.patientId, ep.episodeId, items, signal);
+    const { visits } = plan;
+    allVisits.push(...visits);
+    Object.assign(planRevisions, plan.planRevisions);
     if (!visits.some(v => v.status === 'open')) warnings.add(ep.patientName + ' – Nincs tervezhető alkalom.');
     if (ep.obstacles?.length) {
       for (const visit of visits) if (visit.status === 'open') visit.unavailable ||= 'A kezelés jelenleg szünetel.';
@@ -115,7 +131,7 @@ export async function loadClinicSnapshot(episodes: TimelineEpisode[], signal: Ab
   combined.doctors = Array.from(doctors, ([id, name]) => ({ id, name }));
   combined.appointments = Array.from(slots.values());
   try {
-    return { today, snapshot: validateSnapshot(combined, today), warnings: Array.from(warnings) };
+    return { today, visits: allVisits, planRevisions, snapshot: validateSnapshot(combined, today), warnings: Array.from(warnings) };
   } catch {
     throw new Error('A kezelések adatai hiányosak, vagy a foglalt időpontok ütköznek. Ellenőrizd a terveket.');
   }

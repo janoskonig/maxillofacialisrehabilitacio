@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { CalendarDays, Eye, ListTree, RefreshCw, RotateCcw } from 'lucide-react';
+import { CalendarDays, CalendarCheck, ListTree, RefreshCw, RotateCcw } from 'lucide-react';
 import { DELAY_REASONS, NEXT_ACTIONS, budapestToday, slotSecured, type CareAppointment, type SchedulingRequest } from '@/lib/aftercare/model';
 import { groupSchedulingRequests, type SchedulingGroup } from '@/lib/aftercare/scheduling-groups';
 import { treatmentPlannerHref } from '@/lib/treatment-workspace';
@@ -56,8 +56,8 @@ export function SchedulingQueue() {
   return <div className="space-y-4 text-gray-900 dark:text-gray-100">
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#143c3c] p-4 text-white">
       <div className="max-w-xl">
-        <h2 className="flex items-center gap-2 font-semibold"><Eye size={18} aria-hidden />Rögzített adatok · csak olvasás</h2>
-        <p className="mt-1 text-sm text-teal-50">A szűrők és a darabszámok a rögzített adatokat mutatják. A tervezetek frissítéskor vagy az oldal elhagyásakor törlődnek.</p>
+        <h2 className="flex items-center gap-2 font-semibold"><CalendarCheck size={18} aria-hidden />Visszarendelések kezelése</h2>
+        <p className="mt-1 text-sm text-teal-50">Kapcsold a beteg lefoglalt időpontját a visszarendeléshez, majd mentsd a módosítást.</p>
       </div>
       <Link prefetch={false} href="/calendar" className="inline-flex items-center gap-2 rounded-lg bg-[#e7f4ef] px-3 py-2 text-sm font-medium text-[#143c3c]">
         <CalendarDays size={16} aria-hidden />Naptár
@@ -86,7 +86,7 @@ export function SchedulingQueue() {
         {drafts[r.id] && <p role="status" className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
           Tervezet · {drafts[r.id].appointmentId ? appointmentDate(drafts[r.id].appointmentStart) : 'Nincs kapcsolt időpont'} · {DELAY_REASONS[drafts[r.id].delayReason]}
         </p>}
-        {active === r.id && <QueueEditor request={r} draft={drafts[r.id]} onChange={(value) => setDrafts(prev => {
+        {active === r.id && <QueueEditor onSaved={load} request={r} draft={drafts[r.id]} onChange={(value) => setDrafts(prev => {
           const next = { ...prev };
           if (value) next[r.id] = value;
           else delete next[r.id];
@@ -104,13 +104,15 @@ export function SchedulingQueue() {
   </div>;
 }
 
-function QueueEditor({ request, draft, onChange }: {
+function QueueEditor({ request, draft, onChange, onSaved }: {
+  onSaved: () => Promise<void>;
   request: SchedulingGroup;
   draft?: Draft;
   onChange: (value: Draft | null) => void;
 }) {
   const [appointments, setAppointments] = useState<CareAppointment[] | null>(null);
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   const baseline = original(request);
   const value = draft ?? baseline;
   const episodes = Array.from(new Set(request.members.map(member => member.episodeId)));
@@ -128,16 +130,32 @@ function QueueEditor({ request, draft, onChange }: {
     return () => { cancelled = true; };
   }, [request.patientId, requestedOn, request.dueOn, request.source]);
 
+  async function save() {
+    if (busy || !draft) return;
+    setBusy(true); setError('');
+    let updated = 0;
+    try {
+      for (const member of request.members) {
+        await requestJson('/api/aftercare/queue/' + member.id, {
+          appointmentId: value.appointmentId, delayReason: value.delayReason, expectedVersion: member.version,
+        }, 'PATCH');
+        updated++;
+      }
+      await onSaved();
+    } catch (e) {
+      setError((updated ? updated + ' visszarendelés mentve. A többihez frissítsd a listát. ' : '') + (e as Error).message);
+    } finally { setBusy(false); }
+  }
   function update(changes: Partial<Draft>) {
     const next = { ...value, ...changes };
     onChange(next.appointmentId === baseline.appointmentId && next.delayReason === baseline.delayReason ? null : next);
   }
 
   return <div className="mt-3 space-y-3 rounded-xl border border-[#d9e5e1] bg-[#e7f4ef] p-3 dark:border-teal-900 dark:bg-teal-950/50">
-    <p className="text-sm">Előnézet · a változtatásokat nem mentjük.</p>
+    <p className="text-sm">A kapcsolat megszüntetésekor a lefoglalt időpont megmarad a naptárban.</p>
     <div className="grid gap-3 sm:grid-cols-2">
       <Field label="Időpont a beteghez">
-        <select className={inputClass} disabled={!appointments} value={value.appointmentId ?? ''}
+        <select className={inputClass} disabled={!appointments || busy} value={value.appointmentId ?? ''}
           onChange={event => {
             const appointment = appointments?.find(a => a.id === event.target.value);
             update({ appointmentId: appointment?.id ?? null, appointmentStart: appointment?.startTime ?? null });
@@ -149,7 +167,7 @@ function QueueEditor({ request, draft, onChange }: {
         </select>
       </Field>
       <Field label="Késés oka">
-        <select className={inputClass} value={value.delayReason}
+        <select className={inputClass} disabled={busy} value={value.delayReason}
           onChange={event => update({ delayReason: event.target.value as Draft['delayReason'] })}>
           <Options options={DELAY_REASONS} />
         </select>
@@ -159,11 +177,12 @@ function QueueEditor({ request, draft, onChange }: {
       : !appointments ? <p className="text-sm">Időpontok betöltése…</p>
       : !appointments.length && <p className="text-sm">Nincs a kéréshez kapcsolható időpont.</p>}
     <div className="flex flex-wrap items-center gap-3 text-sm">
-      {episodes.map((episode, index) => <Link key={episode} prefetch={false} href={treatmentPlannerHref(request.patientId, episode)}
+      <button type="button" className="btn-primary" disabled={busy || !appointments || !draft} onClick={save}>{busy ? 'Mentés…' : 'Mentés'}</button>
+      {episodes.map((episode, index) => <Link key={episode} prefetch={false} href={treatmentPlannerHref(request.patientId, episode) + (episode ? '&' : '?') + 'appointments=1'}
         className="inline-flex items-center gap-2 rounded-lg bg-[#08766b] px-3 py-2 font-medium text-white hover:bg-teal-800">
         <ListTree size={16} aria-hidden />Treatment Flow{episodes.length > 1 && ` · ${index + 1}. kezelés`}
       </Link>)}
-      {draft && <button type="button" className="inline-flex items-center gap-1 font-medium text-teal-900 dark:text-teal-200" onClick={() => onChange(null)}>
+      {draft && <button type="button" className="inline-flex items-center gap-1 font-medium text-teal-900 dark:text-teal-200" disabled={busy} onClick={() => onChange(null)}>
         <RotateCcw size={15} aria-hidden />Visszaállítás
       </button>}
     </div>

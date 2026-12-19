@@ -90,3 +90,27 @@
   .tf-history-row > button > svg { grid-area: 1 / 2 / span 3; }
   .tf-history-badge { justify-self: start; }
 }
+.tf-history-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 14px; }
+.tf-new-appointment, .tf-history-actions button {
+  display: inline-flex; gap: 6px; align-items: center; justify-content: center;
+  font-weight: 600; padding: 7px 12px; border: 1px solid var(--hist-stroke);
+  border-radius: 8px; color: var(--hist-strong); min-height: 42px;
+}
+.tf-history-actions button[data-danger] { color: #a43333; border-color: #dfabab; }
+.dark .tf-history-actions button[data-danger] { color: #ffb8ac; }
+.tf-history-actions button[data-danger]:hover { color: #8c2828; background: #ffe6e6; }
+.tf-new-appointment { color: #133e38; background: #99f0d7; border-color: #99f0d7; margin-left: auto; }
+.tf-new-appointment:hover { background: white; }
+.tf-history-head button + a { margin-left: 0; }
+.tf-appointment-dialog .vp-primary { background: #096f60; color: #fff; }
+.tf-appointment-dialog .vp-primary[data-danger=true] { background: #a43333; }
+.tf-appointment-fields, .tf-appointment-fields label { display: grid; min-width: 0; gap: 12px; overflow-wrap: anywhere; }
+.tf-appointment-fields label { gap: 5px; font-size: 13px; font-weight: 600; }
+.tf-appointment-fields .tf-late { display: flex; gap: 8px; align-items: center; }
+.tf-appointment-fields :is(input:not([type=checkbox]), select, textarea) {
+  width: 100%; min-width: 0; padding: 9px; font-weight: 400; font-size: 15px;
+  min-height: 42px; border: 1px solid var(--vp-line); border-radius: 8px; color: var(--vp-ink); background: var(--vp-surface);
+}
+.tf-appointment-fields textarea { min-height: 80px; resize: vertical; }
+.tf-appointment-fields [role=alert] { color: var(--vp-gold); background: var(--vp-honey); padding: 8px; border-radius: 7px; }
+.tf-book-summary { border-radius: 9px; background: var(--vp-aqua); color: var(--vp-green); padding: 12px; }

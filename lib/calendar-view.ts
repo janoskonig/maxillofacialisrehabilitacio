@@ -35,6 +35,8 @@ export interface CalendarAppointment {
 }
 
 export interface CalendarSlot {
+  version?: string;
+  hasHistory?: boolean;
   id: string;
   providerId: string;
   slotPurpose: string | null;

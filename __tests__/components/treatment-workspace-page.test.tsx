@@ -20,7 +20,13 @@ vi.mock('@/components/PatientHeaderBar', () => ({ PatientHeaderBar: () => <div>B
 vi.mock('@/components/PatientTabsNav', () => ({ PatientTabsNav: () => <nav>Fülek</nav> }));
 vi.mock('@/components/EpisodeTreatmentPlanEditor', () => ({ EpisodeTreatmentPlanEditor: ({ episodeId, onStateChange }: { episodeId: string; onStateChange?: (state: { dirty: boolean; saving: boolean }) => void }) => <div data-testid="clinical-plan">{episodeId}<button onClick={() => onStateChange?.({ dirty: true, saving: false })}>Mark plan unsaved</button></div> }));
 vi.mock('@/components/visit-plan/PatientEpisodePlan', () => ({ PatientEpisodePlan: ({ episode, onManageAppointments }: { episode: { id: string }; onManageAppointments: () => void }) => <div data-testid="plan">{episode.id}:workspace<button onClick={()=>onManageAppointments()}>Státusz megnyitása</button></div> }));
-vi.mock('@/components/treatment-flow/FlowAppointments', () => ({ FlowAppointments: ({ episodeId, canPlan }: { episodeId: string; canPlan: boolean }) => <div data-testid="appointments" data-can-plan={canPlan}>{episodeId}</div> }));
+vi.mock('@/components/treatment-flow/FlowAppointments', () => ({
+  FlowAppointments: ({ episodeId, canPlan, statusAppointmentId, onStatusOpened }: {
+    episodeId: string | null; canPlan: boolean; statusAppointmentId?: string; onStatusOpened: () => void;
+  }) => <div data-testid="appointments" data-can-plan={canPlan} data-episode={episodeId ?? ''}>
+    {episodeId}{statusAppointmentId && <button onClick={onStatusOpened}>{statusAppointmentId}</button>}
+  </div>,
+}));
 vi.mock('@/components/PatientStageStepper', () => ({ PatientStageStepper: ({ episodeId }: { episodeId: string }) => <div data-testid="stage">{episodeId}</div> }));
 vi.mock('@/components/PatientStageSelector', () => ({ PatientStageSelector: () => <div>Régi stádiumkezelés</div> }));
 vi.mock('@/components/EpisodeRecallPanel', () => ({ EpisodeRecallPanel: ({ episodeId }: { episodeId: string }) => <div data-testid="recall">{episodeId}</div> }));
@@ -103,6 +109,43 @@ describe('Treatment plan and appointments page', () => {
     window.history.replaceState(null, '', '/#gyors-foglalas');
     await setup();
     expect(await screen.findByTestId('appointments')).toBeInTheDocument();
+  });
+
+  it.each([0, 1, 2])('keeps a standalone calendar link in full history with %i episodes after an edit', async count => {
+    window.history.replaceState(null, '', '/?statusAppointmentId=standalone#gyors-foglalas');
+    await setup({
+      episodes: ['upper', 'lower'].slice(0, count).map(id => ({ id, caseTitle: id, status: 'open' })),
+      appointments: [{ id: 'standalone', episodeId: null, startTime: '2027-01-21T10:00:00Z', occurredOn: '2027-01-21', appointmentStatus: null, clinician: 'Doctor' }],
+    });
+    const panel = await screen.findByTestId('appointments');
+    expect(panel).toHaveAttribute('data-can-plan', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'standalone' }));
+    vi.mocked(fetch).mockClear();
+    await act(async () => { window.dispatchEvent(new CustomEvent('treatment-flow:changed', { detail: { patientId: 'patient', episodeId: null } })); });
+    expect(fetch).toHaveBeenCalledWith('/api/patients/patient/aftercare', expect.anything());
+    expect(fetch).toHaveBeenCalledWith('/api/patients/patient/episodes', expect.anything());
+    expect(screen.getByTestId('appointments')).toBe(panel);
+    expect(panel).toHaveAttribute('data-episode', '');
+    expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
+    if (count) {
+      fireEvent.change(screen.getByLabelText('Kezelés kiválasztása'), { target: { value: 'upper' } });
+      expect(screen.getByTestId('plan')).toHaveTextContent('upper');
+    }
+  });
+
+  it.each([0, 2])('allows patient history with %i episodes without auto-selecting a plan', async count => {
+    window.history.replaceState(null, '', '/?view=plan#gyors-foglalas');
+    await setup({ episodes: ['upper', 'lower'].slice(0, count).map(id => ({ id, caseTitle: id, status: 'open' })) });
+    expect(await screen.findByTestId('appointments')).toHaveAttribute('data-episode', '');
+    expect(screen.getByTestId('appointments')).toHaveAttribute('data-can-plan', 'true');
+    expect(screen.queryByTestId('plan')).not.toBeInTheDocument();
+  });
+
+  it('rejects a stale calendar appointment before offering patient booking', async () => {
+    window.history.replaceState(null, '', '/?statusAppointmentId=unknown#gyors-foglalas');
+    await setup();
+    expect(screen.getByRole('alert')).toHaveTextContent('nem található');
+    expect(screen.queryByTestId('appointments')).not.toBeInTheDocument();
   });
 
   it('opens the treatment selected by a waiting-list link', async () => {

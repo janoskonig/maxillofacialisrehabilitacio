@@ -40,8 +40,8 @@ export default function KezelesiUtUtmutatoPage() {
             <section>
               <h2>1. Rögzített kezelések és időpontok</h2>
               <p className="mb-4 rounded-lg bg-teal-50 p-4 text-teal-950 dark:bg-teal-950 dark:text-teal-100">
-                A <strong>Mentett terv</strong> nyílik meg először. A Treatment Flow felületén a rendelőben rögzített adatokat csak olvasni lehet.
-                A külön megnyitható javaslatok és kézi vázlatok nem változtatják meg a betegkartont vagy a foglalásokat. A beteg nem kap értesítést.
+                A <strong>Mentett terv</strong> a beteg rögzített alkalmait mutatja. A terv mentése és az időpont foglalása két külön lépés.
+                A javaslatokat szabadon kipróbálhatod. A megerősített foglalás, módosítás vagy törlés a rendelő naptárát frissíti, és értesítést is küldhet.
               </p>
               <ol className="list-decimal pl-6 space-y-2">
                 <li>A betegkarton <strong>Kezelések</strong> fülén válassz kezelést, vagy az <strong>Új kezelés</strong> gombbal nyiss epizódot. A vizsgálat során rögzítheted az anamnézist és a fogazati státuszt.</li>
@@ -62,21 +62,26 @@ export default function KezelesiUtUtmutatoPage() {
             </section>
 
             <section>
-              <h2>3. Kézi változat készítése</h2>
-              <p>A <strong>Kézi terv</strong> nézetben a <strong>Szerkesztés</strong> gombbal módosíthatod a tervezett alkalmak sorrendjét, hosszát és a köztük szükséges szünetet. A <strong>Terv kipróbálása</strong> a vázlatot frissíti. A teljesített és a foglalt alkalmak védettek.</p>
-              <p>Válassz egy szabad időpontot a lehetséges vizitek megtekintéséhez. A <strong>Próba</strong> gombbal a vázlathoz rendelheted az alkalmat.</p>
-              <p>A kézzel kiválasztott időpont mellett az × gombbal feloldhatod a hozzárendelést. Ezzel az arra épülő kézi választások is törlődnek. A <strong>Próbaidőpont</strong> gombbal megnézheted, mit jelentene egy további szabad hely.</p>
+              <h2>3. Terv mentése és időpontok kezelése</h2>
+              <ol className="list-decimal pl-6 space-y-2">
+                <li>A <strong>Kezelési terv</strong> panelen válaszd a <strong>Szerkesztés</strong> gombot. Az <strong>Alkalom hozzáadása</strong> gombbal vehetsz fel új vizitet. Ellenőrizd a sorrendet, az időtartamot és a szükséges szüneteket, majd válaszd a <strong>Terv mentése</strong> gombot. A teljesített és a foglalt alkalmak védettek.</li>
+                <li>Válassz egy még szabad alkalmat és egy megfelelő idősávot. Kattints az <strong>Időpont foglalása</strong> gombra, ellenőrizd a beteget, az orvost és az időpontot, majd kattints a <strong>Lefoglalom</strong> gombra.</li>
+                <li>Az <strong>Összes időpont és előzmény</strong> alatt nyisd le a foglalást. Az <strong>Időpont módosítása</strong> gombbal választhatsz másik idősávot vagy módosíthatod a vizit típusát. Ellenőrizd és erősítsd meg a változtatást.</li>
+                <li>Ha egy jövőbeli, nyitott foglalásra nincs szükség, válaszd az <strong>Időpont törlése</strong> gombot. Megerősítés után az idősáv felszabadul, a tervezett alkalom újra foglalható. A lemondást a műveleti napló őrzi.</li>
+              </ol>
+              <p>A szerkesztési lehetőségek a jogosultságodtól és a kezelés állapotától függnek. Ha közben valaki módosította a tervet vagy az időpontot, töltsd be újra az adatokat, és ellenőrizd a változást.</p>
+              <p>A <strong>Kézi terv</strong> nézetben a <strong>Terv kipróbálása</strong> a vázlatot frissíti. A próbaidőpontok csak a tervezést segítik. Foglaláshoz válassz a rendelő szabad idősávjai közül.</p>
             </section>
 
             <section>
               <h2>4. Miért nem találok megfelelő időpontot?</h2>
-              <p>Ellenőrizd az orvost, a vizit célját, az időszakot és az előző alkalom utáni szünetet. A szimuláció a tervezettnél rövidebb helyet is javasolhat. Ilyenkor külön jelzi az eltérést. Az ütközéseket a naptári idősáv kezdetétől a végéig vizsgálja, így a hosszabb vizithez szükséges többletidő szabadon maradhat más javaslatok számára.</p>
+              <p>Ellenőrizd az orvost, a vizit célját, az időszakot és az előző alkalom utáni szünetet. A tervezettnél rövidebb idősávot is foglalhatsz. A naptár csak a kiválasztott idősávot tartja fenn, ezért foglalás előtt ellenőrizd, hogy elég lesz-e az idő.</p>
               <p>Nyisd le az <strong>Ellenőrizendő</strong> részt, ha megjelenik. A keresés kezelésenként legfeljebb 16 foglalható alkalmat és 80 különböző szabad helyet vizsgál. Ha egy előfeltétel már teljesült, de a teljesítés dátuma hiányzik, a szünetet a mai naptól számítja.</p>
             </section>
 
             <section>
               <h2>5. Szabad időpontok</h2>
-              <p>Az <Link href="/time-slots" className="underline">Időablakok</Link> oldalon ellenőrizheted az orvosok szabad idősávjait. A <strong>Lehetséges vizitek</strong> bekapcsolásával külön lekérheted az időpontra váró alkalmakat, és mentés nélkül kipróbálhatsz más időtartamot vagy célt.</p>
+              <p>Az <Link href="/time-slots" className="underline">Időablakok</Link> oldalon ellenőrizheted az orvosok szabad idősávjait. Az <strong>Új időablak</strong> gombbal hozhatsz létre szabad idősávot. A <strong>Lehetséges vizitek</strong> bekapcsolásával láthatod az időpontra váró alkalmakat.</p>
               <ul className="mt-3 list-disc pl-6 space-y-1">
                 <li><strong>Konzultáció</strong> – például első vizsgálat.</li>
                 <li><strong>Munkafázis</strong> – például lenyomatvétel, próba vagy átadás.</li>
@@ -100,7 +105,7 @@ export default function KezelesiUtUtmutatoPage() {
             <section>
               <h2>8. Napi teendők</h2>
               <p>A <Link href="/today" className="underline">Mai nap</Link> oldalon ellenőrizd a jóváhagyásra váró kéréseket és a <strong>Mai időpontok</strong> listáját. A feladatokat és az üzeneteket a saját oldalukon is megnyithatod.</p>
-              <p>Az <strong>Időpont részletei</strong> a beteg rögzített adatait nyitja meg. A <Link href="/calendar" className="underline">Naptár</Link> és a <Link href="/aftercare" className="underline">Visszarendelések</Link> oldalon ellenőrizheted a további időpontokat. A visszarendelési vázlatokat a frissítés és az oldal elhagyása törli.</p>
+              <p>Az <strong>Időpont részletei</strong> a beteg rögzített adatait nyitja meg. A <Link href="/calendar" className="underline">Naptár</Link> és a <Link href="/aftercare" className="underline">Visszarendelések</Link> oldalon ellenőrizheted a további időpontokat.</p>
             </section>
 
             <section>

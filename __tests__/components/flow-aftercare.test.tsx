@@ -30,6 +30,7 @@ function setup(requests = [request]) {
   const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
     if (url === '/api/aftercare/queue') return Response.json({ requests });
     if (url === '/api/patients/patient/aftercare') return Response.json({ appointments });
+    if (url === '/api/aftercare/queue/one' && _init?.method === 'PATCH') return Response.json({ ok: true });
     throw new Error('Unexpected request: ' + url);
   });
   vi.stubGlobal('fetch', fetcher);
@@ -40,14 +41,14 @@ function setup(requests = [request]) {
 it('keeps drafts for grouped follow-ups through filtering and links each treatment without booking', async () => {
   const fetcher = setup([request, { ...request, id: 'two', episodeId: 'other', prosthesisIds: ['lower'], prosthesisLabels: 'Alsó' }]);
   const view = await screen.findByRole('button', { name: 'Időpont' });
-  expect(screen.getByText('Rögzített adatok · csak olvasás')).toBeVisible();
+  expect(screen.getByText('Visszarendelések kezelése')).toBeVisible();
   expect(screen.queryByLabelText('Időpont a beteghez')).toBeNull();
   fireEvent.click(view);
-  expect(screen.getByText(/Előnézet · a változtatásokat nem mentjük/)).toBeVisible();
+  expect(screen.getByText(/A kapcsolat megszüntetésekor/)).toBeVisible();
   expect(screen.getByRole('link', { name: 'Példa' })).toHaveAttribute('href', '/patients/patient/stages?episodeId=treatment&view=aftercare#gondozas');
   expect(screen.getByRole('link', { name: 'Naptár' })).toHaveAttribute('href', '/calendar');
   expect(screen.getAllByRole('link', { name: /Treatment Flow/ }).map(link => link.getAttribute('href'))).toEqual([
-    '/patients/patient/planner?episodeId=treatment', '/patients/patient/planner?episodeId=other',
+    '/patients/patient/planner?episodeId=treatment&appointments=1', '/patients/patient/planner?episodeId=other&appointments=1',
   ]);
   await screen.findByRole('option', { name: /Dr. Minta/ });
   const select = screen.getByLabelText('Időpont a beteghez') as HTMLSelectElement;
@@ -58,7 +59,7 @@ it('keeps drafts for grouped follow-ups through filtering and links each treatme
   expect(preview).toHaveTextContent(appointmentDate(visit.startTime));
   expect(preview).toHaveTextContent('Laboratórium');
   expect(screen.getByText(/1 időpontra vár/)).toBeVisible();
-  expect(screen.queryByText(/Mentés|Új időpont foglalása/)).toBeNull();
+  expect(screen.getByRole('button', { name: 'Mentés' })).toBeEnabled();
   fireEvent.change(screen.getByLabelText('Mutasd'), { target: { value: 'secured' } });
   expect(screen.getByText('Nincs ilyen visszarendelés.')).toBeVisible();
   fireEvent.change(screen.getByLabelText('Mutasd'), { target: { value: 'all' } });
@@ -86,4 +87,16 @@ it('previews unlinking locally and restores the recorded booking when the queue 
   expect(screen.queryByRole('status')).toBeNull();
   expect(screen.getByLabelText('Időpont a beteghez')).toHaveValue('eligible');
   expect(fetcher.mock.calls.every(([, init]) => (init?.method ?? 'GET') === 'GET')).toBe(true);
+});
+
+it('saves a follow-up against the selected appointment and request version', async () => {
+  const fetcher = setup();
+  fireEvent.click(await screen.findByRole('button', { name: 'Időpont' }));
+  await screen.findByRole('option', { name: /Dr. Minta/ });
+  fireEvent.change(screen.getByLabelText('Időpont a beteghez'), { target: { value: 'eligible' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Mentés' }));
+  await screen.findByRole('button', { name: 'Időpont' });
+  const updates = fetcher.mock.calls.filter(([, init]) => init?.method === 'PATCH');
+  expect(updates).toHaveLength(1);
+  expect(JSON.parse(String(updates[0][1]?.body))).toEqual({ appointmentId: 'eligible', delayReason: 'none', expectedVersion: 1 });
 });

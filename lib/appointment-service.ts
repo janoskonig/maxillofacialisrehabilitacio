@@ -1,3 +1,4 @@
+import { matchesOpening, conflictsWithVisit, type ExpectedSlot } from '@/lib/flow-booking-checks';
 import { Pool, PoolClient } from 'pg';
 import { sendAppointmentBookingNotification, sendAppointmentBookingNotificationToPatient, sendAppointmentBookingNotificationToAdmins } from '@/lib/email';
 import { generateIcsFile } from '@/lib/calendar';
@@ -52,6 +53,8 @@ export interface CreateAppointmentParams {
   expectedAppointmentId?: string | null;
   /** Staff API bookings recheck eligibility even without a planner snapshot. */
   requireActivePatient?: boolean;
+  expectedSlot?: ExpectedSlot;
+  expectedVisitId?: string;
   /** Canonical recall task linked atomically to this control appointment. */
   recallTaskId?: string | null;
 }
@@ -161,7 +164,9 @@ export async function createAppointment(
     const plannerBooking = expectedAppointmentId !== undefined;
     if (plannerBooking || params.requireActivePatient) {
       // A KEY SHARE nem védené a halal_datum mezőt a tranzakció végéig.
-      const patient = await client.query('SELECT halal_datum FROM patients WHERE id = $1 FOR SHARE', [patientId]);
+      const patient = await client.query(
+        params.expectedSlot ? 'SELECT halal_datum FROM patients WHERE id = $1 FOR NO KEY UPDATE'
+          : 'SELECT halal_datum FROM patients WHERE id = $1 FOR SHARE', [patientId]);
       if (!patient.rows.length) {
         await client.query('ROLLBACK');
         return { ok: false, validationError: { error: 'Beteg nem található.', code: 'PATIENT_NOT_FOUND', status: 404 } };
@@ -207,17 +212,18 @@ export async function createAppointment(
     }
 
     // 1) Lock episode (consistent lock order) and enforce one-hard-next + care_pathway check
-    const episodeLock = plannerBooking || (episodeId && poolValue === 'work')
+    const checkEpisode = plannerBooking || !!(episodeId && params.expectedSlot);
+    const episodeLock = checkEpisode || (episodeId && poolValue === 'work')
       ? await client.query(
           `SELECT id, care_pathway_id, assigned_provider_id, patient_id, status FROM patient_episodes WHERE id = $1 FOR UPDATE`,
           [episodeId],
         )
       : null;
-    if (episodeLock && (!episodeLock.rows.length || (plannerBooking && episodeLock.rows[0].patient_id !== patientId))) {
+    if (episodeLock && (!episodeLock.rows.length || (checkEpisode && episodeLock.rows[0].patient_id !== patientId))) {
       await client.query('ROLLBACK');
       return { ok: false, validationError: { error: 'Epizód nem található', code: 'EPISODE_NOT_FOUND', status: 404 } };
     }
-    if (plannerBooking && episodeLock?.rows[0].status !== 'open') {
+    if (checkEpisode && episodeLock?.rows[0].status !== 'open') {
       await client.query('ROLLBACK');
       return { ok: false, validationError: { error: 'Csak aktív kezeléshez foglalható időpont.', code: 'EPISODE_NOT_OPEN', status: 409 } };
     }
@@ -239,12 +245,12 @@ export async function createAppointment(
           hasAnyPathway = epPwCheck.rows.length > 0;
         } catch { /* episode_pathways table might not exist */ }
       }
-      if (!hasAnyPathway) {
-        // No pathway → downgrade to consult pool (consultation before pathway assignment)
-        effectivePool = 'consult';
-      }
+      // Flow validates the explicitly selected work slot even when no pathway
+      // template exists. Keep the consultation fallback for older clients.
+      const plannedWork = hasAnyPathway || !!params.expectedSlot;
+      if (!plannedWork) effectivePool = 'consult';
 
-      if (hasAnyPathway) {
+      if (plannedWork) {
         // Keep materialized flags in sync before one-hard-next checks.
         // Without this, old rows can retain stale `is_future=true` and trigger
         // idx_appointments_one_hard_next (non-chain rows) even though start_time is already past.
@@ -409,6 +415,12 @@ export async function createAppointment(
     }
 
     const timeSlot = timeSlotResult.rows[0];
+    if (params.expectedSlot && (!matchesOpening(params.expectedSlot, timeSlot) ||
+        timeSlot.status !== 'available' ||
+        (timeSlot.slot_purpose && timeSlot.slot_purpose !== 'flexible' && timeSlot.slot_purpose !== poolValue))) {
+      await client.query('ROLLBACK');
+      return { ok: false, validationError: { error: 'Az idősáv megváltozott. Frissítsd az időpontokat.', code: 'SLOT_CHANGED', status: 409 } };
+    }
     const slotState = timeSlot.state ?? (timeSlot.status === 'available' ? 'free' : 'booked');
     if (slotState !== 'free') {
       await client.query('ROLLBACK');
@@ -474,7 +486,23 @@ export async function createAppointment(
     // we include it in the INSERT. On older DBs the column is missing and we fall
     // back to the legacy step_code/step_seq path automatically.
     const hasWorkPhaseIdColumn = await probeAppointmentsWorkPhaseIdColumn(db);
-    let durationMinutes = 30;
+    let durationMinutes = params.expectedSlot?.durationMinutes ?? 30;
+    if (params.expectedVisitId) {
+      // The same work-phase ID can move to a different visit during editing.
+      const current = await client.query(
+        `SELECT p.id FROM episode_work_phases p JOIN episode_visits v ON v.id = p.visit_id
+          WHERE p.id = $1 AND p.episode_id = $2 AND v.episode_id = $2 AND v.id = $3
+            AND p.status = 'pending' AND p.appointment_id IS NULL AND v.appointment_id IS NULL
+            AND p.merged_into_episode_work_phase_id IS NULL AND p.pool = $4
+            AND NOT EXISTS (SELECT 1 FROM episode_work_phases sibling WHERE sibling.visit_id = p.visit_id
+              AND sibling.id <> p.id AND sibling.status IN ('pending', 'scheduled')
+              AND sibling.merged_into_episode_work_phase_id IS NULL)
+          FOR UPDATE OF p, v`, [effectiveWorkPhaseId, episodeId, params.expectedVisitId, poolValue]);
+      if (!current.rows.length) {
+        await client.query('ROLLBACK');
+        return { ok: false, validationError: { error: 'A kezelési alkalom megváltozott. Töltsd újra a tervet.', code: 'VISIT_CHANGED', status: 409 } };
+      }
+    }
     if (effectiveWorkPhaseId && hasWorkPhaseIdColumn && episodeId) {
       // A zárolt idősáv hossza az elsődleges. Ha nincs megadva, ugyanaz a
       // vizitblokk számít, mint a munkalistán (durationMinutesForEpisodeStep).
@@ -523,6 +551,10 @@ export async function createAppointment(
       // SUM(integer) is bigint and may be returned as a string by pg.
       durationMinutes = [slotMinutes, phase.visit_planned_minutes, phase.visit_block_minutes, phase.duration_minutes]
         .map(Number).find((minutes) => minutes > 0) ?? durationMinutes;
+    }
+    if (params.expectedSlot && await conflictsWithVisit(client, patientId, params.expectedSlot, durationMinutes)) {
+      await client.query('ROLLBACK');
+      return { ok: false, validationError: { error: 'Az orvosnak vagy a betegnek ütköző időpontja van.', code: 'SLOT_CONFLICT', status: 409 } };
     }
     const endTime = new Date(startTime.getTime() + durationMinutes * 60 * 1000);
 

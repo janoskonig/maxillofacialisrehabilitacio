@@ -1,10 +1,12 @@
 'use client';
 
+import { CalendarBooking } from '@/components/treatment-flow/CalendarBooking';
+import { NotificationNotice, type NotificationNoticeData } from '@/components/appointments/NotificationNotice';
 import { PreviousAppointmentTime } from '@/components/appointments/PreviousAppointmentTime';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowRight, CalendarDays, Clock, RefreshCw, UserPlus } from 'lucide-react';
+import { ArrowRight, CalendarDays, CalendarPlus, Clock, RefreshCw, UserPlus } from 'lucide-react';
 import { Dashboard } from '@/components/Dashboard';
 import { ReferredPatientsPanel } from '@/components/staff/ReferredPatientsPanel';
 import { RemoteDataState } from '@/components/ui/RemoteDataState';
@@ -103,9 +105,13 @@ export default function TodaysAppointmentsPage() {
     return Array.from(map, ([email, name]) => ({ email, name })).sort((x, y) => x.name.localeCompare(y.name, 'hu'));
   }, [appointments]);
   const visible = useMemo(() => doctor ? appointments.filter(a => a.dentistEmail === doctor) : appointments, [doctor, appointments]);
+  const [booking, setBooking] = useState(false);
+  const [notice, setNotice] = useState<NotificationNoticeData | null>(null);
   if (!user) return <p className="p-6" role="status">Rendelés betöltése…</p>;
 
   const canAddPatient = user.role !== 'technikus';
+  const canPlan = canAddPatient && !user.restrictedView;
+  const canSelectPatients = canPlan && user.role !== 'beutalo_orvos';
   const next = stale || loadedDay.current !== day ? undefined : nextVisit(visible, now);
   const openCount = visible.filter(a => !a.appointmentStatus).length;
   const completed = visible.filter(a => a.appointmentStatus === 'completed').length;
@@ -113,6 +119,9 @@ export default function TodaysAppointmentsPage() {
   const date = new Date(now).toLocaleDateString('hu-HU', { timeZone: 'Europe/Budapest', year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
   return (
     <AppShell authenticatedUser={user} title="Mai nap" maxWidth="xl">
+      <NotificationNotice notice={notice} dismiss={() => setNotice(null)} />
+      {canSelectPatients && booking && <CalendarBooking onClose={() => setBooking(false)}
+        onSaved={result => { setBooking(false); setNotice(result); void fetchData(); }} />}
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <div>
           <p aria-hidden className="hidden md:block text-3xl font-bold">Mai nap</p>
@@ -127,6 +136,9 @@ export default function TodaysAppointmentsPage() {
             {doctors.map(d => <option key={d.email} value={d.email}>{d.email === user.email ? 'Saját rendelés' : d.name} ({appointments.filter(a => a.dentistEmail === d.email).length})</option>)}
           </select>}
           <Link className="btn-secondary hidden md:flex items-center gap-2 whitespace-nowrap" href={`/calendar?view=day&date=${day}`}><CalendarDays size={17} />Naptár</Link>
+          {canSelectPatients && <button type="button" className="btn-primary flex items-center justify-center gap-2 shrink-0" aria-label="Új időpont" onClick={() => setBooking(true)}>
+            <CalendarPlus size={18}/><span className="hidden xl:inline">Új időpont</span>
+          </button>}
           {canAddPatient && <Link className="btn-secondary flex shrink-0 items-center justify-center px-3 gap-2" aria-label="Új beteg" href="/patients/new"><UserPlus size={18}/><span className={doctors.length > 1 ? 'hidden xl:inline' : ''}>Új beteg</span></Link>}
           <button type="button" disabled={pending} aria-label="Mai időpontok frissítése" onClick={fetchData} className="btn-secondary mobile-touch-target grid place-items-center px-2"><RefreshCw size={17} className={pending ? 'animate-spin' : ''} /></button>
         </div>
@@ -142,7 +154,7 @@ export default function TodaysAppointmentsPage() {
           </div>
           <div className={dataStatus === 'success' ? '' : 'px-4'}>
             <RemoteDataState status={dataStatus} label="A mai időpontok" onRetry={fetchData}>
-              <FlowAgenda appointments={visible} now={now} clinical={user.role !== 'technikus' && !user.restrictedView} />
+              <FlowAgenda appointments={visible} now={now} clinical={canPlan} />
               {visible.length > 0 && <p className="py-4 px-3 sm:px-5 text-sm text-slate-600 dark:text-slate-300 border-t dark:border-gray-700">{completed} ellátva · {openCount} nyitott · {missed} nem jelent meg</p>}
             </RemoteDataState>
           </div>

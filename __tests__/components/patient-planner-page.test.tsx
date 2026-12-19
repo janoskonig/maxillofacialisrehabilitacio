@@ -41,7 +41,7 @@ const slots = [
   { id: 'later', startTime: '2027-01-25T13:00:00Z', durationMinutes: 60 },
 ].map(slot => ({ ...slot, dentistUserId: providerId, dentistName: upper.assignedProviderName, slotPurpose: 'work' }));
 
-type Search = { episodeId?: string; appointmentId?: string; workPhaseId?: string; stepCode?: string; pool?: string };
+type Search = { slotId?: string; episodeId?: string; appointmentId?: string; workPhaseId?: string; stepCode?: string; pool?: string };
 const plan = () => within(screen.getByRole('region', { name: 'Kezelési terv' }));
 const selectedVisit = () => plan().getByRole('button', { name: /Vázpróba/, pressed: true });
 const openDentition = () => act(async () => {
@@ -56,8 +56,8 @@ const page = (searchParams: Search) => <ToastProvider>
   <PatientPlannerPage params={{ id: 'patient' }} searchParams={searchParams} />
 </ToastProvider>;
 
-async function setup({ role = 'admin', episodes = [upper], deceased = false, search = {}, dentition = {}, states = [] }: {
-  role?: string | null; episodes?: typeof upper[]; deceased?: boolean; search?: Search; dentition?: Record<string, unknown>; states?: unknown[];
+async function setup({ role = 'admin', episodes = [upper], deceased = false, search = {}, dentition = {}, states = [], writable = false }: {
+  role?: string | null; episodes?: typeof upper[]; deceased?: boolean; search?: Search; dentition?: Record<string, unknown>; states?: unknown[]; writable?: boolean;
 } = {}) {
   vi.setSystemTime(new Date('2027-01-03T08:00:00Z'));
   // Run the same engine locally instead of relying on a browser worker.
@@ -66,6 +66,7 @@ async function setup({ role = 'admin', episodes = [upper], deceased = false, sea
   const calls: { url: string; method: string; headers: Headers }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url, method: init?.method ?? 'GET', headers: new Headers(init?.headers) });
+    if (url === '/api/appointments' && init?.method === 'POST' && writable) return Response.json({ appointment: { id: 'real' } }, { status: 201 });
     if (url === '/api/patients/patient') return Response.json({
       patient: { id: 'patient', nev: 'Teszt Anna', halalDatum: deceased ? '2026-12-02' : null, ...dentition },
     });
@@ -74,7 +75,7 @@ async function setup({ role = 'admin', episodes = [upper], deceased = false, sea
       return Response.json({ appointments: [{ patientId: 'patient', episodeId: 'upper', id: 'linked' }] });
     }
     if (url.startsWith('/api/appointments?patientId=patient&')) return Response.json({ appointments: [] });
-    if (url === '/api/episodes/upper/work-phases') return Response.json({ visits, workPhases: phases });
+    if (url === '/api/episodes/upper/work-phases') return Response.json({ visits, workPhases: phases, planRevision: writable ? 'a'.repeat(64) : undefined });
     if (url.endsWith('/treatment-plan')) return Response.json({ plan: { episodeId: 'upper', patientId: 'patient', states } });
     if (url.includes('wip-next-appointments')) return Response.json({ items });
     if (url.includes('slots-for-booking')) {
@@ -238,6 +239,35 @@ describe('Patient planner page', () => {
       expect(q.get('providerId')).toBe(providerId);
       expect(q.get('pool')).toBe('work');
     }
+    expect(calls.every(call => call.method === 'GET')).toBe(true);
+  });
+
+  it('books the selected live phase only after confirmation and refreshes the saved plan', async () => {
+    const { calls } = await setup({ search: { episodeId: 'upper', workPhaseId: 'w2', slotId: 'second' }, writable: true });
+    const button = screen.getByRole('button', { name: 'Időpont foglalása' });
+    expect(screen.queryByText('Csak olvasható')).toBeNull();
+    fireEvent.click(button);
+    const dialog = within(screen.getByRole('dialog', { name: 'Foglalás megerősítése' }));
+    expect(dialog.getByText(/Teszt Anna/)).toBeVisible();
+    expect(calls.every(call => call.method === 'GET')).toBe(true);
+    fireEvent.click(dialog.getByRole('button', { name: 'Lefoglalom' }));
+    await screen.findByText(/Időpont lefoglalva/);
+    await waitFor(() => expect(calls.filter(call => call.url.endsWith('/work-phases'))).toHaveLength(2));
+    const posts = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST');
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0][1]?.body))).toMatchObject({
+      patientId: 'patient', episodeId: 'upper', expectedVisitId: 'v2', workPhaseId: 'w2',
+      expectedAppointmentId: null, timeSlotId: 'second', expectedSlot: {
+        providerId, startTime: slots[1].startTime, durationMinutes: 60,
+      },
+    });
+  });
+
+  it('confirms a real proposal and never posts a trial opening', async () => {
+    const { calls } = await setup({ search: { episodeId: 'upper', workPhaseId: 'w1' }, writable: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Javaslat' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Időpont foglalása' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mégse' }));
     expect(calls.every(call => call.method === 'GET')).toBe(true);
   });
 

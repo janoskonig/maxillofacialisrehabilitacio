@@ -10,6 +10,9 @@ export type PlannerVisit = {
   actual: string | null;
   actualEnd?: string | null;
   needsMerge?: boolean;
+  /** Mixed clinical history is immutable. A group can move as a unit only. */
+  planLocked?: boolean;
+  keepGroup?: boolean;
   appointmentId?: string | null;
   phase?: { id: string; label: string; pool: string };
   start: string | null;

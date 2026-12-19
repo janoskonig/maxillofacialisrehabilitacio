@@ -5,6 +5,7 @@ import { ArrowUpRight, CalendarDays, GanttChart, AlertCircle, Clock, ListChecks 
 import { buildWorklistUrl } from '@/lib/build-worklist-url';
 import { clinicDateKey, clinicTime, formatAbsDateTime } from '@/lib/datetime';
 import { blockLabel } from '@/lib/episode-block-taxonomy';
+import { appointmentManagementHref } from '@/lib/appointment-navigation';
 import { treatmentPlannerHref, treatmentWorkspaceHref } from '@/lib/treatment-workspace';
 import { appointmentInstant } from '../visit-plan/planner/outcome';
 import { DAY_MS, STATUS_CONFIG } from './constants';
@@ -210,6 +211,10 @@ function Details({ episode, step, onPick, outside, showAll }: {
         {step.appointmentConflict && <p className="tg-block" role="alert">
           Az alkalom foglalása másik vizit munkafázisához kapcsolódik. Ellenőrizd az időpontok előzményeit.
         </p>}
+        {step.appointmentId && !step.appointmentConflict && !episode.patientDeceased && episode.status === 'open' &&
+          <Link className="tg-primary" prefetch={false} href={appointmentManagementHref({ id: step.appointmentId, patientId, episodeId })}>
+            Időpont kezelése <ArrowUpRight size={15} />
+          </Link>}
         {outside && <button type="button" onClick={showAll}>Mutasd a teljes idővonalon</button>}
       </>}
       {care ? <Link className="tg-primary" href={treatmentWorkspaceHref(patientId, episodeId, step?.appointmentId)}>

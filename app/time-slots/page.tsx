@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { getCurrentUser, type AuthUser } from '@/lib/auth';
 import { OpeningWorkspace } from '@/components/treatment-flow/OpeningWorkspace';
+import { CapacityPoolConfigManager } from '@/components/CapacityPoolConfigManager';
 import { FlowNav } from '@/components/treatment-flow/FlowNav';
 import { AppShell } from '@/components/layout/AppShell';
 
@@ -48,7 +49,11 @@ export default function TimeSlotsPage({ searchParams }: { searchParams: { slotId
     >
       <FlowNav active="slots" canManageSlots canPlan={!currentUser.restrictedView} />
       <OpeningWorkspace key={JSON.stringify([searchParams.day, searchParams.slotId])}
-        slotId={searchParams.slotId} day={searchParams.day} canPlan={!currentUser.restrictedView} />
+        user={currentUser} slotId={searchParams.slotId} day={searchParams.day} canPlan={!currentUser.restrictedView} />
+      {currentUser.role === 'admin' && !currentUser.restrictedView && <details className="card mt-5">
+        <summary className="cursor-pointer font-semibold">Kapacitás beállításai</summary>
+        <CapacityPoolConfigManager />
+      </details>}
     </AppShell>
   );
 }

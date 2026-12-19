@@ -245,3 +245,12 @@
   .cf-list .cf-row { gap: 9px; padding: 10px; }
   .cf-calendar .grid-cols-7 .cf-badge { font-size: 10px; padding: 2px 3px; }
 }
+
+.cf-edit, .cf-edit fieldset, .cf-edit-pair { display: grid; gap: 14px; min-width: 0; }
+.cf-edit-pair { grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); }
+.cf-edit label { display: grid; gap: 5px; font-size: 13px; font-weight: 600; min-width: 0; }
+.cf-edit label .cf-control { width: 100%; min-height: 42px; }
+.cf-edit .cf-draft { color: var(--cf-gold); }
+.cf-control.cf-delete { background: #b4232b; color: white; border-color: #b4232b; }
+.cf-control.cf-delete:hover { background: #8b1c21; }
+.cf-control:disabled { opacity: .6; cursor: default; }

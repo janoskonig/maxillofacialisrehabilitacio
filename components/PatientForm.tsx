@@ -180,7 +180,8 @@ const fieldToSectionMap: Record<string, string> = {
   // Note: betegvizsgalat section has many fields, we'll count all errors that don't belong to other sections
 };
 
-function PatientFormAppointments({ patientId, episodeId, deceased }: {
+function PatientFormAppointments({ patientId, patientName, episodeId, deceased }: {
+  patientName?: string | null;
   patientId: string;
   episodeId: string | null;
   deceased: boolean;
@@ -229,8 +230,8 @@ function PatientFormAppointments({ patientId, episodeId, deceased }: {
         </select>
       </label>
     )}
-    {!issue && <FlowAppointments patientId={patientId} episodeId={episode?.id ?? null} episodes={episodes}
-      canPlan={!deceased && episode?.status === 'open'} />}
+    {(!issue || issue === 'choose') && <FlowAppointments patientId={patientId} episodeId={episode?.id ?? null} episodes={episodes}
+      patientName={patientName} canPlan={!deceased && (!episode || episode.status === 'open')} />}
   </div>;
 }
 
@@ -1680,7 +1681,7 @@ export function PatientForm({
         {shouldShowSection('idopont') && ['admin', 'fogpótlástanász', 'beutalo_orvos'].includes(userRole) && (
           <div id="section-idopont" className="scroll-mt-24">
             {patientId ? <PatientFormAppointments key={JSON.stringify([patientId, episodeId])}
-              patientId={patientId} episodeId={episodeId} deceased={!!currentPatient?.halalDatum} />
+              patientId={patientId} patientName={currentPatient?.nev} episodeId={episodeId} deceased={!!currentPatient?.halalDatum} />
               : <p>A kezelési terv és az időpontok a beteg mentése után érhetők el.</p>}
           </div>
         )}

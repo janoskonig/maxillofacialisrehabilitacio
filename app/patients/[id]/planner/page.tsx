@@ -17,7 +17,7 @@ import { PatientEpisodePlan } from '@/components/visit-plan/PatientEpisodePlan';
 
 type Props = {
   params: { id: string };
-  searchParams: { episodeId?: string; appointmentId?: string; workPhaseId?: string; stepCode?: string; pool?: string };
+  searchParams: { episodeId?: string; appointmentId?: string; slotId?: string; appointments?: string; workPhaseId?: string; stepCode?: string; pool?: string };
 };
 
 export default function PatientPlannerPage({ params: { id }, searchParams }: Props) {
@@ -83,7 +83,8 @@ function ChartPlan({ patientId: id, patient, episodes, selected, searchParams }:
   const episode = selected?.status === 'open' && !patient.halalDatum ? selected : undefined;
   const open = episodes.filter(ep => ep.status === 'open');
   const workspace = episodeOverviewHref(id, selected?.id);
-  const [history, setHistory] = useState(false);
+  const [history, setHistory] = useState(searchParams.appointments === '1');
+  const [detail, setDetail] = useState<string | null>(null);
   return <>
     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
       {episode && open.length > 1 ?
@@ -91,12 +92,14 @@ function ChartPlan({ patientId: id, patient, episodes, selected, searchParams }:
           onChange={event => router.push(treatmentPlannerHref(id, event.target.value))}>
           {open.map(ep => <option key={ep.id} value={ep.id}>{ep.caseTitle || ep.chiefComplaint} · {new Date(ep.openedAt).toLocaleDateString('hu-HU')}</option>)}
         </select> : <h2 className="font-semibold">{selected?.caseTitle || selected?.chiefComplaint || 'Kezelési terv'}</h2>}
-      <button type="button" className="tf-btn" onClick={() => setHistory(!history)} aria-expanded={history} aria-controls="chart-appointments">
+      <button type="button" className="tf-btn" onClick={() => { setDetail(null); setHistory(!history); }} aria-expanded={history} aria-controls="chart-appointments">
         <CalendarDays />{history ? 'Vissza a tervhez' : 'Összes időpont és előzmény'}
       </button>
     </div>
     <div id="chart-appointments" hidden={!history}>
-      {history && <FlowAppointments patientId={id} episodes={episodes} episodeId={selected?.id ?? null} canPlan={false} />}
+      {history && <FlowAppointments patientId={id} episodes={episodes} episodeId={selected?.id ?? null} patientName={patient.nev} hidePlannerLink
+        statusAppointmentId={detail} onStatusOpened={() => setDetail(null)}
+        canPlan={!patient.halalDatum && (!!episode || (!searchParams.episodeId && !searchParams.appointmentId && !episodes.length))} />}
     </div>
     <div hidden={history}>
       {!episode ? <div className="card space-y-3">
@@ -110,7 +113,8 @@ function ChartPlan({ patientId: id, patient, episodes, selected, searchParams }:
               </Link>)}</>}
         </>}
       </div> : <PatientEpisodePlan patientId={id} episode={episode} patient={patient}
-        appointmentId={searchParams.appointmentId}
+        appointmentId={searchParams.appointmentId} slotId={searchParams.slotId}
+        onManageAppointments={id => { setDetail(id ?? null); setHistory(true); }}
         workPhaseId={searchParams.workPhaseId}
         requestedStep={searchParams.stepCode && !searchParams.workPhaseId
           ? { code: searchParams.stepCode, pool: searchParams.pool }

@@ -79,7 +79,7 @@ describe('Episode overview',()=>{
     expect(screen.getByText('Felső foghiány rehabilitációja')).toBeTruthy();expect(screen.getByText('Felső lemezes készülék')).toBeTruthy();
     expect(await screen.findByText('Felső fogpótlás elkészítése')).toBeTruthy();expect(screen.queryByText('Másik állcsont megőrzött régi szövege')).toBeNull();
     expect(screen.getByText('Dr. Felelős')).toBeTruthy();expect(within(screen.getByRole('region',{name:'A kezelés finanszírozásának összefoglalója'})).getByText(/Egyedi méltányosság/)).toBeTruthy();
-    expect(screen.queryByRole('button',{name:'Terv szerkesztése'})).toBeNull();
+    expect(screen.getByRole('button',{name:'Klinikai terv szerkesztése'})).toBeTruthy();
     expect(screen.queryByLabelText('Felső állcsont kezelési terve')).toBeNull();expect(screen.getByTestId('visits').textContent).toBe(upper);expect(screen.getByRole('region',{name:'Az epizód finanszírozása'})).toBeTruthy();expect(screen.getByRole('link',{name:'Idővonal és előzmények'}).getAttribute('href')).toBe(`/patients/${patientId}/stages?episodeId=${upper}`);
     expect(within(screen.getByRole('navigation',{name:'Betegkarton fülei'})).getByRole('link',{name:/^Kezelés/}).getAttribute('href')).toContain(`episodeId=${upper}`);
   });

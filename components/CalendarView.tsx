@@ -4,7 +4,9 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { format, startOfMonth, endOfMonth, addMonths, subMonths, addWeeks, subWeeks, addDays, subDays, startOfWeek, endOfWeek, eachDayOfInterval } from 'date-fns';
 import { hu } from 'date-fns/locale';
-import { ChevronLeft, ChevronRight, CalendarDays, CalendarRange, RefreshCw, Search, X } from 'lucide-react';
+import { CalendarBooking } from './treatment-flow/CalendarBooking';
+import { NotificationNotice, type NotificationNoticeData } from './appointments/NotificationNotice';
+import { CalendarPlus, ChevronLeft, ChevronRight, CalendarDays, CalendarRange, RefreshCw, Search, X } from 'lucide-react';
 import { MonthView } from './MonthView';
 import { WeekView } from './WeekView';
 import { DayView } from './DayView';
@@ -20,10 +22,13 @@ type ViewType = 'month' | 'week' | 'day';
 interface CalendarViewProps {
   canManageSlots?: boolean;
   canPlan?: boolean;
+  canSelectPatients?: boolean;
   onAppointmentClick?: (appointment: Appointment) => void;
 }
 
-export function CalendarView({ onAppointmentClick, canManageSlots = false, canPlan = true }: CalendarViewProps) {
+export function CalendarView({ onAppointmentClick, canManageSlots = false, canPlan = true, canSelectPatients = canPlan }: CalendarViewProps) {
+  const [booking, setBooking] = useState(false);
+  const [notice, setNotice] = useState<NotificationNoticeData | null>(null);
   const [ready, setReady] = useState(false);
   const [missing, setMissing] = useState(false);
   const requested = useRef<string | null>(null);
@@ -237,8 +242,13 @@ export function CalendarView({ onAppointmentClick, canManageSlots = false, canPl
   const views = { month: 'Hónap', week: 'Hét', day: 'Nap' } as const;
 
   return <section className="cf-workspace" aria-label="Rendelési naptár">
+    <NotificationNotice notice={notice} dismiss={() => setNotice(null)} />
+    {canSelectPatients && booking && <CalendarBooking onClose={() => setBooking(false)}
+      onSaved={result => { setBooking(false); setNotice(result); setCurrentDate(d => new Date(d)); }} />}
     <div className="cf-module cf-toolbar">
-      <span className="cf-badge">Rögzített adatok · csak olvasás</span>
+      {canSelectPatients && <button className="cf-control cf-primary" type="button" onClick={() => setBooking(true)}>
+        <CalendarPlus />Új időpont
+      </button>}
       <div className="cf-group">
         <button type="button" className="cf-control" onClick={goToToday}>Ma</button>
         <button type="button" className="cf-control" aria-label="Előző" onClick={() => navigateDate('prev')}><ChevronLeft /></button>

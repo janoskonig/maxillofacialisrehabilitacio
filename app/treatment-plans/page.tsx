@@ -89,7 +89,7 @@ export default function TreatmentPlansPage() {
       {linkFailed && <p role="alert">A hivatkozott kezelés nem elérhető. Válasszon kezelést a tervezőben.</p>}
       {group.length > 0 && <>
         <button type="button" className="tf-btn mb-2" onClick={() => setGroup([])}><ArrowLeft />Vissza az idővonalhoz</button>
-        <FlowLoader load={load} />
+        <FlowLoader load={load} targets={group} />
       </>}
       <div hidden={group.length > 0}>
         {canSelectPatients && <TreatmentPlannerLauncher />}
@@ -99,9 +99,8 @@ export default function TreatmentPlansPage() {
               <Icon aria-hidden />{label}
             </button>
           ))}
-          <span>Rögzített adatok · csak olvasás</span>
         </nav>
-        {activeTab === 'waiting' && <IntakeWaitingList readOnly />}
+        {activeTab === 'waiting' && <IntakeWaitingList readOnly={!canSelectPatients} />}
         {activeTab === 'obstacles' && <ObstacleWaitingList />}
         {activeTab === 'timeline' && <TreatmentPlanGantt onOpenPlans={canSelectPatients ? setGroup : undefined} />}
         {activeTab === 'capacity' && <CapacityForecastChart />}

@@ -8,7 +8,7 @@ import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import { episodeOverviewHref } from '@/lib/episode-overview';
 import type { PatientEpisode } from '@/lib/types';
 
-type PatientMatch = {
+export type PatientMatch = {
   id: string;
   nev: string | null;
   szuletesiDatum?: string | null;
@@ -20,7 +20,9 @@ const rowStyle = 'flex min-h-12 w-full items-center justify-between gap-3 rounde
 const actionStyle = 'text-sm font-medium text-medical-primary hover:underline dark:text-blue-300';
 const date = (iso: string) => new Date(iso).toLocaleDateString('hu-HU', { timeZone: 'Europe/Budapest' });
 
-function ActiveTreatments({ patient }: { patient: PatientMatch }) {
+type SelectPatient = (patient: PatientMatch, episode?: PatientEpisode) => void;
+
+function ActiveTreatments({ patient, onBook, requireEpisode }: { patient: PatientMatch; onBook?: SelectPatient; requireEpisode?: boolean }) {
   const { data, status, retry } = useRemoteData<{ episodes: PatientEpisode[] }>(
     patient.halalDatum ? null : `/api/patients/${patient.id}/episodes`
   );
@@ -28,6 +30,18 @@ function ActiveTreatments({ patient }: { patient: PatientMatch }) {
   if (status === 'loading') return <p>Aktív kezelések betöltése…</p>;
   if (status === 'error' || !Array.isArray(data?.episodes)) return <p>A kezelések nem tölthetők be. <button type="button" className={actionStyle} onClick={retry}>Újra</button></p>;
   const episodes = data.episodes.filter(ep => ep.patientId === patient.id && ep.status === 'open');
+  if (onBook && (episodes.length || !requireEpisode)) return <div className="space-y-2" aria-label="Kezelés kiválasztása">
+    {episodes.map(ep => <button key={ep.id} type="button" className={rowStyle} onClick={() => onBook(patient, ep)}>
+      <span className="text-left">
+        <strong className="block">{ep.caseTitle || ep.chiefComplaint || ep.carePathwayName || 'Aktív kezelés'}</strong>
+        <span className="text-xs">{[ep.assignedProviderName, ep.openedAt && date(ep.openedAt)].filter(Boolean).join(' · ')}</span>
+      </span>
+      <ArrowRight className="h-4 w-4" aria-hidden />
+    </button>)}
+    {!requireEpisode && <button type="button" className={rowStyle} onClick={() => onBook(patient)}>
+      Kezeléstől független időpont <ArrowRight className="h-4 w-4" aria-hidden />
+    </button>}
+  </div>;
   if (!episodes.length) return <p className="flex flex-wrap justify-between gap-2">
     Nincs aktív kezelés.
     <Link prefetch={false} href={episodeOverviewHref(patient.id) + '?new=1'} className={actionStyle}>Kezelés indítása a kartonon</Link>
@@ -48,7 +62,7 @@ function ActiveTreatments({ patient }: { patient: PatientMatch }) {
   </ul>;
 }
 
-export function TreatmentPlannerLauncher() {
+export function TreatmentPlannerLauncher({ onBook, requireEpisode }: { onBook?: SelectPatient; requireEpisode?: boolean } = {}) {
   const [query, setQuery] = useState('');
   const [debounced, setDebounced] = useState('');
   const [patient, setPatient] = useState<PatientMatch | null>(null);
@@ -70,22 +84,22 @@ export function TreatmentPlannerLauncher() {
     input.current?.focus();
   };
 
-  return <section aria-label="Kezeléstervező"
+  return <section aria-label={onBook ? 'Beteg kiválasztása' : 'Kezeléstervező'}
     className="rounded-xl border border-blue-100 bg-white p-4 text-sm text-gray-600 shadow-sm dark:border-gray-800 dark:bg-gray-900 dark:text-gray-300"
     onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); clear(); } }}>
     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <div className="flex items-center gap-3">
         <span className="rounded-lg bg-blue-50 p-2 text-medical-primary dark:bg-blue-950 dark:text-blue-300"><CalendarDays className="h-5 w-5" aria-hidden /></span>
         <div>
-          <h2 className="text-base font-semibold text-gray-900 dark:text-white">Kezeléstervező</h2>
+          <h2 className="text-base font-semibold text-gray-900 dark:text-white">{onBook ? 'Beteg kiválasztása' : 'Kezeléstervező'}</h2>
           <p className="text-xs">{patient
             ? [patient.szuletesiDatum && date(patient.szuletesiDatum), patient.kezeleoorvos].filter(Boolean).join(' · ') || patient.nev
-            : 'Kezelési terv és időpontok egy helyen'}</p>
+            : onBook ? 'Keress név vagy TAJ-szám szerint.' : 'Kezelési terv és időpontok egy helyen'}</p>
         </div>
       </div>
       <div className="relative flex items-center sm:w-1/2 sm:max-w-md">
         <Search className="pointer-events-none absolute left-3 h-4 w-4 text-gray-500" aria-hidden />
-        <input ref={input} type="search" autoComplete="off" placeholder="Név vagy TAJ-szám" aria-label="Beteg keresése a tervezőhöz"
+        <input ref={input} type="search" autoComplete="off" placeholder="Név vagy TAJ-szám" aria-label={onBook ? 'Beteg keresése a foglaláshoz' : 'Beteg keresése a tervezőhöz'}
           className="w-full rounded-lg border border-gray-300 bg-transparent py-2.5 pl-9 pr-10 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-gray-700 [&::-webkit-search-cancel-button]:hidden"
           value={patient ? patient.nev || 'Névtelen beteg' : query}
           onChange={e => { setPatient(null); setQuery(e.target.value); }}
@@ -97,7 +111,7 @@ export function TreatmentPlannerLauncher() {
       </div>
     </div>
     {(term || patient) && <div ref={results} aria-live="polite" className="mt-3 border-t border-gray-100 pt-3 dark:border-gray-800">
-      {patient ? <ActiveTreatments patient={patient} />
+      {patient ? <ActiveTreatments patient={patient} onBook={onBook} requireEpisode={requireEpisode} />
         : term.length < 2 ? <p>Írj be legalább két karaktert.</p>
         : status === 'loading' ? <p>Keresés…</p>
         : status === 'error' ? <p>A keresés sikertelen. <button type="button" className={actionStyle} onClick={retry}>Újra</button></p>

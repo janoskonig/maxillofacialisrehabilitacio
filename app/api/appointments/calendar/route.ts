@@ -172,6 +172,8 @@ export const GET = authedHandler(async (req, { auth }) => {
         ats.duration_minutes as "durationMinutes",
         ats.user_id as "providerId",
         ats.slot_purpose as "slotPurpose",
+        ats.updated_at::text AS version,
+        EXISTS (SELECT 1 FROM appointments past WHERE past.time_slot_id = ats.id) AS "hasHistory",
         ats.status,
         ats.cim,
         ats.teremszam,

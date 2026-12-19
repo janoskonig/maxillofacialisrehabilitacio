@@ -8,7 +8,7 @@ import { AppShell } from '@/components/layout/AppShell';
 import { ArrowRight, CalendarClock, CalendarDays, Download, ListTree, MapPin, Stethoscope, X } from 'lucide-react';
 import { FlowNav } from '@/components/treatment-flow/FlowNav';
 import { PreviousAppointmentTime } from '@/components/appointments/PreviousAppointmentTime';
-import { appointmentChartHref, visitLabel, visitTime } from '@/lib/appointment-navigation';
+import { appointmentManagementHref, appointmentChartHref, visitLabel, visitTime } from '@/lib/appointment-navigation';
 import { appointmentDateLabel } from '@/lib/appointment-date-label';
 import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import { useToast } from '@/contexts/ToastContext';
@@ -85,7 +85,7 @@ export default function CalendarPage() {
   return (
     <AppShell authenticatedUser={currentUser ?? undefined} title="Naptár" backTo="/" maxWidth="full">
       <FlowNav active="calendar" canManageSlots={canManageSlots} canPlan={canPlan} />
-      <CalendarView onAppointmentClick={select} canManageSlots={canManageSlots} canPlan={canPlan} />
+      <CalendarView onAppointmentClick={select} canManageSlots={canManageSlots} canPlan={canPlan} canSelectPatients={canManageSlots && canPlan} />
       {visit && (
         <div className="cf-workspace cf-overlay" onClick={close}>
           <div ref={dialog} tabIndex={-1} role="dialog" aria-labelledby="calendar-detail-heading"
@@ -112,6 +112,11 @@ export default function CalendarPage() {
               {patient && <Link className="cf-control cf-primary" href={appointmentChartHref({ ...visit, patientId: patient })}>
                 <ArrowRight />Betegkarton megnyitása
               </Link>}
+              {patient && canPlan && !visit.patientDeceased && (
+                <Link prefetch={false} className="cf-control" href={appointmentManagementHref({ ...visit, patientId: patient })}>
+                  <CalendarClock />Időpont kezelése
+                </Link>
+              )}
               {patient && canPlan && !visit.patientDeceased && (
                 <Link className="cf-control" href={treatmentPlannerHref(patient, visit.episodeId, visit.workPhaseId)}>
                   <ListTree />Kezelési terv

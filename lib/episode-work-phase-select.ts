@@ -1,4 +1,4 @@
-import { getDbPool } from './db';
+import type { Pool } from 'pg';
 
 /** SQL column list for episode_work_phases rows (API camelCase aliases). */
 export const EPISODE_WORK_PHASE_SELECT_COLUMNS = `ewp.id, ewp.episode_id as "episodeId", ewp.work_phase_code as "workPhaseCode",
@@ -25,7 +25,7 @@ export function getToothTreatmentSelectCols(): string {
   return `, tt.tooth_number as "toothNumber", ttc.label_hu as "treatmentLabel"`;
 }
 
-export async function getFullWorkPhaseQuery(pool: ReturnType<typeof getDbPool>, episodeId: string) {
+export async function getFullWorkPhaseQuery(pool: Pick<Pool, 'query'>, episodeId: string) {
   const ttJoin = getToothTreatmentJoin();
   const ttCols = getToothTreatmentSelectCols();
 

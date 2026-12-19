@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { manageTimeSlot } from '@/lib/time-slot-management';
+import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
 import { authedHandler, roleHandler } from '@/lib/api/route-handler';
 
@@ -97,105 +98,6 @@ export const GET = authedHandler(async (req, { auth }) => {
 });
 
 export const POST = roleHandler(['fogpótlástanász', 'admin'], async (req, { auth }) => {
-  const body = await req.json();
-  const { startTime, cim, teremszam, slotPurpose, durationMinutes } = body;
-
-  const validPurposes = ['consult', 'work', 'control', 'flexible'];
-  const finalSlotPurpose = validPurposes.includes(slotPurpose) ? slotPurpose : null;
-  const finalDurationMinutes =
-    typeof durationMinutes === 'number' && durationMinutes > 0 ? durationMinutes : null;
-
-  const DEFAULT_CIM = '1088 Budapest, Szentkirályi utca 47';
-  const finalCim = cim || DEFAULT_CIM;
-
-  if (!startTime) {
-    return NextResponse.json(
-      { error: 'Az időpont kezdete kötelező' },
-      { status: 400 }
-    );
-  }
-
-  const startDate = new Date(startTime);
-  const now = new Date();
-
-  if (startDate <= now) {
-    return NextResponse.json(
-      { error: 'Az időpont csak jövőbeli dátum lehet' },
-      { status: 400 }
-    );
-  }
-
-  const pool = getDbPool();
-  
-  const bodyUserId = body.userId;
-  const bodyUserEmail = body.userEmail;
-  
-  let userId: string;
-  
-  if (auth.role === 'admin') {
-    if (bodyUserId) {
-      const targetUserResult = await pool.query('SELECT id FROM users WHERE id = $1', [bodyUserId]);
-      if (targetUserResult.rows.length === 0) {
-        return NextResponse.json(
-          { error: 'A megadott felhasználó nem található' },
-          { status: 404 }
-        );
-      }
-      userId = targetUserResult.rows[0].id;
-    } else if (bodyUserEmail) {
-      const targetUserResult = await pool.query('SELECT id FROM users WHERE email = $1', [bodyUserEmail.toLowerCase().trim()]);
-      if (targetUserResult.rows.length === 0) {
-        return NextResponse.json(
-          { error: 'A megadott felhasználó nem található' },
-          { status: 404 }
-        );
-      }
-      userId = targetUserResult.rows[0].id;
-    } else {
-      const userResult = await pool.query('SELECT id FROM users WHERE email = $1', [auth.email]);
-      if (userResult.rows.length === 0) {
-        return NextResponse.json(
-          { error: 'Felhasználó nem található' },
-          { status: 404 }
-        );
-      }
-      userId = userResult.rows[0].id;
-    }
-  } else {
-    const userResult = await pool.query('SELECT id FROM users WHERE email = $1', [auth.email]);
-    if (userResult.rows.length === 0) {
-      return NextResponse.json(
-        { error: 'Felhasználó nem található' },
-        { status: 404 }
-      );
-    }
-    userId = userResult.rows[0].id;
-  }
-
-  const insertCols = ['user_id', 'start_time', 'status', 'cim', 'teremszam'];
-  const insertVals: unknown[] = [userId, startDate.toISOString(), 'available', finalCim, teremszam || null];
-  if (finalSlotPurpose !== null) {
-    insertCols.push('slot_purpose');
-    insertVals.push(finalSlotPurpose);
-  }
-  if (finalDurationMinutes !== null) {
-    insertCols.push('duration_minutes');
-    insertVals.push(finalDurationMinutes);
-  }
-  const placeholders = insertVals.map((_, i) => `$${i + 1}`).join(', ');
-  const result = await pool.query(
-    `INSERT INTO available_time_slots (${insertCols.join(', ')})
-     VALUES (${placeholders})
-     RETURNING 
-       id,
-       start_time as "startTime",
-       status,
-       cim,
-       teremszam,
-       created_at as "createdAt",
-       updated_at as "updatedAt"`,
-    insertVals
-  );
-
-  return NextResponse.json({ timeSlot: result.rows[0] }, { status: 201 });
+  const result = await manageTimeSlot(auth, { kind: 'create', body: await req.json().catch(() => null) });
+  return NextResponse.json(result, { status: 201 });
 });

@@ -143,7 +143,7 @@ export function PlanStep({ g, ctx, update }: { g: Guide; ctx: GuidedContext; upd
           </label>
         )}
         <p className="text-sm text-slate-500">
-          A pótlások és a javítási célok az epizód tervénél kezelhetők. Az időpontok a Treatment Flow nézetben tekinthetők meg.
+          A pótlások és a javítási célok az epizód tervénél kezelhetők. Az időpontokat a Treatment Flow nézetben foglalhatod le.
         </p>
         {g.supersedesReviewId && (
           <p className="text-sm">A lelet javítása megőrzi az epizód aktuális kezelési tervét.</p>

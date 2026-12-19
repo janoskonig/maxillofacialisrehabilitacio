@@ -16,6 +16,9 @@ export interface FlowStep {
   gap: number;
   completed: boolean;
   completedAt?: string;
+  /** Mixed clinical history is immutable. A group can move as a unit only. */
+  planLocked?: boolean;
+  keepGroup?: boolean;
   /** A blocked visit may not receive even a manually added trial slot. */
   blocked?: boolean;
   /** Omit for unrestricted openings. Empty means there is no suitable slot. */
@@ -23,6 +26,8 @@ export interface FlowStep {
 }
 
 export interface FlowAppointment {
+  /** Exact server timestamp for a real opening. Trial slots never have this. */
+  startTime?: string;
   id: string;
   doctor: string;
   day: string;

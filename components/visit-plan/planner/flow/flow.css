@@ -241,3 +241,16 @@
   .tf-procedure > button:first-child b { grid-column: 2; justify-self: start; }
   .tf-panel-title .tf-icon { display: none; }
 }
+
+.tf-live, .tf-confirmed {
+  display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:12px 16px;
+  margin-bottom:12px; border:1px solid var(--vp-line, #bbddd4); border-radius:12px;
+  background:var(--vp-soft, #e6f4f1); color:var(--vp-ink, #123f38);
+}
+.tf-live-step { display:grid; gap:3px; flex:1 1 260px; overflow-wrap:anywhere; }
+.tf-live-step span { font-size:13px; color:var(--vp-sub); }
+.tf-confirmed { font-size:14px; font-weight:600; }
+.tf-live button:disabled { opacity:.58; cursor:wait; }
+@container treatment (max-width: 520px) {
+  .tf-live .tf-btn { flex:1 0 auto; justify-content:center; min-height:44px; }
+}

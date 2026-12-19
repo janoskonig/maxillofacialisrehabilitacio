@@ -69,7 +69,7 @@ export default function PatientStagesPage() {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [appointmentsOpen, setAppointmentsOpen] = useState(false);
   const [statusAppointmentId, setStatusAppointmentId] = useState<string | null>(null);
-  const handleStatusOpened = useCallback(() => setStatusAppointmentId(null), []);
+  const [standaloneHistory, setStandaloneHistory] = useState(false);
   const [recallOpen, setRecallOpen] = useState(false);
   const [tasksOpen, setTasksOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -120,6 +120,8 @@ export default function PatientStagesPage() {
     const query = new URLSearchParams(workspaceQuery);
     setSelectedEpisodeId(query.get('episodeId'));
     setStatusAppointmentId(query.get('statusAppointmentId'));
+    if (query.get('statusAppointmentId')) setAppointmentsOpen(true);
+    setStandaloneHistory(false);
     const view=query.get('view');
     setWorkView(view==='aftercare'||view==='plan'||view==='prostheses'?view:null);
     setRequestedAppointment(query.get('appointmentId')??undefined);
@@ -220,12 +222,28 @@ export default function PatientStagesPage() {
     if (patientId) checkAuth();
   }, [router, patientId, showToast]);
 
+  useEffect(() => {
+    function refreshFlow(event: Event) {
+      if ((event as CustomEvent).detail?.patientId !== patientId) return;
+      setCareRetry(n => n + 1);
+      refreshStagesAndEpisodes();
+    }
+    window.addEventListener('treatment-flow:changed', refreshFlow);
+    return () => window.removeEventListener('treatment-flow:changed', refreshFlow);
+  }, [patientId, refreshStagesAndEpisodes]);
+
   const handleStageChanged = () => refreshStagesAndEpisodes();
 
   const linkedAppointment = requestedAppointment ?? (statusAppointmentId && typeof statusAppointmentId==='string'?statusAppointmentId:undefined);
-  const {episode:activeEpisode,issue} = resolveTreatment(
-    episodes, selectedEpisodeId, linkedAppointment, care?.appointments
-  );
+  // A standalone booking stays in the patient's full history after the deep link is
+  // acknowledged. Auto-selecting a single active episode would hide that booking.
+  const {episode:activeEpisode,issue} = standaloneHistory && !linkedAppointment && !selectedEpisodeId
+    ? { episode: null, issue: 'choose' as const }
+    : resolveTreatment(episodes, selectedEpisodeId, linkedAppointment, care?.appointments);
+  const handleStatusOpened = useCallback(() => {
+    setStandaloneHistory(issue === 'choose' && !requestedAppointment);
+    setStatusAppointmentId(null);
+  }, [issue, requestedAppointment]);
   useEffect(()=>{
     // Preserve the episode resolved from an appointment if the status panel closes.
     if (!selectedEpisodeId && activeEpisode && linkedAppointment) setSelectedEpisodeId(activeEpisode.id);
@@ -294,6 +312,16 @@ export default function PatientStagesPage() {
     return null;
   }
 
+  const appointmentSection = (
+    <WorkspaceSection id="gyors-foglalas" title="Összes időpont és előzmény" open={appointmentsOpen} onToggle={() => setAppointmentsOpen((v) => !v)}>
+      {isDeceased && <p className="mb-3 text-sm">Az ellátás lezárult. Új időpont nem foglalható.</p>}
+      <FlowAppointments key={activeEpisode?.id ?? 'none'} patientId={patientId} episodes={episodes}
+        episodeId={activeEpisode?.id ?? null} patientName={patient.nev}
+        canPlan={!isDeceased && (!activeEpisode || activeEpisode.status === 'open')}
+        statusAppointmentId={statusAppointmentId} onStatusOpened={handleStatusOpened} />
+    </WorkspaceSection>
+  );
+
   return (
     <AppShell authenticatedUser={currentUser ?? undefined}
       title="Kezelés és gondozás"
@@ -341,6 +369,7 @@ export default function PatientStagesPage() {
             {episodes.map(ep=><option key={ep.id} value={ep.id}>{ep.caseTitle||ep.chiefComplaint||'Kezelés'} · {ep.id.slice(0,8)} · {ep.status==='open'?'Aktív':ep.status==='closed'?'Lezárt':'Szünetel'}</option>)}
           </select>
         </label>:<Link href={episodeOverviewHref(patientId)} className="inline-block py-3 underline">Kezelések megnyitása</Link>}
+        {issue === 'choose' && !requestedAppointment && appointmentSection}
       </section>:<div className="space-y-4">
         <div><h1 className="text-2xl font-semibold">Kezelés, fogpótlások és gondozás</h1><p className="mt-1 text-sm text-slate-500">Közös idővonal az elkészítéstől az átadáson át a kontrollokig.</p></div>
         <section className="rounded-xl border border-gray-200 bg-white px-4 py-3 dark:border-gray-800 dark:bg-gray-900">
@@ -425,14 +454,9 @@ export default function PatientStagesPage() {
         </>}
 
         <div className="space-y-2">
-          <WorkspaceSection id="gyors-foglalas" title="Összes időpont és előzmény" open={appointmentsOpen} onToggle={() => setAppointmentsOpen((v) => !v)}>
-            {isDeceased && <p className="mb-3 text-sm">Az ellátás lezárult. Új időpont nem foglalható.</p>}
-            <FlowAppointments key={activeEpisode?.id ?? 'none'} patientId={patientId} episodes={episodes}
-              episodeId={activeEpisode?.id ?? null} canPlan={!isDeceased && activeEpisode?.status === 'open'}
-              statusAppointmentId={statusAppointmentId} onStatusOpened={handleStatusOpened} />
-          </WorkspaceSection>
+          {appointmentSection}
           {activeEpisode?.status==='open' && !isDeceased && <WorkspaceSection title="Kontroll és visszarendelés" open={recallOpen} onToggle={() => setRecallOpen((v) => !v)}>
-            <EpisodeRecallPanel readOnly key={`recall-${activeEpisode.id}`} episodeId={activeEpisode.id} patientId={patientId} />
+            <EpisodeRecallPanel readOnly={currentUser?.restrictedView} key={`recall-${activeEpisode.id}`} episodeId={activeEpisode.id} patientId={patientId} />
           </WorkspaceSection>}
           <WorkspaceSection title="Beteghez kapcsolódó feladatok" open={tasksOpen} onToggle={() => setTasksOpen((v) => !v)}>
             <PatientQuickTaskBlock patientId={patientId} />

@@ -1,3 +1,4 @@
+import { expectedSlotSchema } from '@/lib/flow-booking-checks';
 import { NextRequest, NextResponse } from 'next/server';
 import { VISIT_PHASES_SQL } from '@/lib/queries/todays-appointments';
 import { isValidUUID } from '@/lib/validation';
@@ -140,6 +141,7 @@ export const GET = authedHandler(async (req, { auth }) => {
 });
 
 export const POST = roleHandler(['beutalo_orvos', 'admin', 'fogpótlástanász'], async (req, { auth }) => {
+  if (auth.restrictedView) return NextResponse.json({ error: 'Korlátozott nézetből nem kezelhető időpont.' }, { status: 403 });
   const body = await req.json();
   const {
     patientId,
@@ -158,6 +160,11 @@ export const POST = roleHandler(['beutalo_orvos', 'admin', 'fogpótlástanász']
     expectedAppointmentId,
     recallTaskId,
   } = body;
+  const expectedSlot = expectedSlotSchema.optional().safeParse(body.expectedSlot);
+  if (!expectedSlot.success || (body.expectedVisitId !== undefined &&
+      (!isValidUUID(body.expectedVisitId) || !workPhaseId || !episodeId || expectedAppointmentId !== null || !expectedSlot.data))) {
+    return NextResponse.json({ error: 'Érvénytelen idősáv vagy kezelési alkalom.' }, { status: 400 });
+  }
   const bodyRequiresPrecommit = body.requiresPrecommit === true;
 
   const validCreatedVia = ['worklist', 'patient_form', 'patient_self', 'admin_override', 'surgeon_override', 'migration', 'google_import'] as const;
@@ -210,6 +217,8 @@ export const POST = roleHandler(['beutalo_orvos', 'admin', 'fogpótlástanász']
 
   const outcome = await createAppointment(db, {
     requireActivePatient: true,
+    expectedSlot: expectedSlot.data,
+    expectedVisitId: body.expectedVisitId,
     patientId,
     timeSlotId,
     episodeId: episodeId || null,

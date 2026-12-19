@@ -1,10 +1,10 @@
 import Link from 'next/link';
 import { Badge } from '@/components/ui/Badge';
-import { appointmentChartHref, calendarVisitHref, visitLabel, visitTime } from '@/lib/appointment-navigation';
+import { appointmentManagementHref, appointmentChartHref, calendarVisitHref, visitLabel, visitTime } from '@/lib/appointment-navigation';
 import { PreviousAppointmentTime } from '@/components/appointments/PreviousAppointmentTime';
 import { getAppointmentStatusDisplay } from '@/lib/appointment-status-display';
 import type { TodaysAppointmentRow } from '@/lib/queries/todays-appointments';
-import { treatmentPlannerHref, treatmentWorkspaceHref } from '@/lib/treatment-workspace';
+import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import { FlowBrand } from './FlowNav';
 import './agenda.css';
 
@@ -18,7 +18,7 @@ function plannerLink(row: TodaysAppointmentRow) {
 
 export function FlowAgenda({ appointments, clinical, now }: { appointments: TodaysAppointmentRow[]; clinical: boolean; now: number }) {
   return <div className="tf-agenda">
-    <div className="tf-agenda-head"><FlowBrand /><span>Napi lista · csak olvasás</span></div>
+    <div className="tf-agenda-head"><FlowBrand /><span>Napi lista</span></div>
     {!appointments.length && <p className="p-5" role="status">Nincsenek mai időpontok.</p>}
     <ol>
       {appointments.map(row => {
@@ -27,8 +27,6 @@ export function FlowAgenda({ appointments, clinical, now }: { appointments: Toda
         const pendingPast = status.key === 'pending' && exact && Date.parse(row.startTime) < now;
         const { from, until } = visitTime(row);
         const location = [row.cim, row.teremszam && row.teremszam + '. terem'].filter(Boolean).join(' · ');
-        const workspace = treatmentWorkspaceHref(row.patientId, row.episodeId);
-        const details = workspace + (row.episodeId ? '&' : '?') + 'statusAppointmentId=' + encodeURIComponent(row.id) + '#gyors-foglalas';
         return <li key={row.id}>
           <div className="tf-agenda-time">{exact ? <Link prefetch={false} href={calendarVisitHref(row)}>
             <PreviousAppointmentTime previousStartTime={row.previousStartTime} startTime={row.startTime} compact />
@@ -49,7 +47,7 @@ export function FlowAgenda({ appointments, clinical, now }: { appointments: Toda
           <div className="tf-agenda-status">
             <Badge tone={pendingPast ? 'warning' : status.tone}>{pendingPast ? 'Eredmény nélkül' : status.label}</Badge>
             {clinical && <div>
-              <Link prefetch={false} href={details}>Időpont részletei</Link>
+              <Link prefetch={false} href={appointmentManagementHref(row)}>Időpont kezelése</Link>
               {row.canRebook && row.rebookNeeded && <Link prefetch={false} href={plannerLink(row)}>Újratervezés</Link>}
             </div>}
           </div>

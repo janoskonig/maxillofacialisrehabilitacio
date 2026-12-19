@@ -1,3 +1,4 @@
+import { visitPlanRevision } from '@/lib/treatment-flow/visit-version';
 import { PLAN_TREATMENT_LABELS } from '@/lib/episode-treatment-plan';
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
@@ -103,6 +104,7 @@ export const GET = authedHandler(async (_req, { auth, params }) => {
     : [];
 
   return NextResponse.json({
+    planRevision: auth.restrictedView ? undefined : visitPlanRevision(episodeId, visits, allPhases.rows),
     workPhases: allPhases.rows,
     visits,
     unattachedAppointments,

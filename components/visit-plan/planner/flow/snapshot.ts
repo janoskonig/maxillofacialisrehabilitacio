@@ -67,7 +67,7 @@ export function mergeAppointment(slots: Map<string, FlowAppointment>, slot: Flow
   const prior = slots.get(slot.id);
   if (prior) {
     if (prior.locked || slot.locked || prior.patient || slot.patient || prior.doctor !== slot.doctor ||
-        prior.day !== slot.day || prior.time !== slot.time || prior.durationInferred !== slot.durationInferred ||
+        prior.startTime !== slot.startTime || prior.day !== slot.day || prior.time !== slot.time || prior.durationInferred !== slot.durationInferred ||
         prior.minutes !== slot.minutes) {
       throw new Error('Egy időpont adatai eltérnek a kezelések között. Frissítsd az időpontokat.');
     }
@@ -101,6 +101,8 @@ export async function loadFlowSnapshot(input: Input, signal: AbortSignal): Promi
     const { id, title, gap, actual, status } = visit;
     const step: FlowStep = {
       id, patient: PATIENT, name: title, gap,
+      ...(visit.planLocked && { planLocked: true }),
+      ...(visit.keepGroup && { keepGroup: true }),
       minutes: visit.minutes && visit.minutes > 0 && Number.isInteger(visit.minutes) ? visit.minutes : 0,
       completed: status === 'done', deps: index ? [visits[index - 1].id] : [],
     };
@@ -229,7 +231,7 @@ export async function loadFlowSnapshot(input: Input, signal: AbortSignal): Promi
         warnings.add(`Az időtartam nélküli szabad időpontoknál ${DEFAULT_SLOT_MINUTES} perccel számoltunk.`);
       }
       mergeAppointment(appointments, {
-        id, doctor, patient: null, locked: false, day: dayKey(slot.startTime), time: time(slot.startTime), minutes,
+        id, doctor, patient: null, locked: false, startTime: slot.startTime, day: dayKey(slot.startTime), time: time(slot.startTime), minutes,
         ...(slot.durationMinutes == null ? { durationInferred: true } : {}),
       });
     }

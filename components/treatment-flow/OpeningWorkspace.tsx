@@ -4,12 +4,16 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { addDays, format, isValid, parseISO } from 'date-fns';
 import { hu } from 'date-fns/locale';
-import { CalendarDays, ChevronLeft, ChevronRight, Clock, ListTree, MapPin, RefreshCw, RotateCcw, Stethoscope } from 'lucide-react';
+import { CalendarPlus, Pencil, Plus, Trash2, CalendarDays, ChevronLeft, ChevronRight, Clock, ListTree, MapPin, RefreshCw, RotateCcw, Stethoscope } from 'lucide-react';
 import { useRemoteData } from '@/hooks/useRemoteData';
 import { isAppointmentActive } from '@/lib/active-appointment';
 import { clinicToday, type CalendarAppointment, type CalendarSlot } from '@/lib/calendar-view';
-import { clinicTime } from '@/lib/datetime';
+import { clinicTime, clinicDateKey } from '@/lib/datetime';
 import type { VirtualAppointment } from '@/lib/virtual-appointments-types';
+import type { AuthUser } from '@/lib/auth';
+import { NotificationNotice, type NotificationNoticeData } from '@/components/appointments/NotificationNotice';
+import { CalendarBooking } from './CalendarBooking';
+import { OpeningEditor, purposes, type OpeningAction } from './OpeningEditor';
 import './clinic.css';
 
 type Snapshot = {
@@ -18,9 +22,6 @@ type Snapshot = {
   virtualAppointmentsByDate?: Record<string, VirtualAppointment[]>;
 };
 
-const purposes: Record<string, string> = {
-  consult: 'Konzultáció', work: 'Munkafázis', control: 'Kontroll', flexible: 'Rugalmas',
-};
 const dayKey = (date: Date) => format(date, 'yyyy-MM-dd');
 const dayLabel = (day: string) => format(parseISO(day), 'MMM d. · EEEE', { locale: hu });
 
@@ -28,7 +29,9 @@ function initialDay(day?: string) {
   return day && /^\d{4}-\d{2}-\d{2}$/.test(day) && isValid(parseISO(day)) ? parseISO(day) : clinicToday();
 }
 
-function OpeningDetails({ slot, day, preview }: { slot: CalendarSlot; day: string; preview?: Snapshot }) {
+function OpeningDetails({ slot, day, preview, book, manage }: {
+  slot: CalendarSlot; day: string; preview?: Snapshot; book?: () => void; manage?: (action: OpeningAction) => void;
+}) {
   const duration = slot.durationMinutes || 30;
   const [minutes, setMinutes] = useState(duration);
   const [pool, setPool] = useState(slot.slotPurpose || 'flexible');
@@ -54,7 +57,7 @@ function OpeningDetails({ slot, day, preview }: { slot: CalendarSlot; day: strin
       {(slot.cim || slot.teremszam) && <p><MapPin />
         {[slot.cim, slot.teremszam && slot.teremszam + '. terem'].filter(Boolean).join(' · ')}</p>}
       {!preview ? <p><ListTree />{purposes[slot.slotPurpose || 'flexible']}</p> : <>
-        <p className="cf-draft">Előnézet · a változtatásokat nem mentjük.</p>
+        <p>Szűrés a vizitekhez · az időablak adatai mentésig változatlanok.</p>
         <div className="cf-group">
           <label>Időtartam
             <select className="cf-control" value={minutes} onChange={event => setMinutes(Number(event.target.value))}>
@@ -69,6 +72,21 @@ function OpeningDetails({ slot, day, preview }: { slot: CalendarSlot; day: strin
         </div>
         {draft && <span className="cf-draft">Rögzített adatok · {slot.durationMinutes ? slot.durationMinutes + ' perc' : 'nincs időtartam'}, {purposes[slot.slotPurpose || 'flexible']}</span>}
       </>}
+      {manage && slot.hasHistory && <p>Az időablak újra foglalható. A korábbi időpont adatait megőrizzük.</p>}
+      <div className="cf-group">
+        {book && <button type="button" className="cf-control cf-primary" onClick={book} disabled={draft}>
+          <CalendarPlus />Időpont foglalása
+        </button>}
+        {manage && !slot.hasHistory && <>
+          <button type="button" className="cf-control" onClick={() => manage({ kind: 'edit', slot, minutes, pool })}>
+            <Pencil />Időablak módosítása
+          </button>
+          <button type="button" className="cf-control" onClick={() => manage({ kind: 'delete', slot })}>
+            <Trash2 />Törlés
+          </button>
+        </>}
+      </div>
+      {draft && <p>Foglalás előtt állítsd vissza a szűrőt{manage && !slot.hasHistory ? ', vagy mentsd az időablak módosítását' : ''}.</p>}
     </div>
     {preview && <CandidateList slot={slot} day={day} snapshot={preview} minutes={minutes} pool={pool} />}
   </section>;
@@ -97,7 +115,7 @@ function CandidateList({ slot, day, snapshot, minutes, pool }: {
     {busy ? <p role="alert" className="cf-empty">Az orvosnak erre az időre már van foglalása.</p> :
       matches.length === 0 ? <p className="cf-empty">Ezekkel a feltételekkel nincs megfelelő, foglalásra váró vizit.</p> :
       <ol className="cf-list">{matches.map(visit => <li key={visit.virtualKey}>
-        <Link className="cf-row" href={visit.worklistUrl} prefetch={false}>
+        <Link className="cf-row" href={visit.worklistUrl + (visit.worklistUrl.includes('?') ? '&' : '?') + new URLSearchParams({ slotId: slot.id })} prefetch={false}>
           <div className="flex-1 min-w-0">
             <strong>{visit.patientName}</strong>
             <p>{visit.stepLabel} · {visit.durationMinutes} perc</p>
@@ -112,14 +130,21 @@ function CandidateList({ slot, day, snapshot, minutes, pool }: {
   </>;
 }
 
-export function OpeningWorkspace({ day, slotId, canPlan = true }: { day?: string; slotId?: string; canPlan?: boolean }) {
+export function OpeningWorkspace({ day, slotId, canPlan = true, user }: {
+  day?: string; slotId?: string; canPlan?: boolean; user?: AuthUser;
+}) {
+  const [action, setAction] = useState<OpeningAction>();
+  const [booking, setBooking] = useState<CalendarSlot>();
+  const [message, setMessage] = useState('');
+  const [notice, setNotice] = useState<NotificationNoticeData | null>(null);
+  const manage = canPlan && user && !user.restrictedView && (user.role === 'admin' || user.role === 'fogpótlástanász');
   const [from, setFrom] = useState(() => initialDay(day));
   const [selected, setSelected] = useState(slotId);
   const [doctor, setDoctor] = useState('');
   const [purpose, setPurpose] = useState('');
   const [room, setRoom] = useState('');
   const [showCandidates, setPreview] = useState(false);
-  const preview = canPlan && showCandidates;
+  const preview = canPlan && !user?.restrictedView && showCandidates;
   // Read a buffer on each side so visits crossing midnight also block the clinician.
   const params = new URLSearchParams({
     startDate: dayKey(addDays(from, -1)), endDate: dayKey(addDays(from, 8)),
@@ -140,8 +165,23 @@ export function OpeningWorkspace({ day, slotId, canPlan = true }: { day?: string
     setDoctor(''); setPurpose(''); setRoom(''); setSelected(undefined);
   }
   return <section className="cf-workspace" aria-label="Időablakok tervezése">
+    {manage && action && <OpeningEditor action={action} user={user} onClose={() => setAction(undefined)}
+      onSaved={(result, saved) => {
+        setAction(undefined); setMessage(result); setNotice(null);
+        if (saved) {
+          navigate(initialDay(clinicDateKey(new Date(saved.startTime))));
+          setSelected(saved.id);
+        } else setSelected(undefined);
+        retry();
+      }} />}
+    {manage && booking && <CalendarBooking slot={booking} onClose={() => setBooking(undefined)} onSaved={result => {
+      setBooking(undefined); setSelected(undefined); setNotice(result); setMessage(''); retry();
+    }} />}
+    <NotificationNotice notice={notice} dismiss={() => setNotice(null)} />
+    {message && <p role="status" className="cf-badge mb-3">{message}</p>}
     <div className="cf-module cf-toolbar">
-      <span className="cf-badge">Rögzített adatok · csak olvasás</span>
+      {manage && <button type="button" className="cf-control cf-primary"
+        onClick={() => setAction({ kind: 'create', day: days[0], doctor })}><Plus />Új időablak</button>}
       <div className="cf-group">
         <button type="button" className="cf-control" onClick={() => navigate(clinicToday())}>Ma</button>
         <button type="button" className="cf-control" aria-label="Előző hét" onClick={() => navigate(addDays(from, -7))}><ChevronLeft /></button>
@@ -150,7 +190,7 @@ export function OpeningWorkspace({ day, slotId, canPlan = true }: { day?: string
         <button type="button" className="cf-control" aria-label="Következő hét" onClick={() => navigate(addDays(from, 7))}><ChevronRight /></button>
       </div>
       <div className="cf-group">
-        {canPlan && <label className="cf-check">
+        {canPlan && !user?.restrictedView && <label className="cf-check">
           <input type="checkbox" checked={preview} onChange={event => {
             if (active) setSelected(active.slot.id);
             setPreview(event.target.checked);
@@ -207,7 +247,9 @@ export function OpeningWorkspace({ day, slotId, canPlan = true }: { day?: string
             {visible.length === 0 && <div className="cf-empty">Nincs szabad idősáv ezekkel a feltételekkel.</div>}
           </div>
         </div>
-        {active ? <OpeningDetails key={active.slot.id} slot={active.slot} day={active.day} preview={preview ? data : undefined} />
+        {active ? <OpeningDetails key={active.slot.id} slot={active.slot} day={active.day} preview={preview ? data : undefined}
+          book={manage ? () => setBooking(active.slot) : undefined}
+          manage={manage && (user.role === 'admin' || user.id === active.slot.providerId || user.email === active.slot.dentistEmail) ? setAction : undefined} />
           : <p className="cf-module cf-empty">{selected ? 'A kiválasztott időablak már nem elérhető.' : 'Válassz másik hetet vagy módosítsd a szűrőket.'}</p>}
       </div>}
   </section>;

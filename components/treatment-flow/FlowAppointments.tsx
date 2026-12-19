@@ -2,8 +2,10 @@
 
 import Link from 'next/link';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
-import type { Appointment } from '@/hooks/useAppointmentBooking';
+import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, CalendarPlus, Pencil, Trash2, ClipboardList, RefreshCw } from 'lucide-react';
+import { useStaffUser } from '@/contexts/StaffUserContext';
+import { NotificationNotice, type NotificationNoticeData } from '@/components/appointments/NotificationNotice';
+import { FlowAppointmentDialog, appointmentActions, canManageAppointments, type AppointmentAction, type FlowAppointment as Row } from './FlowAppointmentDialog';
 import type { PatientEpisode } from '@/lib/types';
 import { getAppointmentTypeLabel } from '@/lib/appointment-constants';
 import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTime';
@@ -13,9 +15,10 @@ import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import { FlowBrand } from './FlowNav';
 import './appointments.css';
 
-type Row = Appointment & { durationMinutes?: number | null };
 interface Props {
   patientId: string;
+  patientName?: string | null;
+  hidePlannerLink?: boolean;
   episodeId: string | null;
   episodes: PatientEpisode[];
   canPlan: boolean;
@@ -59,7 +62,10 @@ export function FlowAppointments(props: Props) {
   return <AppointmentHistory key={JSON.stringify([props.patientId, props.episodeId])} {...props} />;
 }
 
-function AppointmentHistory({ patientId, episodeId, episodes, canPlan, statusAppointmentId, onStatusOpened }: Props) {
+function AppointmentHistory({ patientId, patientName, episodeId, episodes, canPlan, hidePlannerLink, statusAppointmentId, onStatusOpened }: Props) {
+  const user = useStaffUser();
+  const [action, setAction] = useState<AppointmentAction>();
+  const [notice, setNotice] = useState<NotificationNoticeData | null>(null);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [request, setRequest] = useState(0);
@@ -71,7 +77,11 @@ function AppointmentHistory({ patientId, episodeId, episodes, canPlan, statusApp
   const focused = useRef<HTMLButtonElement>(null);
   const handled = useRef<string | null>(null);
   const prefix = useId();
-  const episode = episodes.find(ep => ep.id === episodeId);
+  const episode = episodes.find(ep => ep.id === episodeId && ep.patientId === patientId);
+  const targetEpisode = action && action.kind !== 'book'
+    ? episodes.find(ep => ep.id === action.row.episodeId && ep.patientId === patientId) : episode;
+  const writable = !!rows && !failed && canPlan && canManageAppointments(user) &&
+    (!episodeId || episode?.status === 'open') && !rows.some(a => a.patientDeceased);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const controller = new AbortController();
@@ -81,6 +91,21 @@ function AppointmentHistory({ patientId, episodeId, episodes, canPlan, statusApp
     }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, [patientId, request]);
+
+  useEffect(() => {
+    function refresh(event: Event) {
+      if ((event as CustomEvent).detail?.patientId !== patientId) return;
+      setAction(undefined);
+      setExpanded(null);
+      setPage(0);
+      setFilter('all');
+      setMissing(false);
+      setRows(null);
+      setRequest(n => n + 1);
+    }
+    window.addEventListener('treatment-flow:changed', refresh);
+    return () => window.removeEventListener('treatment-flow:changed', refresh);
+  }, [patientId]);
 
   const groups = useMemo(() => groupPatientAppointments((rows ?? []).filter(a => !currentOnly || a.episodeId === episodeId), now),
     [rows, currentOnly, episodeId, now]);
@@ -110,12 +135,19 @@ function AppointmentHistory({ patientId, episodeId, episodes, canPlan, statusApp
   return <section className="tf-history" aria-label="Beteg időpontjai">
     <div className="tf-history-head">
       <FlowBrand />
-      <span>Időpontok · csak olvasás</span>
-      {canPlan && rows && episode?.status === 'open' && !rows.some(a => a.patientDeceased || (a.id === expanded && a.episodeId !== episode.id)) &&
+      <span>Időpontok</span>
+      {writable && <button className="tf-new-appointment" type="button" onClick={() => setAction({ kind: 'book' })}>
+        <CalendarPlus aria-hidden />Időpont foglalása
+      </button>}
+      {!hidePlannerLink && canPlan && rows && episode?.status === 'open' && !rows.some(a => a.patientDeceased || (a.id === expanded && a.episodeId !== episode.id)) &&
         <Link prefetch={false} href={treatmentPlannerHref(patientId, episode.id)} title={episode.caseTitle || episode.chiefComplaint || undefined}>
           <CalendarDays aria-hidden />Kezeléstervező
         </Link>}
     </div>
+    <NotificationNotice notice={notice} dismiss={() => setNotice(null)} />
+    {action && writable && <FlowAppointmentDialog patientId={patientId} patientName={patientName} action={action} episode={targetEpisode}
+      onClose={() => setAction(undefined)}
+      onSaved={result => { setNotice(result); setAction(undefined); }} />}
     {failed ? <p role="alert">Az időpontok nem tölthetők be. <button type="button" onClick={() => setRequest(n => n + 1)}>Újrapróbálás</button></p>
       : !rows ? <p role="status">Időpontok betöltése…</p> : <>
         <div className="tf-history-bar">
@@ -126,6 +158,8 @@ function AppointmentHistory({ patientId, episodeId, episodes, canPlan, statusApp
               </button>
             ))}
           </div>
+          <button type="button" className="tf-history-reload" aria-label="Időpontok frissítése"
+            title="Időpontok frissítése" onClick={() => { reset(); setRows(null); setRequest(n => n + 1); }}><RefreshCw /></button>
           {episode && <select aria-label="Időpontok kezelései" value={currentOnly ? 'current' : 'all'}
             onChange={event => { reset(); setCurrentOnly(event.target.value === 'current'); }}>
             <option value="current">{episode.caseTitle || episode.chiefComplaint || 'Kiválasztott kezelés'}</option>
@@ -136,7 +170,8 @@ function AppointmentHistory({ patientId, episodeId, episodes, canPlan, statusApp
         {!shown.length && <p role="status">{rows.length ? 'A szűrésnek nincs megfelelő időpont.' : 'Még nincs rögzített időpont.'}</p>}
         {shown.slice(page * pageSize, (page + 1) * pageSize).map(row => {
           const selected = row.id === expanded;
-          const owner = episodes.find(ep => ep.id === row.episodeId);
+          const owner = episodes.find(ep => ep.id === row.episodeId && ep.patientId === patientId);
+          const controls = writable && (!row.episodeId || owner?.status === 'open') ? appointmentActions(row, user, now) : null;
           const title = row.stepLabel || getAppointmentTypeLabel(row.appointmentType) || 'Időpont';
           const badge = status(row, now);
           return <div key={row.id} className="tf-history-row">
@@ -146,7 +181,7 @@ function AppointmentHistory({ patientId, episodeId, episodes, canPlan, statusApp
               <span className="tf-history-badge" data-tone={badge.tone}>{badge.label}</span>
               <ChevronDown aria-hidden />
             </button>
-            {selected && <dl id={prefix + row.id}>
+            {selected && <div id={prefix + row.id}><dl>
               <div><dt>Kezelés</dt><dd>{owner?.caseTitle || owner?.chiefComplaint || (row.episodeId ? 'Korábbi kezelés' : 'Nincs kezeléshez rendelve')}</dd></div>
               {row.dentistEmail && <div><dt>Orvos</dt><dd>{row.dentistEmail}</dd></div>}
               {(row.cim || row.teremszam) && <div><dt>Helyszín</dt><dd>{[row.cim, row.teremszam].filter(Boolean).join(' · ')}</dd></div>}
@@ -154,7 +189,22 @@ function AppointmentHistory({ patientId, episodeId, episodes, canPlan, statusApp
               {row.approvalStatus && <div><dt>Időpontajánlat</dt><dd>{approval[row.approvalStatus]}</dd></div>}
               {row.attemptFailedReason && <div><dt>Sikertelenség oka</dt><dd>{row.attemptFailedReason}</dd></div>}
               {row.completionNotes && <div><dt>Megjegyzés</dt><dd>{row.completionNotes}</dd></div>}
-            </dl>}
+            </dl>
+            {controls && (controls.move || controls.cancel || controls.status) && <div className="tf-history-actions">
+              {controls.move && <button type="button" onClick={() => setAction({ kind: 'move', row })}>
+                <Pencil aria-hidden />Időpont módosítása
+              </button>}
+              {controls.status && <button type="button" onClick={() => setAction({ kind: 'status', row })}>
+                <ClipboardList aria-hidden />Státusz és megjegyzés
+              </button>}
+              {controls.attempt && <button type="button" onClick={() => setAction({ kind: 'attempt', row })}>
+                {row.appointmentStatus === 'unsuccessful' ? 'Sikertelen jelölés visszavonása' : 'Sikertelen próba'}
+              </button>}
+              {controls.cancel && <button type="button" data-danger onClick={() => setAction({ kind: 'cancel', row })}>
+                <Trash2 aria-hidden />Időpont törlése
+              </button>}
+            </div>}
+            </div>}
           </div>;
         })}
         {shown.length > pageSize && <div className="tf-history-pages">

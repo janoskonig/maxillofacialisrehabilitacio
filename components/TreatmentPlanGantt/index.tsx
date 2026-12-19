@@ -83,6 +83,11 @@ export function TreatmentPlanGantt({ onOpenPlans }: {
   }, [searchDebounced, sp, mergeParams]);
 
   const [refreshTrigger, setRefreshTrigger] = useState(0);
+  useEffect(() => {
+    const refresh = () => setRefreshTrigger(value => value + 1);
+    window.addEventListener('treatment-flow:changed', refresh);
+    return () => window.removeEventListener('treatment-flow:changed', refresh);
+  }, []);
   const { episodes, meta, loading, error, careError, loadMore, loadingMore, moreError } = useTimelineData({
     status,
     providerId,

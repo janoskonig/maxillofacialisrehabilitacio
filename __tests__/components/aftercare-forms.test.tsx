@@ -59,7 +59,7 @@ it('records a problem-free review with one choice and no manufactured result or 
   fireEvent.click(screen.getByLabelText('Nincs panasz'));
   expect(screen.queryByText('Elvégzett munka')).toBeNull();
   fireEvent.submit(screen.getByRole('form', { name: 'Klinikai vizit dokumentálása' }));
-  expect(screen.queryByLabelText('Új időpontot kérek')).toBeNull();
+  expect((screen.getByLabelText('Új időpontot kérek') as HTMLInputElement).checked).toBe(false);
   expect(onSave.mock.calls[0][0]).toMatchObject({ preserveScheduling: true, returnAfterDays: null, links: [{ problems: [], interventions: ['advice'], result: null, nextAction: null }] });
   expect(encounterSchema.safeParse(onSave.mock.calls[0][0]).success).toBe(true);
 });
@@ -76,16 +76,16 @@ it('can correct the clinical note without editing an existing return request or 
   };
   render(<VisitForm data={{ ...data, prostheses: [p, lower], encounters: [editing] }} editing={editing}
     busy={false} onSave={onSave} onCancel={() => {}} />);
-  expect(screen.getByText('Rögzített visszarendelés · 14 nap múlva · csak olvasás')).toBeTruthy();
-  expect(screen.getByText(/Rutin kontroll/)).toBeTruthy();
-  expect(screen.queryByLabelText('Új időpontot kérek')).toBeNull();
-  expect(screen.queryByLabelText('Hány nap múlva?')).toBeNull();
-  expect(screen.getByLabelText('Alsó híd').closest('fieldset')?.disabled).toBe(true);
+  expect((screen.getByLabelText('Új időpontot kérek') as HTMLInputElement).checked).toBe(true);
+  expect((screen.getByLabelText('Hány nap múlva?') as HTMLInputElement).value).toBe('14');
   fireEvent.change(screen.getByLabelText('Megjegyzés'), { target: { value: 'Javított lelet' } });
   fireEvent.submit(screen.getByRole('form', { name: 'Klinikai vizit dokumentálása' }));
   expect(encounterSchema.parse(onSave.mock.calls[0][0])).toMatchObject({
     note: 'Javított lelet', preserveScheduling: true, expectedVersion: 3, returnAfterDays: 14, links: editing.links,
   });
+  fireEvent.change(screen.getByLabelText('Hány nap múlva?'), { target: { value: '21' } });
+  fireEvent.submit(screen.getByRole('form', { name: 'Klinikai vizit dokumentálása' }));
+  expect(onSave.mock.calls[1][0]).toMatchObject({ preserveScheduling: false, returnAfterDays: 21 });
 });
 
 it('requires an explicit follow-up interpretation and keeps unknown scores blank', () => {

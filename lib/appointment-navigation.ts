@@ -7,6 +7,13 @@ export function appointmentChartHref(visit: { id: string; patientId: string; epi
   return `/patients/${encodeURIComponent(visit.patientId)}/view?${search}`;
 }
 
+export function appointmentManagementHref(visit: { id: string; patientId: string; episodeId?: string | null }) {
+  const search = new URLSearchParams();
+  if (visit.episodeId) search.set('episodeId', visit.episodeId);
+  search.set('statusAppointmentId', visit.id);
+  return `/patients/${encodeURIComponent(visit.patientId)}/stages?${search}#gyors-foglalas`;
+}
+
 /** An unsuccessful attempt keeps its history. Start the new booking from the
  * visit's existing work phase, never from a generic patient booking form. */
 export function rebookAppointmentHref(visit: {

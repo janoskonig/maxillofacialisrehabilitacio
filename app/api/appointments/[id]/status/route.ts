@@ -27,6 +27,7 @@ import { syncRecallTaskForAppointmentStatus } from '@/lib/recall-task-lifecycle'
 export const dynamic = 'force-dynamic';
 
 export const PATCH = roleHandler(['admin', 'fogpótlástanász', 'beutalo_orvos'], async (req, { auth, params }) => {
+  if (auth.restrictedView) return NextResponse.json({ error: 'Korlátozott nézetből nem kezelhető időpont.' }, { status: 403 });
   const appointmentId = params.id;
   const body = await req.json();
   const {

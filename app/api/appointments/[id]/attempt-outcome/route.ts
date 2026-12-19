@@ -51,6 +51,7 @@ function parseAction(value: unknown): AttemptAction | null {
 export const PATCH = roleHandler(
   ['admin', 'fogpótlástanász', 'beutalo_orvos'],
   async (req, { auth, params }) => {
+    if (auth.restrictedView) return NextResponse.json({ error: 'Korlátozott nézetből nem kezelhető időpont.' }, { status: 403 });
     const appointmentId = params.id;
     const body = await req.json().catch(() => ({}));
     const action = parseAction(body?.action);

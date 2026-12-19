@@ -51,7 +51,7 @@ it('keeps the filtered stats, notes and episode links without mounting any edita
   expect(agenda.getByText('1 időpont')).toBeVisible();
   expect(agenda.queryByText('Minta Bálint')).toBeNull();
   expect(agenda.getByRole('link', { name: 'Minta Anna' })).toHaveAttribute('href', '/patients/patient-a/view?appointmentId=one&episodeId=episode-a');
-  expect(agenda.getByRole('link', { name: 'Időpont részletei' })).toHaveAttribute('href', '/patients/patient-a/stages?episodeId=episode-a&statusAppointmentId=one#gyors-foglalas');
+  expect(agenda.getByRole('link', { name: 'Időpont kezelése' })).toHaveAttribute('href', '/patients/patient-a/stages?episodeId=episode-a&statusAppointmentId=one#gyors-foglalas');
   expect(agenda.getByRole('link', { name: 'Újratervezés' })).toHaveAttribute('href', '/patients/patient-a/planner?episodeId=episode-a&workPhaseId=phase');
   expect(agenda.queryByRole('button')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Mai időpontok frissítése' }));
@@ -62,5 +62,5 @@ it('keeps the filtered stats, notes and episode links without mounting any edita
 it('does not advertise clinical planning or appointment details to technicians', async () => {
   setup('technikus');
   expect(await screen.findByText('Vázpróba')).toBeInTheDocument();
-  expect(screen.queryByRole('link', { name: /Újratervezés|Időpont részletei/ })).toBeNull();
+  expect(screen.queryByRole('link', { name: /Újratervezés|Időpont kezelése/ })).toBeNull();
 });

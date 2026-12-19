@@ -35,7 +35,7 @@ beforeEach(() => {
       timelineStep({ label: 'Fogpróba', stepSeq: 1, status: 'planned', windowStart: '2027-01-05', windowEnd: '2027-01-12', workPhaseId: 'next' }),
     ] }),
     timelineEpisode({ patientName: 'Másik beteg', episodeId: 'second', patientId: 'other', treatmentTypeLabel: 'Alsó', steps: [
-      timelineStep({ label: 'Átadás', status: 'booked', appointmentStart: '2027-01-05T07:30:00Z', workPhaseId: 'delivery' }),
+      timelineStep({ label: 'Átadás', appointmentId: 'booked-id', status: 'booked', appointmentStart: '2027-01-05T07:30:00Z', workPhaseId: 'delivery' }),
       timelineStep({ label: 'Korrekció', stepSeq: 1, stepCode: 'care:control', appointmentId: 'control' }),
     ] }),
   ];
@@ -73,6 +73,8 @@ describe('Interactive clinic timeline', () => {
     expect(details.getByRole('link', { name: 'Másik beteg' })).toHaveAttribute('href', '/patients/other/stages?episodeId=second');
     expect(details.getByRole('link', { name: /tervezőben/ })).toHaveAttribute('href', '/patients/other/planner?episodeId=second&workPhaseId=delivery');
     expect(details.getByRole('button', { name: /Átadás/ })).toHaveTextContent('08:30');
+    expect(details.getByRole('link', { name: 'Időpont kezelése' })).toHaveAttribute('href',
+      '/patients/other/stages?episodeId=second&statusAppointmentId=booked-id#gyors-foglalas');
     fireEvent.click(details.getByRole('button', { name: /Korrekció/ }));
     expect(details.getByRole('link', { name: /Gondozás/ })).toHaveAttribute('href', '/patients/other/stages?episodeId=second&appointmentId=control&view=aftercare#gondozas');
     expect(details.queryByRole('link', { name: /tervezőben/ })).not.toBeInTheDocument();

@@ -1,3 +1,4 @@
+import { expectedSlotSchema, matchesOpening, conflictsWithVisit } from '@/lib/flow-booking-checks';
 import { canCancelAppointment, canMoveAppointment, visitDuration } from '@/lib/appointment-actions';
 import { withMailRetries } from '@/lib/appointment-notification-retry';
 import { trackNotification } from '@/lib/appointment-notifications';
@@ -50,7 +51,7 @@ export const dynamic = 'force-dynamic';
 export const PUT = authedHandler(async (req, { auth, params }) => {
     const { id } = params;
 
-    if (auth.role !== 'beutalo_orvos' && auth.role !== 'fogpótlástanász' && auth.role !== 'admin') {
+    if (auth.restrictedView || !['beutalo_orvos', 'fogpótlástanász', 'admin'].includes(auth.role)) {
       return NextResponse.json(
         { error: 'Nincs jogosultsága az időpont módosításához' },
         { status: 403 }
@@ -59,6 +60,11 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
 
     const body = await req.json();
     const { timeSlotId, startTime, teremszam, appointmentType } = body;
+    const requested = expectedSlotSchema.optional().safeParse(body.expectedSlot);
+    if (!requested.success || (requested.data && (!timeSlotId || startTime))) {
+      return NextResponse.json({ error: 'Érvénytelen idősáv.' }, { status: 400 });
+    }
+    const expectedSlot = requested.data;
 
     if (appointmentType !== undefined && appointmentType !== null && !isAppointmentType(appointmentType)) {
       return NextResponse.json(
@@ -82,7 +88,7 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
       `SELECT 
         a.id,
         a.patient_id,
-        a.time_slot_id as old_time_slot_id,
+        a.time_slot_id as old_time_slot_id, a.episode_id, a.pool,
         a.created_by,
         a.dentist_email,
         a.google_calendar_event_id,
@@ -119,6 +125,10 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
     }
 
     const appointment = appointmentResult.rows[0];
+    const expected = req.headers?.get?.('if-match');
+    if (expected != null && expected !== `"${appointment.row_version}"`) {
+      return NextResponse.json({ error: 'A foglalás megváltozott. Töltsd újra az időpontokat.', code: 'APPOINTMENT_CHANGED' }, { status: 409 });
+    }
 
     if (appointment.is_recall_linked && appointmentType !== undefined && appointmentType !== 'recall') {
       return NextResponse.json(
@@ -153,7 +163,7 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
     })) {
       return NextResponse.json({ error: 'Csak nyitott, jövőbeli foglalás helyezhető át.', code: 'APPOINTMENT_NOT_OPEN' }, { status: 409 });
     }
-    const durationMinutes = visitDuration(appointment.duration_minutes);
+    const durationMinutes = visitDuration(expectedSlot?.durationMinutes ?? appointment.duration_minutes);
     let newTimeSlot: any;
     let newStartTime: Date;
     let finalTimeSlotId: string = timeSlotId;
@@ -198,6 +208,11 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
       }
 
       newTimeSlot = newTimeSlotResult.rows[0];
+      if (expectedSlot && (!matchesOpening(expectedSlot, newTimeSlot) ||
+          (newTimeSlot.slot_purpose && newTimeSlot.slot_purpose !== 'flexible' && appointment.pool &&
+           newTimeSlot.slot_purpose !== appointment.pool))) {
+        return NextResponse.json({ error: 'Az idősáv megváltozott vagy más célra használható. Frissítsd a listát.' }, { status: 409 });
+      }
       newStartTime = new Date(newTimeSlot.start_time);
       finalTimeSlotId = timeSlotId;
 
@@ -249,13 +264,23 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
     try {
       await client.query('BEGIN');
       const currentPatient = await client.query(
-        'SELECT halal_datum, email FROM patients WHERE id = $1 FOR SHARE', [appointment.patient_id],
+        expectedSlot ? 'SELECT halal_datum, email FROM patients WHERE id = $1 FOR NO KEY UPDATE'
+          : 'SELECT halal_datum, email FROM patients WHERE id = $1 FOR SHARE', [appointment.patient_id],
       );
       if (!currentPatient.rows.length || currentPatient.rows[0].halal_datum != null ||
           currentPatient.rows[0].email !== appointment.patient_email) {
         await client.query('ROLLBACK');
         if (currentPatient.rows[0]?.halal_datum != null) return closedPatient();
         return NextResponse.json({ error: 'A beteg adatai megváltoztak. Frissítse az adatlapot.' }, { status: 409 });
+      }
+      if (expectedSlot && appointment.episode_id) {
+        const ep = await client.query(`SELECT id FROM patient_episodes WHERE id=$1 AND patient_id=$2
+          AND status='open' AND (assigned_provider_id IS NULL OR assigned_provider_id=$3) FOR UPDATE`,
+          [appointment.episode_id, appointment.patient_id, expectedSlot.providerId]);
+        if (!ep.rows.length) {
+          await client.query('ROLLBACK');
+          return NextResponse.json({ error: 'A kezelés már nem aktív, vagy másik orvoshoz tartozik.' }, { status: 409 });
+        }
       }
       if (!await lockOpenVisit(client, appointment)) {
         await client.query('ROLLBACK');
@@ -280,6 +305,16 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
           await client.query('ROLLBACK');
           return NextResponse.json({ error: 'A kiválasztott idősáv megváltozott. Frissítse a listát.' }, { status: 409 });
         }
+        if (expectedSlot) {
+          const locked = await client.query(
+            'SELECT s.start_time, s.user_id, s.duration_minutes FROM available_time_slots s JOIN users u ON u.id=s.user_id WHERE s.id=$1 FOR UPDATE OF u',
+            [finalTimeSlotId]);
+          if (!locked.rows.length || !matchesOpening(expectedSlot, locked.rows[0]) ||
+              await conflictsWithVisit(client, appointment.patient_id, expectedSlot, durationMinutes, id)) {
+            await client.query('ROLLBACK');
+            return NextResponse.json({ error: 'Az időpont megváltozott vagy más foglalással ütközik. Frissítsd a listát.' }, { status: 409 });
+          }
+        }
         await purgeCancelledAppointmentsOnSlot(client, finalTimeSlotId, {
           exceptAppointmentId: id,
           changedBy: auth.email,
@@ -291,6 +326,11 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
       const updateValues: unknown[] = [finalTimeSlotId, newTimeSlot.dentist_email];
       let paramIndex = 3;
       
+      if (expectedSlot) {
+        updateFields.push('start_time = $3', 'end_time = $4', 'duration_minutes = $5');
+        updateValues.push(newStartTime, new Date(+newStartTime + durationMinutes * 60_000), durationMinutes);
+        paramIndex = 6;
+      }
       if (appointmentType !== undefined) {
         updateFields.push(`appointment_type = $${paramIndex}`);
         updateValues.push(appointmentType || null);
@@ -463,7 +503,7 @@ export const PUT = authedHandler(async (req, { auth, params }) => {
 export const DELETE = authedHandler(async (req, { auth, params }) => {
     const { id } = params;
 
-    if (auth.role !== 'beutalo_orvos' && auth.role !== 'fogpótlástanász' && auth.role !== 'admin') {
+    if (auth.restrictedView || !['beutalo_orvos', 'fogpótlástanász', 'admin'].includes(auth.role)) {
       return NextResponse.json(
         { error: 'Nincs jogosultsága az időpont lemondásához' },
         { status: 403 }
@@ -513,6 +553,10 @@ export const DELETE = authedHandler(async (req, { auth, params }) => {
     }
 
     const appointment = appointmentResult.rows[0];
+    const expected = req.headers?.get?.('if-match');
+    if (expected != null && expected !== `"${appointment.row_version}"`) {
+      return NextResponse.json({ error: 'A foglalás megváltozott. Töltsd újra az időpontokat.', code: 'APPOINTMENT_CHANGED' }, { status: 409 });
+    }
 
     if (auth.role === 'fogpótlástanász' && appointment.time_slot_user_email !== auth.email) {
       return NextResponse.json(
