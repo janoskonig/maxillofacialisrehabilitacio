@@ -153,3 +153,14 @@ it('shows uncertain scheduling approval and rechecks the server without a second
   await screen.findByText('Ütemezés jóváhagyva');
   expect(fetch.mock.calls.filter(call=>call[1]?.method==='POST')).toHaveLength(1);
 });
+
+it('shows each saved narrative on the patient dashboard without expanding the episode',async()=>{
+  const episode = { ...episodes[0], treatmentPlan: 'Közös leírás', treatmentPlanUpper: 'Felső terv', treatmentPlanLower: 'Alsó terv' };
+  const fetch = vi.fn(async (url:string) => Response.json(url.endsWith('/episodes') ? {episodes}
+    : url.endsWith(upper) ? {episode} : {}));
+  vi.stubGlobal('fetch',fetch);
+  render(<EpisodeStageCard dashboard patientId={patientId} episodeId={upper}/>);
+  const plan = within(await screen.findByRole('region',{name:'Szöveges kezelési terv'}));
+  for (const text of ['Közös leírás','Felső terv','Alsó terv']) expect(plan.getByText(text)).toBeTruthy();
+  expect(screen.queryByRole('button',{name:'Kezelés részletei'})).toBeNull();
+});

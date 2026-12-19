@@ -6,6 +6,7 @@ import { REASON_VALUES } from '@/lib/types';
 import { Calendar, ArrowRight, ChevronRight, Clock, AlertTriangle, ChevronDown, ChevronUp, Plus, Loader2, Activity, CheckCircle, UserRound } from 'lucide-react';
 import { format } from 'date-fns';
 import { hu } from 'date-fns/locale';
+import { getUnassignedLegacyPlan } from '@/lib/episode-treatment-plan';
 import { stageDisplay } from '@/components/TreatmentPlanGantt/stage-display';
 import { StageSuggestionModal } from './StageSuggestionModal';
 import { episodeOverviewHref, resolveTreatment } from '@/lib/episode-overview';
@@ -78,7 +79,7 @@ function TreatmentStage({
         });
         if (!detailRes.ok) throw new Error('Kezelés betöltése sikertelen.');
         const detailData = await detailRes.json();
-        if (detailData.episode?.id !== openEp.id) throw new Error('A kiválasztott kezelés nem található.');
+        if (detailData.episode?.id !== openEp.id || (dashboard && detailData.episode.patientId !== patientId)) throw new Error('A kiválasztott kezelés nem található.');
         setActiveEpisode(detailData.episode);
 
         const reason = detailData.episode?.reason;
@@ -119,7 +120,7 @@ function TreatmentStage({
     } finally {
       setLoading(false);
     }
-  }, [patientId,episodeId]);
+  }, [patientId,episodeId,dashboard]);
 
   useEffect(() => {
     fetchData();
@@ -201,6 +202,11 @@ function TreatmentStage({
     );
   }
 
+  const narratives = [
+    ['Kezelési terv', getUnassignedLegacyPlan(activeEpisode)],
+    ['Felső állcsont', activeEpisode.treatmentPlanUpper?.trim()],
+    ['Alsó állcsont', activeEpisode.treatmentPlanLower?.trim()],
+  ].filter(([, text]) => !!text);
   const stageCode = activeEpisode.currentStageCode ?? 'STAGE_0';
   const stageLabel = dashboard && !activeEpisode.currentStageCode
     ? 'Nincs rögzített stádium'
@@ -242,6 +248,15 @@ function TreatmentStage({
             )}
           </div>
         </div>
+
+        {dashboard && narratives.length > 0 && (
+          <section aria-label="Szöveges kezelési terv" className="mb-4 space-y-2 border-y border-slate-200 py-3 text-sm dark:border-slate-700">
+            {narratives.map(([label, text]) => <div key={label}>
+              <h4 className="font-semibold text-teal-800 dark:text-teal-200">{label}</h4>
+              <p className="whitespace-pre-wrap">{text}</p>
+            </div>)}
+          </section>
+        )}
 
         {/* Meta: opened + provider */}
         <div className="grid grid-cols-2 gap-3 mb-4">
