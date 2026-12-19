@@ -67,7 +67,7 @@ describe('Flow appointment management', () => {
     click('Lefoglalom');
     await screen.findByText('Időpont lefoglalva.');
     expect(changes).toEqual([{ method: 'POST', path: '/api/appointments', version: null,
-      body: { expectedSlot, timeSlotId: slot.id, createdVia: 'patient_form', patientId: 'patient',
+      body: { expectedSlot, timeSlotId: slot.id, createdVia: 'worklist', patientId: 'patient',
         episodeId: ep.id, pool: 'work', appointmentType: 'munkafazis' } }]);
     expect(changed).toHaveBeenCalledTimes(1);
     expect(changed.mock.calls[0][0].detail).toEqual({ patientId: 'patient', episodeId: 'episode' });

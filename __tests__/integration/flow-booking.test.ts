@@ -114,3 +114,21 @@ it('saves an episode, books a shorter real slot, moves and deletes the visit wit
   expect(rebook.status, await rebook.text()).toBe(201);
   expect((await read()).visits[0]).toMatchObject({ status: 'booked', id: visit.id });
 });
+
+it('books a work slot directly from the calendar even without a pathway template', async () => {
+  const account = await createTestUser();
+  const user: TestAuthUser = { ...account, role: 'fogpótlástanász' };
+  const { id: patientId } = await createTestPatient();
+  const { id: episodeId } = await createTestEpisode(undefined, patientId);
+  const startTime = new Date(Date.now() + 21 * 86400000);
+  const slot = await createTestSlot(undefined, user.id, { startTime, durationMinutes: 20, slotPurpose: 'work' });
+  const result = await book(await authedRequest('http://test.local/api/appointments', {
+    user, method: 'POST', body: {
+      patientId, episodeId, timeSlotId: slot.id, pool: 'work', appointmentType: 'munkafazis', createdVia: 'worklist',
+      expectedSlot: { providerId: user.id, durationMinutes: 20, startTime: startTime.toISOString() },
+    },
+  }));
+  expect(result.status, await result.text()).toBe(201);
+  const stored = await getDbPool().query('SELECT episode_id, pool, time_slot_id FROM appointments WHERE patient_id=$1', [patientId]);
+  expect(stored.rows).toEqual([{ episode_id: episodeId, pool: 'work', time_slot_id: slot.id }]);
+});

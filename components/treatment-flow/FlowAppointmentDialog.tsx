@@ -184,7 +184,7 @@ function Editor({ patientId, patientName, episode, action, initialSlot, onSaved,
       method = row ? 'PUT' : 'POST';
       const expectedSlot = { startTime: slot.startTime, providerId: slot.dentistUserId, durationMinutes: slot.durationMinutes ?? null };
       payload = { timeSlotId: slot.id, expectedSlot,
-        ...(!row && { patientId, episodeId: episode?.id ?? null, pool, createdVia: 'patient_form' }),
+        ...(!row && { patientId, episodeId: episode?.id ?? null, pool, createdVia: 'worklist' }),
         ...(!row || type !== (row.appointmentType ?? null) ? { appointmentType: type } : {}) };
       result = row ? 'Időpont módosítva.' : 'Időpont lefoglalva.';
     }
