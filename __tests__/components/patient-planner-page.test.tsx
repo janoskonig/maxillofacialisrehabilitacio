@@ -1,22 +1,28 @@
 import '@testing-library/jest-dom/vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PatientPlannerPage from '@/app/patients/[id]/planner/page';
 import { ToastProvider } from '@/contexts/ToastContext';
-import { _resetPlanBoardCachesForTests } from '@/components/visit-plan/usePlanBoard';
 
 const mocks = vi.hoisted(() => ({ router: { push: vi.fn(), replace: vi.fn() }, user: vi.fn() }));
-vi.mock('next/navigation', () => ({ useRouter: () => mocks.router, useSearchParams: () => new URLSearchParams() }));
+vi.mock('next/navigation', () => ({ useRouter: () => mocks.router }));
 vi.mock('@/lib/auth', () => ({ getCurrentUser: mocks.user }));
+vi.mock('@/components/layout/AppShell', () => ({
+  AppShell: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,
+}));
+vi.mock('@/components/PatientHeaderBar', () => ({
+  PatientHeaderBar: ({ patient }: { patient: { nev: string } }) => <header>Betegkarton · {patient.nev}</header>,
+}));
 
 afterEach(() => {
   cleanup();
-  _resetPlanBoardCachesForTests();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
-const upper = { id: 'upper', patientId: 'patient', caseTitle: 'Felső fogpótlás', status: 'open', openedAt: '2026-12-01', carePathwayId: 'path' };
+const providerId = '006b0928-ab89-4d02-88bc-4498e13591fe';
+const upper = { assignedProviderId: providerId, assignedProviderName: 'Dr. Példa', id: 'upper', patientId: 'patient', caseTitle: 'Felső fogpótlás', status: 'open', openedAt: '2026-12-01', carePathwayId: 'path' };
 const lower = { ...upper, id: 'lower', caseTitle: 'Alsó fogpótlás' };
 const visits = [1, 2].map(seq => ({ id: 'v' + seq, seq, label: 'Vázpróba', daysOffset: 7 }));
 const phases = visits.map(({ id, seq }) => ({
@@ -29,7 +35,23 @@ const items = phases.map(phase => ({
   pool: phase.pool, status: 'ready', windowStart: '2027-01-10T07:00:00Z', windowEnd: '2027-01-24T17:00:00Z',
 }));
 
-type Search = { episodeId?: string; workPhaseId?: string };
+const slots = [
+  { id: 'early', startTime: '2027-01-11T12:00:00Z', durationMinutes: 30 },
+  { id: 'second', startTime: '2027-01-18T07:30:00Z', durationMinutes: 60 },
+  { id: 'later', startTime: '2027-01-25T13:00:00Z', durationMinutes: 60 },
+].map(slot => ({ ...slot, dentistUserId: providerId, dentistName: upper.assignedProviderName, slotPurpose: 'work' }));
+
+type Search = { episodeId?: string; appointmentId?: string; workPhaseId?: string; stepCode?: string; pool?: string };
+const plan = () => within(screen.getByRole('region', { name: 'Kezelési terv' }));
+const selectedVisit = () => plan().getByRole('button', { name: /Vázpróba/, pressed: true });
+const openDentition = () => act(async () => {
+  fireEvent.click(screen.getByRole('button', { name: 'Fogazati státusz megnyitása' }));
+});
+function expectReadOnly() {
+  expect(screen.getByRole('region', { name: 'Treatment Flow' })).toHaveTextContent('Nincs mentés vagy foglalás.');
+  expect(screen.queryByRole('button', { name: /Időpont foglalása|Lefoglalom|Sorozat foglalása|Terv mentése/ })).not.toBeInTheDocument();
+}
+
 const page = (searchParams: Search) => <ToastProvider>
   <PatientPlannerPage params={{ id: 'patient' }} searchParams={searchParams} />
 </ToastProvider>;
@@ -37,23 +59,31 @@ const page = (searchParams: Search) => <ToastProvider>
 async function setup({ role = 'admin', episodes = [upper], deceased = false, search = {}, dentition = {}, states = [] }: {
   role?: string | null; episodes?: typeof upper[]; deceased?: boolean; search?: Search; dentition?: Record<string, unknown>; states?: unknown[];
 } = {}) {
+  vi.setSystemTime(new Date('2027-01-03T08:00:00Z'));
+  // Run the same engine locally instead of relying on a browser worker.
+  vi.stubGlobal('Worker', undefined);
   mocks.user.mockResolvedValue(role ? { role } : null);
-  const calls: { url: string; method: string; body: unknown }[] = [];
+  const calls: { url: string; method: string; headers: Headers }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-    calls.push({ url, method: init?.method ?? 'GET', body: JSON.parse(String(init?.body || 'null')) });
+    calls.push({ url, method: init?.method ?? 'GET', headers: new Headers(init?.headers) });
     if (url === '/api/patients/patient') return Response.json({
       patient: { id: 'patient', nev: 'Teszt Anna', halalDatum: deceased ? '2026-12-02' : null, ...dentition },
     });
     if (url === '/api/patients/patient/episodes') return Response.json({ episodes });
+    if (url === '/api/appointments?patientId=patient&appointmentId=linked') {
+      return Response.json({ appointments: [{ patientId: 'patient', episodeId: 'upper', id: 'linked' }] });
+    }
+    if (url.startsWith('/api/appointments?patientId=patient&')) return Response.json({ appointments: [] });
     if (url === '/api/episodes/upper/work-phases') return Response.json({ visits, workPhases: phases });
     if (url.endsWith('/treatment-plan')) return Response.json({ plan: { episodeId: 'upper', patientId: 'patient', states } });
-    if (url.endsWith('/plan-validation')) return Response.json({ issues: [], approvable: true });
     if (url.includes('wip-next-appointments')) return Response.json({ items });
-    if (url.includes('slots-for-booking')) return Response.json({
-      slots: [{ id: 'slot', startTime: '2027-01-15T12:00:00Z', durationMinutes: 60 }],
-    });
-    if (url === '/api/appointments' && init?.method === 'POST') return Response.json({ appointment: { id: 'saved' } }, { status: 201 });
-    return Response.json({});
+    if (url.includes('slots-for-booking')) {
+      const query = new URL(url, 'https://test.local').searchParams;
+      return Response.json({ slots: slots.filter(s => s.durationMinutes >= Number(query.get('durationMinutes'))
+        && Date.parse(s.startTime) >= Date.parse(query.get('windowStart')!)) });
+    }
+    if (url === '/api/patients/patient/tooth-history') return Response.json({ events: [] });
+    throw new Error('Unexpected request ' + url);
   }));
   let view!: ReturnType<typeof render>;
   await act(async () => { view = render(page(search)); });
@@ -65,6 +95,19 @@ async function setup({ role = 'admin', episodes = [upper], deceased = false, sea
 }
 
 describe('Patient planner page', () => {
+  it('keeps the chart, active episode and selected visit when inspecting appointment history', async () => {
+    const { calls } = await setup({ search: { episodeId: 'upper', workPhaseId: 'w2' } });
+    expect(screen.getByRole('banner')).toHaveTextContent('Betegkarton · Teszt Anna');
+    const tabs = within(screen.getByRole('navigation', { name: 'Betegkarton fülei' }));
+    expect(tabs.getByRole('link', { current: 'page' })).toHaveAttribute('href', '/patients/patient/planner?episodeId=upper');
+    expect(tabs.getByRole('link', { name: /Kezelések/ })).toHaveAttribute('href', '/patients/patient/episodes?episodeId=upper');
+    fireEvent.click(screen.getByRole('button', { name: 'Összes időpont és előzmény' }));
+    expect(await screen.findByRole('combobox', { name: 'Időpontok kezelései' })).toHaveValue('current');
+    fireEvent.click(screen.getByRole('button', { name: 'Vissza a tervhez' }));
+    expect(selectedVisit()).toHaveTextContent('60 perc');
+    expect(calls.every(call => call.method === 'GET')).toBe(true);
+  });
+
   it('shows recorded findings separately from the scope of each visit without writing to the chart', async () => {
     const { calls } = await setup({ dentition: {
       meglevoFogak: {
@@ -74,8 +117,7 @@ describe('Patient planner page', () => {
       meglevoImplantatumok: { 36: 'Implantátum leírása', 45: '' },
       nemIsmertPoziciokbanImplantatum: true, nemIsmertPoziciokbanImplantatumRészletek: 'Helye ellenőrzendő.',
     } });
-    const open = () => fireEvent.click(screen.getByRole('button', { name: 'Fogazati státusz megnyitása' }));
-    open();
+    await openDentition();
     expect(screen.getByRole('button', { name: '22 · tömött: disztális', pressed: true })).toHaveAttribute('data-scope', 'true');
     expect(screen.getByText('Régi tömés')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '18 · Hiányzó' })).toHaveAttribute('data-scope', 'false');
@@ -84,12 +126,24 @@ describe('Patient planner page', () => {
     expect(screen.getByText(/Helye ellenőrzendő/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Betegvizsgálat' })).toHaveAttribute('href', '/patients/patient/episodes?episodeId=upper&newReview=1#adatfelulvizsgalat');
     fireEvent.click(screen.getByRole('button', { name: 'Vissza' }));
-    fireEvent.click(screen.getByRole('button', { name: /Vázpróba.*60 perc/, pressed: false }));
-    await screen.findByRole('button', { name: 'Időpont foglalása' });
-    open();
+    fireEvent.click(plan().getByRole('button', { name: /Vázpróba.*60 perc/, pressed: false }));
+    expect(selectedVisit()).toHaveTextContent('60 perc');
+    await openDentition();
     expect(screen.getByRole('button', { name: '36 · Hiányzó · Implantátum', pressed: true })).toHaveAttribute('data-scope', 'true');
     expect(screen.getByText('Implantátum leírása')).toBeInTheDocument();
     expect(calls.every(call => call.method === 'GET')).toBe(true);
+  });
+
+  it('retains a verified appointment when going back to the episode', async () => {
+    await setup({ search: { episodeId: 'upper', appointmentId: 'linked' } });
+    expect(screen.getByRole('link', { name: 'Kezelések' })).toHaveAttribute('href', '/patients/patient/episodes?episodeId=upper&appointmentId=linked');
+    expectReadOnly();
+  });
+
+  it('never loads a plan when a linked appointment belongs to a different treatment', async () => {
+    const { calls } = await setup({ search: { episodeId: 'lower', appointmentId: 'linked' }, episodes: [upper, lower] });
+    expect(screen.getByRole('alert')).toHaveTextContent('másik kezeléshez tartozik');
+    expect(calls.some(c => c.url.includes('work-phases') || c.url.includes('slots-for-booking'))).toBe(false);
   });
 
   it('uses the most recent clinical state with its prostheses instead of older chart data', async () => {
@@ -106,7 +160,7 @@ describe('Patient planner page', () => {
 
   it('does not present an unrecorded dentition as healthy', async () => {
     await setup();
-    fireEvent.click(screen.getByRole('button', { name: 'Fogazati státusz megnyitása' }));
+    await openDentition();
     expect(screen.getByRole('dialog')).toHaveTextContent('A betegkartonon nincs fogankénti jelölés.');
     expect(screen.queryByRole('group', { name: 'Felső állcsont' })).not.toBeInTheDocument();
   });
@@ -155,42 +209,91 @@ describe('Patient planner page', () => {
     expect(calls).toHaveLength(2);
   });
 
-  it('waits for explicit recovery from a stale phase link before loading slots', async () => {
-    const { slotRequests } = await setup({ search: { episodeId: 'upper', workPhaseId: 'removed' } });
-    expect(screen.getByRole('alert')).toHaveTextContent(/munkafázis nem található/);
-    expect(slotRequests()).toHaveLength(0);
-    fireEvent.click(screen.getByRole('button', { name: 'Teljes terv megnyitása' }));
-    await screen.findByRole('button', { name: 'Időpont foglalása' });
-    expect(slotRequests().length).toBeGreaterThan(0);
-  });
+  it.each([{ workPhaseId: 'removed' }, { stepCode: 'vaz', pool: 'work' }])(
+    'waits for explicit recovery from a stale or ambiguous phase link %o before loading slots', async target => {
+      const { slotRequests } = await setup({ search: { episodeId: 'upper', ...target } });
+      expect(screen.getByRole('alert')).toHaveTextContent(/munkafázis nem található/);
+      expect(slotRequests()).toHaveLength(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Teljes terv megnyitása' }));
+      await screen.findByRole('button', { name: 'Mentett terv', pressed: true });
+      expect(slotRequests()).toHaveLength(2);
+      expectReadOnly();
+    },
+  );
 
-  it('uses the linked phase ID for availability and booking when two phases have the same code and title', async () => {
+  it('reads the whole chain without side effects and selects the linked phase when names and codes repeat', async () => {
     const { calls, slotRequests } = await setup({ role: 'beutalo_orvos', search: { episodeId: 'upper', workPhaseId: 'w2' } });
-    expect(screen.getByRole('button', { name: /Vázpróba/, pressed: true })).toHaveTextContent('60 perc');
-    expect(slotRequests()[0].url).toContain('durationMinutes=60');
-    fireEvent.click(screen.getByRole('button', { name: 'Időpont foglalása' }));
+    expectReadOnly();
+    expect(screen.getByRole('button', { name: 'Mentett terv', pressed: true })).toBeVisible();
+    expect(selectedVisit()).toHaveTextContent(/60 perc.*Tervezett/);
+    expect(plan().getAllByRole('button', { name: /Vázpróba/ })).toHaveLength(2);
+    expect(calls.find(c => c.url.endsWith('/work-phases'))?.headers.get('X-Plan-Read-Only')).toBe('1');
+    const worklist = calls.find(c => c.url.includes('wip-next-appointments'))!;
+    expect(worklist.url).toContain('patientId=patient');
+    expect(worklist.url).toContain('readOnly=1');
+    const queries = slotRequests().map(c => new URL(c.url, 'https://test.local').searchParams);
+    expect(queries.map(q => q.get('durationMinutes'))).toEqual(['1', '1']);
+    for (const q of queries) {
+      expect(q.get('readOnly')).toBe('1');
+      expect(q.get('providerId')).toBe(providerId);
+      expect(q.get('pool')).toBe('work');
+    }
     expect(calls.every(call => call.method === 'GET')).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Lefoglalom' }));
-    await screen.findByText(/– lefoglalva/);
-    expect(calls.filter(call => call.method !== 'GET')).toEqual([{
-      url: '/api/appointments', method: 'POST',
-      body: expect.objectContaining({ patientId: 'patient', episodeId: 'upper', workPhaseId: 'w2', timeSlotId: 'slot' }),
-    }]);
   });
 
-  it('retains the selected visit on return from the editor', async () => {
-    await setup({ role: 'fogpótlástanász' });
-    fireEvent.click(screen.getByRole('button', { name: /Vázpróba.*60 perc/, pressed: false }));
-    fireEvent.click(screen.getByRole('button', { name: 'Szerkesztés' }));
-    fireEvent.click(await screen.findByRole('button', { name: /Vissza az alkalmakhoz/ }));
-    await screen.findByRole('button', { name: 'Időpont foglalása' });
-    expect(screen.getByRole('button', { name: /Vázpróba/, pressed: true })).toHaveTextContent('60 perc');
+  it('pins real openings to consecutive visits in the draft and resets without sending any requests', async () => {
+    const { calls } = await setup({ search: { episodeId: 'upper', workPhaseId: 'w2' } });
+    const readCount = calls.length;
+    expectReadOnly();
+    fireEvent.click(screen.getByRole('button', { name: 'Kézi terv' }));
+    const pin = async (label: RegExp) => {
+      fireEvent.click(screen.getByRole('button', { name: label }));
+      const panel = within(screen.getByRole('region', { name: 'Időpont hozzárendelése' }));
+      fireEvent.click(await panel.findByRole('button', { name: /Teszt Anna.*Vázpróba.*Próba/ }));
+    };
+    await pin(/Szabad hely, .*13:00, 30 perc/);
+    expect(selectedVisit()).toHaveTextContent(/30 perc.*13:00.*Kézi/);
+    await pin(/Szabad hely, .*08:30, 60 perc/);
+    expect(selectedVisit()).toHaveTextContent(/60 perc.*08:30.*Kézi/);
+    expect(plan().getAllByRole('button', { name: 'Kézi időpont feloldása' })).toHaveLength(2);
+    expectReadOnly();
+    fireEvent.click(screen.getByRole('button', { name: 'Alaphelyzet' }));
+    expect(plan().queryByRole('button', { name: 'Kézi időpont feloldása' })).not.toBeInTheDocument();
+    expect(selectedVisit()).toHaveTextContent(/60 perc.*Tervezett/);
+    fireEvent.click(screen.getByRole('button', { name: 'Javaslat' }));
+    await waitFor(() => expect(selectedVisit()).toHaveTextContent(/60 perc.*08:30.*Javaslat/));
+    expect(screen.getAllByRole('button', { name: /Szabad hely,/ })).toHaveLength(3);
+    expect(calls).toHaveLength(readCount);
+    expect(calls.every(call => call.method === 'GET')).toBe(true);
+  });
+
+  it('recomputes the selected visit after editing its duration and gap locally, then restores the original values', async () => {
+    const { calls } = await setup({ role: 'fogpótlástanász' });
+    const readCount = calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Javaslat' }));
+    fireEvent.click(plan().getByRole('button', { name: /Vázpróba.*60 perc/, pressed: false }));
+    await waitFor(() => expect(selectedVisit()).toHaveTextContent(/60 perc.*7 nap szünet.*08:30/));
+    fireEvent.click(plan().getByRole('button', { name: 'Szerkesztés' }));
+    const editor = within(screen.getByRole('dialog', { name: 'Kezelési terv modellezése' }));
+    const minutes = editor.getAllByRole('spinbutton', { name: 'Perc' });
+    const gaps = editor.getAllByRole('spinbutton', { name: 'Szünet (nap)' });
+    expect(gaps[0]).toBeDisabled();
+    fireEvent.change(minutes[1], { target: { value: '45' } });
+    fireEvent.change(gaps[1], { target: { value: '14' } });
+    fireEvent.click(editor.getByRole('button', { name: 'Terv kipróbálása' }));
+    await waitFor(() => expect(selectedVisit()).toHaveTextContent(/45 perc.*14 nap szünet.*14:00/));
+    expect(plan().getByRole('button', { name: /Vázpróba.*30 perc/ })).toHaveTextContent('13:00');
+    expectReadOnly();
+    fireEvent.click(screen.getByRole('button', { name: 'Alaphelyzet' }));
+    expect(plan().getByRole('button', { name: /Vázpróba.*60 perc/ })).toHaveTextContent('7 nap szünet');
+    expect(calls).toHaveLength(readCount);
+    expect(calls.every(call => call.method === 'GET')).toBe(true);
   });
 
   it('re-reads the phase when browsing between links for the same episode', async () => {
     const { navigate } = await setup({ search: { episodeId: 'upper', workPhaseId: 'w1' } });
-    expect(screen.getByRole('button', { name: /Vázpróba/, pressed: true })).toHaveTextContent('30 perc');
+    expect(selectedVisit()).toHaveTextContent('30 perc');
     await navigate({ episodeId: 'upper', workPhaseId: 'w2' });
-    expect(screen.getByRole('button', { name: /Vázpróba/, pressed: true })).toHaveTextContent('60 perc');
+    expect(selectedVisit()).toHaveTextContent('60 perc');
   });
 });

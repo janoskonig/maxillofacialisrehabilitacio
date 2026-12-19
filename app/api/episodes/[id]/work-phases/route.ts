@@ -60,7 +60,9 @@ export const GET = authedHandler(async (_req, { auth, params }) => {
 
   // The combined clinical chart is a viewer until an explicit scheduling action.
   // Legacy scheduling clients retain their original reconciliation behaviour.
-  const readOnly = _req.headers?.get('X-Plan-Read-Only') === '1';
+  const search = _req.nextUrl?.searchParams;
+  const readOnly = _req.headers?.get('X-Plan-Read-Only') === '1'
+    || search?.get('readOnly') === '1' || search?.get('simulation') === '1';
   const autoRepair = readOnly ? null : await autoRepairSchedulingIntegrity(pool, episodeId, {
     changedBy: `auto-repair (${auth.email ?? auth.userId ?? 'ismeretlen'})`,
     trigger: 'work-phases GET',

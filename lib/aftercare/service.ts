@@ -202,8 +202,18 @@ export async function recordCareEncounter(patientId: string, actor: string, inpu
     }
     const duplicate=await db.query("SELECT id FROM prosthesis_active_events WHERE patient_id=$1 AND kind='visit' AND payload->'command'->>'appointmentId'=$2",[patientId,appointment.id]);
     if(duplicate.rowCount)throw new HttpError(409,'Az időpontnak már van vizitdokumentációja.');
-    const existing = await db.query('SELECT id, version FROM prosthesis_care_encounters WHERE appointment_id = $1 FOR UPDATE', [appointment.id]);
+    const existing = await db.query(`SELECT id, version, return_after_days AS "returnAfterDays", links
+      FROM prosthesis_care_encounters WHERE appointment_id = $1 FOR UPDATE`, [appointment.id]);
     if (Number(existing.rows[0]?.version ?? 0) !== input.expectedVersion) throw new HttpError(409, 'A vizit megváltozott. Töltse újra szerkesztés előtt.');
+    if (input.preserveScheduling) {
+      // The queue derives its prosthesis list from the encounter links.
+      const prior: Pick<CareEncounter, 'returnAfterDays' | 'links'> | undefined = existing.rows[0];
+      const sameDevicesAndActions = !prior?.returnAfterDays || (prior.links.length === input.links.length &&
+        prior.links.every(old => input.links.some(link => link.prosthesisId === old.prosthesisId && link.nextAction === old.nextAction)));
+      if ((prior?.returnAfterDays ?? null) !== input.returnAfterDays || !sameDevicesAndActions) {
+        throw new HttpError(409, 'A rögzített visszarendelés a vizit szerkesztésekor nem módosítható.');
+      }
+    }
     const values = [patientId, appointment.id, input.phase, appointment.occurredOn, appointment.clinician,
       input.clinicalMinutes, input.constructionActivities, input.planDeviation, input.delayReason, input.note,
       input.returnAfterDays, JSON.stringify(input.links), actor, appointment.startTime];
@@ -222,6 +232,8 @@ export async function recordCareEncounter(patientId: string, actor: string, inpu
       const { recordLegacyRepairEpisodes }=await import('@/lib/prosthesis-lifecycle/service');
       await recordLegacyRepairEpisodes(db,patientId,actor,encounterId,appointment.occurredOn,input.links);
     }
+    // Even an identical upsert would bump the scheduling request's version.
+    if (input.preserveScheduling) return result.rows[0];
     const request = await db.query('SELECT *, due_on::text AS due_on FROM aftercare_requests WHERE encounter_id = $1 FOR UPDATE', [encounterId]);
     if (request.rows.length && (request.rows[0].appointment_id || request.rows[0].delay_reason !== 'none')
       && (request.rows[0].interval_days !== input.returnAfterDays || addDays(appointment.occurredOn, input.returnAfterDays ?? 0) !== request.rows[0].due_on)) {

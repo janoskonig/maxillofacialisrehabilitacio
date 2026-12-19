@@ -14,7 +14,7 @@ vi.mock('@/components/EpisodePathwayEditor',()=>({EpisodePathwayEditor:()=>null}
 vi.mock('@/components/PatientEpisodeForm',()=>({PatientEpisodeForm:()=>null}));
 vi.mock('@/components/episode-overview/EpisodeClinicalReviewPanel',()=>({EpisodeClinicalReviewPanel:({episodeId,onStateChange}:any)=><section data-testid="clinical-review">{episodeId}<button onClick={()=>onStateChange({dirty:true,saving:false})}>Nem mentett anamnézis</button></section>}));
 vi.mock('@/components/OHIP14Section',()=>({OHIP14Section:()=> <p>Életminőség-felmérés</p>}));
-vi.mock('@/components/EpisodeStepsManager',()=>({EpisodeStepsManager:({episodeId}:any)=><section data-testid="visits">{episodeId}</section>}));
+vi.mock('@/components/visit-plan/PatientEpisodePlan',()=>({PatientEpisodePlan:({episode}:any)=><section data-testid="visits">{episode.id}</section>}));
 vi.mock('@/components/prosthesis-lifecycle/ClinicalEntryForm',()=>({ClinicalEntryForm:({initial}:any)=>{mocks.registered(initial);return <p>Fogpótlás rögzítése az epizódhoz</p>;}}));
 const patientId=crypto.randomUUID(),upper=crypto.randomUUID(),lower=crypto.randomUUID(),device=crypto.randomUUID(),planId=crypto.randomUUID();
 const episodes=[{id:upper,patientId,status:'open',caseTitle:'Felső végleges',chiefComplaint:'Felső foghiány rehabilitációja',reason:'traumás sérülés',openedAt:'2026-09-01T10:00:00Z',assignedProviderName:'Dr. Felelős'},
@@ -79,6 +79,7 @@ describe('Episode overview',()=>{
     expect(screen.getByText('Felső foghiány rehabilitációja')).toBeTruthy();expect(screen.getByText('Felső lemezes készülék')).toBeTruthy();
     expect(await screen.findByText('Felső fogpótlás elkészítése')).toBeTruthy();expect(screen.queryByText('Másik állcsont megőrzött régi szövege')).toBeNull();
     expect(screen.getByText('Dr. Felelős')).toBeTruthy();expect(within(screen.getByRole('region',{name:'A kezelés finanszírozásának összefoglalója'})).getByText(/Egyedi méltányosság/)).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'Terv szerkesztése'})).toBeNull();
     expect(screen.queryByLabelText('Felső állcsont kezelési terve')).toBeNull();expect(screen.getByTestId('visits').textContent).toBe(upper);expect(screen.getByRole('region',{name:'Az epizód finanszírozása'})).toBeTruthy();expect(screen.getByRole('link',{name:'Idővonal és előzmények'}).getAttribute('href')).toBe(`/patients/${patientId}/stages?episodeId=${upper}`);
     expect(within(screen.getByRole('navigation',{name:'Betegkarton fülei'})).getByRole('link',{name:/^Kezelés/}).getAttribute('href')).toContain(`episodeId=${upper}`);
   });

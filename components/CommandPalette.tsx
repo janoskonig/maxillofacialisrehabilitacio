@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Search, UserRound, CornerDownLeft } from 'lucide-react';
 import { visibleGroups, visibleFooter, type Role } from '@/lib/navigation';
+import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import { useModalA11y } from '@/hooks/useModalA11y';
 
 interface PatientHit {
@@ -127,7 +128,7 @@ export function CommandPalette({ role, onNavigate }: CommandPaletteProps) {
         kind: 'patient' as const,
         label: p.nev || 'Név nélküli beteg',
         sublabel: [p.szuletesiDatum?.slice(0,10).replace(/-/g, '. '), p.taj && 'TAJ ••• ••• ' + p.taj.slice(-3)].filter(Boolean).join(' · '),
-        href: booking ? `/patients/${p.id}/stages#gyors-foglalas` : `/patients/${p.id}/view`,
+        href: booking ? treatmentPlannerHref(p.id) : `/patients/${p.id}/view`,
       })),
       ...navItems.map(n => ({
         key: `nav-${n.id}`,
@@ -169,7 +170,7 @@ export function CommandPalette({ role, onNavigate }: CommandPaletteProps) {
         tabIndex={-1}
         className="bg-white dark:bg-gray-900 rounded-xl shadow-2xl w-full max-w-lg outline-none overflow-hidden"
       >
-        {booking && <h2 className="font-semibold px-4 pt-4">Új időpont · Beteg kiválasztása</h2>}
+        {booking && <h2 className="font-semibold px-4 pt-4">Treatment Flow · Beteg kiválasztása</h2>}
         <div className="flex items-center gap-2 px-4 border-b border-gray-200 dark:border-gray-800">
           <Search className="w-4 h-4 text-gray-400 flex-shrink-0" aria-hidden="true" />
           <input

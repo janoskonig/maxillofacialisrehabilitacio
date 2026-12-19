@@ -18,6 +18,7 @@ export function toPlannerVisit(
   getLabel: (step: EpisodeStep) => string,
   projections: Map<string, StepProjectionInfo>,
   booking: Pick<WorkPhaseBookingApi, 'itemByWorkPhaseId' | 'rowStateFor' | 'blockedItem' | 'loading' | 'convertAllBusy'>,
+  ignoreDuration = false,
 ): PlannerVisit {
   const { visit, primaries } = group;
   const phases = group.phases.filter(p => p.status !== 'skipped');
@@ -38,6 +39,9 @@ export function toPlannerVisit(
   // merge phases or claim the visit is booked just by opening the preview.
   let unavailable: string | undefined;
   let needsMerge = false;
+  if (status === 'done' && visit.appointmentId && primaries.some(p => p.appointmentId && p.appointmentId !== visit.appointmentId)) {
+    unavailable = 'A vizit és a munkafázis eltérő foglaláshoz kapcsolódik. Ellenőrizd az időpontok előzményeit.';
+  }
   if (status === 'open' || status === 'booked') {
     if (booking.loading || booking.convertAllBusy || state === 'BOOKING_IN_PROGRESS') unavailable = 'Foglalások frissítése…';
     else if (booking.blockedItem || state === 'BLOCKED') unavailable = booking.blockedItem?.blockedReason || 'A foglalás jelenleg szünetel.';
@@ -46,7 +50,7 @@ export function toPlannerVisit(
       needsMerge = !isTempId(visit.id) && open.every(p => !isTempId(p.id));
       unavailable = 'Az időpontok kereséséhez vond össze az alkalom nyitott munkafázisait. Ezzel még nem foglalsz időpontot.';
     }
-    else if (!item || isTempId(anchor.id) || !item.durationMinutes || !item.windowStart || !item.windowEnd ||
+    else if (!item || isTempId(anchor.id) || (!ignoreDuration && !item.durationMinutes) || !item.windowStart || !item.windowEnd ||
       !['work', 'consult', 'control'].includes(item.pool) || (state !== 'READY' && state !== 'BOOKED')) {
       unavailable = 'Ehhez az alkalomhoz jelenleg nincs foglalható munkafázis.';
     } else if (status === 'booked'
@@ -68,7 +72,7 @@ export function toPlannerVisit(
   return {
     phase, appointmentId: visit.appointmentId,
     id: visit.id, title: visitDisplayLabel(visit, phases.length ? phases : group.phases, getLabel),
-    minutes: needsMerge ? visitTotalMinutes(visit, phases) : item?.durationMinutes || visitTotalMinutes(visit, phases),
+    minutes: needsMerge ? visitTotalMinutes(visit, primaries) : item?.durationMinutes || visitTotalMinutes(visit, primaries),
     actualEnd: status === 'booked' ? visit.appointmentEnd : null, needsMerge,
     gap: visitGapDays(visit), actual, status,
     start: start ? dayKey(start) : null,
@@ -96,12 +100,13 @@ async function fetchSlotPage({ item, unavailable, status }: PlannerVisit, signal
     durationMinutes: String(search?.includeShorter && status === 'open' ? 1 : item.durationMinutes),
     windowStart: search?.from ?? dayKey(item.windowStart),
   });
+  if (search?.readOnly) query.set('readOnly', '1');
   if (item.assignedProviderId) query.set('providerId', item.assignedProviderId);
   if (after) {
     query.set('afterStart', after.startTime);
     query.set('afterId', after.id);
   }
-  const res = await fetch('/api/worklists/slots-for-booking?' + query, { credentials: 'include', signal });
+  const res = await fetch('/api/worklists/slots-for-booking?' + query, { credentials: 'include', cache: 'no-store', signal });
   if (!res.ok) throw new Error('Az időpontok lekérése sikertelen.');
   return (await res.json()).slots ?? [];
 }

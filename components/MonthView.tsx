@@ -2,17 +2,19 @@
 
 import { startOfMonth, endOfMonth, eachDayOfInterval, format, isSameMonth, isSameDay, startOfWeek, endOfWeek } from 'date-fns';
 import { hu } from 'date-fns/locale';
-import { CalendarEvent } from './CalendarEvent';
+import { CalendarEvent, CalendarOpening } from './CalendarEvent';
+import type { VirtualAppointmentItem } from './VirtualCalendarChip';
 import { VirtualLane } from './VirtualLane';
 
-import { clinicToday, type CalendarAppointment as Appointment } from '@/lib/calendar-view';
+import { clinicToday, type CalendarAppointment as Appointment, type CalendarSlot } from '@/lib/calendar-view';
 
 interface MonthViewProps {
   currentDate: Date;
-  appointments: Appointment[];
+  appointments?: Appointment[];
   appointmentsByDate: Record<string, Appointment[]>;
-  virtualAppointments?: any[];
-  virtualAppointmentsByDate?: Record<string, any[]>;
+  slotsByDate?: Record<string, CalendarSlot[]>;
+  virtualAppointments?: VirtualAppointmentItem[];
+  virtualAppointmentsByDate?: Record<string, VirtualAppointmentItem[]>;
   includeVirtual?: boolean;
   onDateClick?: (date: Date) => void;
   onAppointmentClick?: (appointment: Appointment) => void;
@@ -20,9 +22,8 @@ interface MonthViewProps {
 
 export function MonthView({
   currentDate,
-  appointments,
   appointmentsByDate,
-  virtualAppointments = [],
+  slotsByDate = {},
   virtualAppointmentsByDate = {},
   includeVirtual = false,
   onDateClick,
@@ -60,6 +61,7 @@ export function MonthView({
       {/* Calendar grid */}
       <div className="grid grid-cols-7">
         {days.map((day, index) => {
+          const free = slotsByDate[format(day, 'yyyy-MM-dd')] ?? [];
           const dayAppointments = getAppointmentsForDate(day);
           const isCurrentMonth = isSameMonth(day, currentDate);
           const isCurrentDay = isSameDay(day, todayDate);
@@ -74,15 +76,16 @@ export function MonthView({
                   : isWeekend
                   ? 'bg-gray-50 dark:bg-gray-800/40'
                   : 'bg-white dark:bg-gray-900'
-              } cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-950/30 transition-colors`}
+              } cursor-pointer hover:bg-teal-50 dark:hover:bg-teal-950/30 transition-colors`}
             >
               <button
                 type="button"
-                aria-label={format(day, 'yyyy. MMMM d., EEEE', { locale: hu }) + ' · ' + dayAppointments.length + ' időpont'}
+                aria-label={format(day, 'yyyy. MMMM d., EEEE', { locale: hu }) + ' · ' + dayAppointments.length + ' időpont' +
+                  (free.length ? ' · ' + free.length + ' szabad idősáv' : '')}
                 onClick={() => onDateClick?.(day)}
                 className={`block w-full after:absolute after:inset-0 text-xs font-medium mb-0.5 sm:mb-1 ${
                   isCurrentDay
-                    ? 'bg-blue-600 text-white rounded-full w-5 h-5 sm:w-6 sm:h-6 flex items-center justify-center mx-auto'
+                    ? 'bg-teal-700 text-white rounded-full w-5 h-5 sm:w-6 sm:h-6 flex items-center justify-center mx-auto'
                     : isCurrentMonth
                     ? 'text-gray-900 dark:text-gray-100 text-center'
                     : 'text-gray-400 dark:text-gray-600 text-center'
@@ -90,7 +93,9 @@ export function MonthView({
               >
                 {format(day, 'd')}
               </button>
+              {free.length > 0 && <span className="cf-badge pointer-events-none relative mb-1">+{free.length} szabad</span>}
               <div className="relative space-y-0.5 hidden sm:block">
+                {free.slice(0, 1).map(slot => <CalendarOpening key={slot.id} slot={slot} />)}
                 {dayAppointments.slice(0, 3).map((appointment) => (
                   <CalendarEvent
                     key={appointment.id}
@@ -116,7 +121,7 @@ export function MonthView({
               {/* Mobile: count pill (tap the day to open it) */}
               {dayAppointments.length > 0 && (
                 <div className="sm:hidden pointer-events-none flex justify-center mt-1">
-                  <span className="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1.5 rounded-full bg-blue-600 text-white text-[11px] font-semibold leading-none">
+                  <span className="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1.5 rounded-full bg-teal-700 text-white text-[11px] font-semibold leading-none">
                     {dayAppointments.length}
                   </span>
                 </div>

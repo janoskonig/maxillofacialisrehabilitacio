@@ -70,7 +70,7 @@ function installFetchMock(opts: { tasks?: MockTask[]; riskLevel?: string | null 
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? 'GET';
-    if (url === `/api/episodes/${EPISODE_ID}/recall-tasks` && method === 'GET') {
+    if (url.split('?')[0] === `/api/episodes/${EPISODE_ID}/recall-tasks` && method === 'GET') {
       return jsonResponse({ recallTasks: opts.tasks ?? [] });
     }
     if (url === `/api/episodes/${EPISODE_ID}/recall-tasks` && method === 'POST') {
@@ -99,6 +99,17 @@ function installFetchMock(opts: { tasks?: MockTask[]; riskLevel?: string | null 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+it('reads existing recalls without generating tasks or assigning an unrecorded risk level', async () => {
+  const fetchMock = installFetchMock({ tasks: [makeTask({ label: 'Kontroll', intervalDays: 14 })] });
+  render(<EpisodeRecallPanel episodeId={EPISODE_ID} patientId="p1" readOnly />);
+  await screen.findByText('Kontroll');
+  expect(screen.getByText('Rizikócsoport · Nincs megadva')).toBeDefined();
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.queryByTestId('booking-section')).toBeNull();
+  expect(fetchMock).toHaveBeenCalledWith(`/api/episodes/${EPISODE_ID}/recall-tasks?readOnly=1`, expect.objectContaining({ cache: 'no-store' }));
+  expect(fetchMock.mock.calls.every(([, init]) => (init?.method ?? 'GET') === 'GET')).toBe(true);
 });
 
 describe('EpisodeRecallPanel — üres állapot', () => {

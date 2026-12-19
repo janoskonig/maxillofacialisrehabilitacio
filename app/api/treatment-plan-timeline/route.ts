@@ -8,6 +8,8 @@ import {
 } from '@/lib/pathway-work-phases-for-episode';
 import { isReadPlanItemsEnabled } from '@/lib/plan-items-flags';
 import { loadPlanItemLinksByLegacyEwp } from '@/lib/episode-plan-read-model';
+import { isAppointmentActive } from '@/lib/active-appointment';
+import { probeColumnExists } from '@/lib/schema-probe';
 import type { EpisodeObstacle } from '@/lib/episode-obstacles';
 
 export const dynamic = 'force-dynamic';
@@ -15,6 +17,7 @@ export const dynamic = 'force-dynamic';
 export type TimelineStepStatus = 'completed' | 'booked' | 'planned';
 
 interface TimelineStep {
+  appointmentConflict?: boolean;
   workPhaseId?: string | null;
   stepCode: string;
   stepSeq: number;
@@ -45,6 +48,7 @@ interface TimelineEpisode {
   episodeId: string;
   patientId: string;
   patientName: string;
+  patientDeceased: boolean;
   reason: string;
   status: string;
   openedAt: string;
@@ -135,7 +139,7 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
     `SELECT COUNT(*) OVER () AS matching_count, pe.id as episode_id, pe.patient_id, pe.reason, pe.status, pe.opened_at,
             pe.plan_start_date, pe.closed_at,
             pe.assigned_provider_id,
-            p.nev as patient_name,
+            p.nev as patient_name, (p.halal_datum IS NOT NULL) as patient_deceased,
             cp.name as care_pathway_name, cp.work_phases_json, cp.steps_json,
             u.doktor_neve as assigned_provider_name,
             tt.label_hu as treatment_type_label
@@ -214,28 +218,45 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
   let episodeStepsResult;
   let obstaclesResult;
   try {
+    const hasDetached = await probeColumnExists(client, 'appointments', 'visit_detached_at');
+    const hasVisitLink = await probeColumnExists(client, 'episode_visits', 'appointment_id');
+    // Same identity as the booking worklist. Prefer the phase's saved link and
+    // resolve merged children to their visible primary. One booking, one phase.
     apptsResult = await client.query(
-      `SELECT a.id, a.episode_id, COALESCE(a.step_code, ewp.work_phase_code) as step_code,
-              COALESCE(a.step_seq, si.step_seq, ewp.seq, ewp.pathway_order_index) as step_seq,
-              a.start_time, a.appointment_status
+      `SELECT a.id, a.episode_id, COALESCE(a.step_code, si.step_code) AS step_code,
+              COALESCE(a.step_seq, si.step_seq) AS step_seq,
+              COALESCE(phase_owner.phase_id, ewp.merged_into_episode_work_phase_id, a.work_phase_id, si.work_phase_id) AS work_phase_id,
+              COALESCE(ats.start_time, a.start_time) AS start_time, a.appointment_status
        FROM appointments a
-       LEFT JOIN slot_intents si ON a.slot_intent_id = si.id
-       LEFT JOIN episode_work_phases ewp ON ewp.id = a.work_phase_id
+       JOIN patient_episodes pe ON pe.id = a.episode_id AND pe.patient_id = a.patient_id
+       LEFT JOIN available_time_slots ats ON ats.id = a.time_slot_id
+       LEFT JOIN slot_intents si ON a.slot_intent_id = si.id AND si.episode_id = a.episode_id
+       LEFT JOIN episode_work_phases ewp ON ewp.id = COALESCE(a.work_phase_id, si.work_phase_id)
+                                         AND ewp.episode_id = a.episode_id
+       LEFT JOIN LATERAL (
+         SELECT COALESCE(link.merged_into_episode_work_phase_id, link.id) AS phase_id
+         FROM episode_work_phases link
+         WHERE link.appointment_id = a.id AND link.episode_id = a.episode_id
+         ORDER BY (link.id = a.work_phase_id) DESC, link.id
+         LIMIT 1
+       ) phase_owner ON true
        WHERE a.episode_id = ANY($1)
-         AND COALESCE(a.step_code, ewp.work_phase_code) IS NOT NULL
+         ${hasDetached ? 'AND a.visit_detached_at IS NULL' : ''}
+         AND a.approval_status IS DISTINCT FROM 'rejected'
          AND a.appointment_status IS DISTINCT FROM 'cancelled_by_doctor'
          AND a.appointment_status IS DISTINCT FROM 'cancelled_by_patient'
          ${apptPlanItemFilter}
-       ORDER BY COALESCE(a.step_seq, si.step_seq) ASC NULLS LAST,
-                a.start_time ASC NULLS LAST`,
+       ORDER BY COALESCE(ats.start_time, a.start_time) ASC NULLS LAST, a.id`,
       episodeIdsParam
     );
     intentsResult = await client.query(
-      `SELECT id, episode_id, step_code, step_seq, window_start, window_end, state
-       FROM slot_intents
-       WHERE episode_id = ANY($1)
-         AND state IN ('open', 'expired', 'converted')
-       ORDER BY step_seq ASC`,
+      `SELECT si.id, si.episode_id, si.step_code, si.step_seq, si.window_start, si.window_end, si.state,
+              COALESCE(ewp.merged_into_episode_work_phase_id, si.work_phase_id) AS work_phase_id
+       FROM slot_intents si
+       LEFT JOIN episode_work_phases ewp ON ewp.id = si.work_phase_id AND ewp.episode_id = si.episode_id
+       WHERE si.episode_id = ANY($1)
+         AND si.state IN ('open', 'expired', 'converted')
+       ORDER BY (si.state = 'open'), si.created_at, si.id`,
       episodeIdsParam
     );
     stagesResult = await client.query(
@@ -248,7 +269,16 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
     episodeStepsResult = await client.query(
       `SELECT ewp.id as episode_work_phase_id, ewp.episode_id, ewp.work_phase_code as step_code,
               COALESCE(ewp.seq, ewp.pathway_order_index) as step_seq,
-              ewp.pool, ewp.duration_minutes, ewp.custom_label, ewp.status, ewp.completed_at
+              ewp.pool, ewp.duration_minutes, ewp.custom_label, ewp.status, ewp.completed_at,
+              ${hasVisitLink ? `EXISTS (
+                SELECT 1 FROM episode_visits v
+                JOIN appointments booked ON booked.id = v.appointment_id AND booked.episode_id = v.episode_id
+                JOIN episode_work_phases owner ON owner.id = booked.work_phase_id AND owner.episode_id = v.episode_id
+                WHERE v.id = ewp.visit_id AND v.episode_id = ewp.episode_id AND owner.visit_id <> v.id
+                  AND (booked.appointment_status IS NULL OR booked.appointment_status = 'completed')
+                  AND booked.approval_status IS DISTINCT FROM 'rejected'
+                  ${hasDetached ? 'AND booked.visit_detached_at IS NULL' : ''}
+              )` : 'false'} AS appointment_conflict
        FROM episode_work_phases ewp
        WHERE ewp.episode_id = ANY($1)
          AND (ewp.merged_into_episode_work_phase_id IS NULL)
@@ -352,6 +382,7 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
   }
 
   interface StepSource {
+    appointmentConflict?: boolean;
     stepCode: string;
     stepSeq: number;
     label: string;
@@ -377,6 +408,7 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
         pool: r.pool as string,
         durationMinutes: (r.duration_minutes as number) ?? 30,
         episodeWorkPhaseId: r.episode_work_phase_id as string,
+        appointmentConflict: r.appointment_conflict === true,
         completedAt: toIso(r.completed_at as string | Date | null),
         completed: r.status === 'completed',
       }));
@@ -408,25 +440,30 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
     // korábban csak az ELSŐ appointment matchel-t a stepre, a többi
     // eldobódott. A queue-val a `start_time ASC`-rendezésben sorrendben
     // fogyasztják a step-ek (FIFO).
-    const apptBySeq = new Map<number, (typeof appts)[0]>();
-    const apptByCodeOnlyQueue = new Map<string, (typeof appts)[0][]>();
+    // Sequence and code are snapshots from booking time. After a reorder,
+    // assigning a linked record by sequence can put it on a different patient visit.
+    type ApptRow = (typeof appts)[number];
+    const legacyKey = (seq: number, code: string) => `legacy:${seq}:${code}`;
+    const apptByKey = new Map<string, ApptRow>();
+    const apptByCodeOnlyQueue = new Map<string, ApptRow[]>();
     for (const a of appts) {
-      if (a.step_seq != null) {
-        apptBySeq.set(a.step_seq, a);
+      if (a.work_phase_id || (a.step_seq != null && a.step_code)) {
+        const key = a.work_phase_id || legacyKey(a.step_seq, a.step_code);
+        const current = apptByKey.get(key);
+        if (!current || !isAppointmentActive(current.appointment_status)) apptByKey.set(key, a);
       } else if (a.step_code) {
         const queue = apptByCodeOnlyQueue.get(a.step_code) ?? [];
         queue.push(a);
         apptByCodeOnlyQueue.set(a.step_code, queue);
       }
     }
-    const intentBySeq = new Map<number, (typeof intents)[0]>();
+    const intentByKey = new Map<string, (typeof intents)[number]>();
     for (const i of intents) {
-      if (i.step_seq != null) intentBySeq.set(i.step_seq, i);
+      if (i.work_phase_id) intentByKey.set(i.work_phase_id, i);
+      else if (i.step_seq != null) intentByKey.set(legacyKey(i.step_seq, i.step_code), i);
     }
 
     let etaHeuristic: string | null = null;
-
-    type ApptRow = (typeof appts)[number];
 
     for (const src of stepSources) {
       const planLink =
@@ -436,6 +473,7 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
 
       let appt: ApptRow | null = null;
       let planItemId: string | null = null;
+      const legacy = legacyKey(src.stepSeq, src.stepCode);
 
       if (planLink !== undefined) {
         planItemId = planLink.planItemId;
@@ -449,8 +487,10 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
             appointment_status: planLink.appointmentStatus,
           } as ApptRow;
         }
-      } else {
-        appt = apptBySeq.get(src.stepSeq) ?? null;
+      }
+      if (!appt) {
+        appt = apptByKey.get(src.episodeWorkPhaseId) ?? apptByKey.get(legacy) ?? null;
+        if (appt && !appt.work_phase_id) apptByKey.delete(legacy);
         if (!appt) {
           // FIFO consume: a legkorábbi (start_time ASC) no-step_seq
           // appointmentet rendeljük a következő ilyen step-hez. Az így
@@ -466,7 +506,7 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
           }
         }
       }
-      const intent = intentBySeq.get(src.stepSeq);
+      const intent = intentByKey.get(src.episodeWorkPhaseId) ?? intentByKey.get(legacy);
 
       let status: TimelineStepStatus;
       let windowStart: string | null = null;
@@ -505,6 +545,7 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
 
       steps.push({
         workPhaseId: src.episodeWorkPhaseId || null,
+        ...(src.appointmentConflict && { appointmentConflict: true }),
         stepCode: src.stepCode,
         stepSeq: src.stepSeq,
         label: src.label,
@@ -526,6 +567,7 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
       episodeId: ep.episode_id,
       patientId: ep.patient_id,
       patientName: ep.patient_name,
+      patientDeceased: Boolean(ep.patient_deceased),
       reason: ep.reason,
       status: ep.status,
       openedAt: toIso(ep.opened_at) ?? nowIso,

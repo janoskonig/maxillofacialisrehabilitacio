@@ -172,7 +172,7 @@ export function PatientOverviewTab({
   const selected = episodeId ? chart?.episodes.find(ep=>ep.id===episodeId) : active.length===1 ? active[0] : null;
   const nextSteps = useRemoteData<{ items: WorklistItemBackend[] }>(
     patientId && canSeeClinical && !selectedAppointment
-      ? `/api/worklists/wip-next-appointments?patientId=${encodeURIComponent(patientId)}`
+      ? `/api/worklists/wip-next-appointments?patientId=${encodeURIComponent(patientId)}&readOnly=1`
       : null,
   );
   const taskData = useRemoteData<{ tasks: TaskRow[] }>(

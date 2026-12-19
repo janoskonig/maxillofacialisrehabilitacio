@@ -6,12 +6,16 @@ import { budapestHour, clinicDateKey } from '@/lib/datetime';
 
 export interface CalendarAppointment {
   id: string;
+  episodeId?: string | null;
+  workPhaseId?: string | null;
+  timeSlotId?: string;
+  slotStatus?: string | null;
+  providerId?: string;
+  endTime?: string;
   startTime: string;
   timePrecision?: 'day' | 'exact' | null;
-  slotStatus?: string | null;
   previousStartTime?: string | null;
   phaseLabels?: string[];
-  episodeId?: string | null;
   typeLabel?: string | null;
   durationMinutes?: number | null;
   recordedAt?: string | null;
@@ -28,6 +32,18 @@ export interface CalendarAppointment {
   cim?: string | null;
   teremszam?: string | null;
   appointmentType?: AppointmentType | null;
+}
+
+export interface CalendarSlot {
+  id: string;
+  providerId: string;
+  slotPurpose: string | null;
+  cim?: string | null;
+  startTime: string;
+  durationMinutes: number | null;
+  dentistName: string | null;
+  dentistEmail: string | null;
+  teremszam?: string | null;
 }
 
 const awaiting = {
@@ -61,8 +77,8 @@ export function clinicToday() {
   return new Date(civilDay + 'T12:00:00');
 }
 
-export function groupCalendarHours(visits: CalendarAppointment[]) {
-  const byHour = new Map<number, CalendarAppointment[]>();
+export function groupCalendarHours<T extends { startTime: string; timePrecision?: string | null }>(visits: T[]) {
+  const byHour = new Map<number, T[]>();
   for (const visit of visits) {
     if (visit.timePrecision === 'day') continue;
     const hour = budapestHour(new Date(visit.startTime));

@@ -1,0 +1,13 @@
+.tf-nav, .tf-brand, .tf-nav > div, .tf-nav a { display: flex; align-items: center; gap: 9px; }
+.tf-brand { color: #fff; font-size: 19px; font-weight: 680; letter-spacing: -.035em; white-space: nowrap; }
+.tf-brand > svg { width: 34px; height: 34px; color: #153f3d; background: #9ee6ce; border-radius: 9px; }
+.tf-nav { flex-wrap: wrap; background: #143c3c; padding: 13px 18px; border-radius: 12px; margin-bottom: 14px; justify-content: space-between; }
+.tf-nav > div { gap: 5px; max-width: 100%; overflow-x: auto; }
+.tf-nav a { padding: 9px 13px; font-weight: 570; color: #d7eee6; font-size: 14px; border-radius: 7px; }
+.tf-nav a svg { width: 16px; height: 16px; }
+.tf-nav a:hover { background: #27504d; }
+.tf-nav a[aria-current] { color: #153f3d; background: #e3f7ef; }
+@media (max-width: 640px) {
+  .tf-nav { padding: 11px; }
+  .tf-nav a { padding: 8px; font-size: 13px; gap: 5px; }
+}

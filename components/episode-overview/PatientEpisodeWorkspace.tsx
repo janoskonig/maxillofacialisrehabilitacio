@@ -5,7 +5,7 @@ import { AppointmentDateTime } from '@/components/appointments/AppointmentDateTi
 import { useCallback,useEffect,useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowRight,CalendarDays,Pencil,Plus } from 'lucide-react';
+import { ArrowRight,CalendarDays,Plus } from 'lucide-react';
 import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import { getCurrentUser } from '@/lib/auth';
 import type { Patient,PatientEpisode } from '@/lib/types';
@@ -21,12 +21,11 @@ import { PatientHeaderBar } from '@/components/PatientHeaderBar';
 import { PatientTabsNav } from '@/components/PatientTabsNav';
 import { PatientEpisodeForm } from '@/components/PatientEpisodeForm';
 import { EpisodeProviderControl } from '@/components/EpisodeProviderControl';
-import { EpisodeStepsManager } from '@/components/EpisodeStepsManager';
-import { EpisodePathwayEditor } from '@/components/EpisodePathwayEditor';
+import { PatientEpisodePlan } from '@/components/visit-plan/PatientEpisodePlan';
 import { EpisodeTreatmentPlanEditor } from '@/components/EpisodeTreatmentPlanEditor';
 import { ClinicalEntryForm } from '@/components/prosthesis-lifecycle/ClinicalEntryForm';
 import { EpisodeClosure } from './EpisodeClosure';
-import { primaryButton,secondaryButton } from '@/components/prosthesis-lifecycle/WorkflowForm';
+import { secondaryButton } from '@/components/prosthesis-lifecycle/WorkflowForm';
 import { EpisodeContextEditor } from './EpisodeContextEditor';
 import { EpisodeSourceReview } from '@/components/EpisodeSourceReview';
 import { EpisodeClinicalReviewPanel } from './EpisodeClinicalReviewPanel';
@@ -169,9 +168,6 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
           onClick={()=>navigate(treatmentPlannerHref(patientId,active.id))}>
           <CalendarDays className="h-4 w-4" aria-hidden/>Kezeléstervező
         </button>}
-        {active&&allowEdit&&!editing&&<button type="button" className={primaryButton} disabled={saving||registering} onClick={()=>setEditing(true)}>
-          <Pencil className="h-4 w-4"/>Terv szerkesztése
-        </button>}
         {mayCreate&&canEdit&&data.prostheses.some(p=>p.delivery_date)&&<button type="button" disabled={saving||dirty||registering} className={secondaryButton} onClick={()=>{setClinicalAction('repair');setRegistering(true);}}>Önálló javítás indítása</button>}
         {mayCreate&&<button type="button" disabled={saving||dirty||registering} className={secondaryButton} onClick={()=>setCreating(true)}>
           <Plus className="h-4 w-4"/>Új kezelés
@@ -212,24 +208,17 @@ export function PatientEpisodeWorkspace({patientId,initialEpisodeId,initialAppoi
     </>:<>
       <div id="kezelesi-terv" className="min-w-0 scroll-mt-24 space-y-4">
         <EpisodeTreatmentPlanEditor key={'plan-'+active.id+'-'+planRefresh} episodeId={active.id}
-          canEdit={allowEdit&&!registering} unified planVisible={editing} onClose={()=>setEditing(false)} repair={repair}
+          canEdit={allowEdit&&!registering} unified planVisible={false} repair={repair}
           onStateChange={setPlanState} onRecordChange={recordChanged}>
           <div id="kezelesi-alkalmak" className="scroll-mt-24">
-            {active.status==='open'&&!isDeceased?<EpisodeStepsManager
-              key={'visits-'+active.id} presentation="workspace" episodeId={active.id} patientId={patientId}
-              appointmentId={appointmentId} clinicalTreatments={plan?.clinicalPlan?.treatments}
-              carePathwayId={active.carePathwayId??null} carePathwayName={active.carePathwayName}
-              episodePathways={active.episodePathways}
-              assignedProviderId={active.assignedProviderId} assignedProviderName={active.assignedProviderName}
-              canEditPalette={allowEdit} refreshTrigger={settingsRevision}
-              onManageAppointments={id=>navigate(stageUrl+(id?'&statusAppointmentId='+encodeURIComponent(id):'')+'#gyors-foglalas')}
-              settingsPanel={allowEdit?<EpisodePathwayEditor episodeId={active.id} patientId={patientId}
-                carePathwayId={active.carePathwayId} carePathwayName={active.carePathwayName} treatmentTypeId={active.treatmentTypeId}
-                onSaved={async()=>{await refreshEpisodes();setSettingsRevision(v=>v+1);}} compact/>:undefined}
+            {active.status==='open'&&!isDeceased?<PatientEpisodePlan
+              key={active.id} episode={active} patientId={patientId} patient={patient}
+              appointmentId={appointmentId} refreshTrigger={settingsRevision} record={cached ?? undefined}
+              onManageAppointments={()=>navigate(stageUrl+'#gyors-foglalas')}
             />:<p className="rounded-xl border p-4 text-sm">A korábbi alkalmak az ellátási előzményekben láthatók.</p>}
           </div>
           <div className="flex flex-wrap gap-x-4 text-sm font-medium">
-            {([['','Idővonal és előzmények'],['&view=prostheses','Fogpótlások és javítások'],['&view=aftercare','Gondozás és igazítás'],['#gyors-foglalas','Időpontok kezelése']] as const).map(([search,label])=>
+            {([['','Idővonal és előzmények'],['&view=prostheses','Fogpótlások és javítások'],['&view=aftercare','Gondozás és igazítás'],['#gyors-foglalas','Időpontok előzményei']] as const).map(([search,label])=>
               <Link key={search} href={stageUrl+search} onClick={e=>{e.preventDefault();void navigate(stageUrl+search);}} className="py-3 underline underline-offset-4">{label}</Link>)}
           </div>
         </EpisodeTreatmentPlanEditor>

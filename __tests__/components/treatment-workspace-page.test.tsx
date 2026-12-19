@@ -19,8 +19,8 @@ vi.mock('@/components/layout/AppShell', () => ({ AppShell: ({ children }: { chil
 vi.mock('@/components/PatientHeaderBar', () => ({ PatientHeaderBar: () => <div>Betegfejléc</div> }));
 vi.mock('@/components/PatientTabsNav', () => ({ PatientTabsNav: () => <nav>Fülek</nav> }));
 vi.mock('@/components/EpisodeTreatmentPlanEditor', () => ({ EpisodeTreatmentPlanEditor: ({ episodeId, onStateChange }: { episodeId: string; onStateChange?: (state: { dirty: boolean; saving: boolean }) => void }) => <div data-testid="clinical-plan">{episodeId}<button onClick={() => onStateChange?.({ dirty: true, saving: false })}>Mark plan unsaved</button></div> }));
-vi.mock('@/components/EpisodeStepsManager', () => ({ EpisodeStepsManager: ({ episodeId, presentation, onManageAppointments }: { episodeId: string; presentation: string; onManageAppointments: () => void }) => <div data-testid="plan">{episodeId}:{presentation}<button onClick={()=>onManageAppointments()}>Státusz megnyitása</button></div> }));
-vi.mock('@/components/AppointmentBookingSection', () => ({ AppointmentBookingSection: ({ episodeId, isViewOnly }: { episodeId: string; isViewOnly: boolean }) => <div data-testid="appointments" data-view-only={isViewOnly}>{episodeId}</div> }));
+vi.mock('@/components/visit-plan/PatientEpisodePlan', () => ({ PatientEpisodePlan: ({ episode, onManageAppointments }: { episode: { id: string }; onManageAppointments: () => void }) => <div data-testid="plan">{episode.id}:workspace<button onClick={()=>onManageAppointments()}>Státusz megnyitása</button></div> }));
+vi.mock('@/components/treatment-flow/FlowAppointments', () => ({ FlowAppointments: ({ episodeId, canPlan }: { episodeId: string; canPlan: boolean }) => <div data-testid="appointments" data-can-plan={canPlan}>{episodeId}</div> }));
 vi.mock('@/components/PatientStageStepper', () => ({ PatientStageStepper: ({ episodeId }: { episodeId: string }) => <div data-testid="stage">{episodeId}</div> }));
 vi.mock('@/components/PatientStageSelector', () => ({ PatientStageSelector: () => <div>Régi stádiumkezelés</div> }));
 vi.mock('@/components/EpisodeRecallPanel', () => ({ EpisodeRecallPanel: ({ episodeId }: { episodeId: string }) => <div data-testid="recall">{episodeId}</div> }));
@@ -243,6 +243,6 @@ it('waits for an explicit choice on a stale episode link even when only one trea
 it('limits the appointment drawer to read-only history after care closes on death', async () => {
   window.history.replaceState(null, '', '/#gyors-foglalas');
   await setup({ deceased: true });
-  expect(await screen.findByTestId('appointments')).toHaveAttribute('data-view-only','true');
+  expect(await screen.findByTestId('appointments')).toHaveAttribute('data-can-plan','false');
   expect(screen.queryByRole('button', { name: 'Kontroll és visszarendelés' })).not.toBeInTheDocument();
 });

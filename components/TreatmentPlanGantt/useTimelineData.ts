@@ -57,7 +57,7 @@ export function useTimelineData({ status, providerId, searchDebounced, patientId
     setCareError(null);
     if (!enabled || !ownsCareFetch || !patientId) return;
     const controller = new AbortController();
-    fetch(`/api/patients/${patientId}/aftercare`, { credentials: 'include', signal: controller.signal })
+    fetch(`/api/patients/${patientId}/aftercare`, { credentials: 'include', cache: 'no-store', signal: controller.signal })
       .then(async (res) => { if (!res.ok) throw new Error('A gondozási vizitek nem tölthetők be; az idővonal hiányos.'); return res.json(); })
       .then((data) => { if (!controller.signal.aborted) setLocalCare(data); })
       .catch((e) => { if (!controller.signal.aborted) setCareError(e.message); });
@@ -75,6 +75,7 @@ export function useTimelineData({ status, providerId, searchDebounced, patientId
       try {
         const res = await fetch(`/api/treatment-plan-timeline?${query}`, {
           credentials: 'include',
+          cache: 'no-store',
           signal: ac.signal,
         });
         if (!res.ok) throw new Error('Nem sikerült betölteni');
@@ -109,7 +110,7 @@ export function useTimelineData({ status, providerId, searchDebounced, patientId
     setMoreError(false);
     try {
       const res = await fetch(`/api/treatment-plan-timeline?${query}&offset=${meta.nextOffset}`, {
-        credentials: 'include', signal: controller.signal,
+        credentials: 'include', cache: 'no-store', signal: controller.signal,
       });
       if (!res.ok) throw new Error('Nem sikerült betölteni');
       const data = await res.json();

@@ -1,8 +1,7 @@
 'use client';
 
-import { useEffect,useId,useState } from 'react';
-import type { PatientEpisode, ReasonType, TriggerType } from '@/lib/types';
-import { TRIGGER_TYPE_VALUES } from '@/lib/types';
+import { useEffect,useState } from 'react';
+import type { PatientEpisode, ReasonType } from '@/lib/types';
 import { useToast } from '@/contexts/ToastContext';
 import { Plus, Loader2 } from 'lucide-react';
 
@@ -17,14 +16,6 @@ interface PatientEpisodeFormProps {
   onStateChange?:(state:{dirty:boolean;saving:boolean})=>void;
 }
 
-const TRIGGER_LABELS: Record<TriggerType, string> = {
-  recidiva: 'Recidíva',
-  fogelvesztes: 'Fogelvesztés',
-  potlasvesztes: 'Pótlásvesztés',
-  kontrollbol_uj_panasz: 'Kontrollból új panasz',
-  egyeb: 'Egyéb',
-};
-
 export function PatientEpisodeForm({
   patientId,
   onEpisodeCreated,
@@ -33,13 +24,11 @@ export function PatientEpisodeForm({
   onStateChange,
 }: PatientEpisodeFormProps) {
   const { showToast } = useToast();
-  const fieldId=useId();
   const [open, setOpen] = useState(embedded);
   const [caseTitle,setCaseTitle]=useState('');
-  const [triggerType, setTriggerType] = useState<TriggerType | ''>('');
   const [saving, setSaving] = useState(false);
 
-  const dirty=!!(caseTitle||triggerType);
+  const dirty=!!caseTitle;
   useEffect(()=>{onStateChange?.({dirty,saving});},[dirty,saving,onStateChange]);
   useEffect(()=>()=>onStateChange?.({dirty:false,saving:false}),[onStateChange]);
 
@@ -52,7 +41,6 @@ export function PatientEpisodeForm({
         credentials: 'include',
         body: JSON.stringify({
           caseTitle:caseTitle.trim()||null,
-          triggerType: triggerType || undefined,
         }),
       });
 
@@ -64,7 +52,6 @@ export function PatientEpisodeForm({
 
       showToast('A kezelés elindult.', 'success');
       setCaseTitle('');
-      setTriggerType('');
       setOpen(embedded);
       if (embedded) onClose?.();
       onEpisodeCreated?.(data.episode);
@@ -97,20 +84,6 @@ export function PatientEpisodeForm({
           <p className="text-sm text-gray-500 dark:text-gray-400 -mt-2">Az indokot és a panaszt a vizsgálat során adhatod meg.</p>
 
           <div><label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Rövid megnevezés · opcionális<input type="text" maxLength={500} value={caseTitle} onChange={e=>setCaseTitle(e.target.value)} className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900" placeholder="Például: felső végleges fogpótlás"/></label></div>
-          <div>
-            <label htmlFor={`${fieldId}-trigger`} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Indító esemény (opcionális)</label>
-            <select
-              id={`${fieldId}-trigger`} value={triggerType}
-              onChange={(e) => setTriggerType((e.target.value || '') as TriggerType | '')}
-              className="w-full rounded-md border border-gray-300 dark:border-gray-700 px-3 py-2 text-sm"
-            >
-              <option value="">—</option>
-              {TRIGGER_TYPE_VALUES.map((t) => (
-                <option key={t} value={t}>{TRIGGER_LABELS[t]}</option>
-              ))}
-            </select>
-          </div>
-
           <div className="flex flex-wrap gap-2">
             <button
               type="submit"
@@ -125,7 +98,6 @@ export function PatientEpisodeForm({
               disabled={saving}
               onClick={() => {
                 setCaseTitle('');
-                setTriggerType('');
                 if (embedded) onClose?.();
                 else setOpen(false);
               }}

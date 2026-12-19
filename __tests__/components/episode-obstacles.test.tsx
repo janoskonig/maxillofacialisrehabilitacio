@@ -61,7 +61,7 @@ it('resolves one obstacle while another remains active and keeps the resolved hi
 });
 
 it('shows a single waiting row per treatment, sorted by wait, and searches the exact waiting party', async () => {
-  setup([base, { ...base, id: 'histology', key: 'WAIT_HISTOLOGY', waitingOn: 'Patológia' },
+  const fetchMock = setup([{ ...base, note: 'Árajánlat egyeztetése' }, { ...base, id: 'histology', key: 'WAIT_HISTOLOGY', waitingOn: 'Patológia' },
     { ...base, id: 'other', episodeId: 'ep-2', patientId: 'other-patient', patientName: 'Teszt Béla', waitingOn: 'Minta Biztosító', waitingSince: '2026-10-20T10:00:00Z' }]);
   render(<ObstacleWaitingList />);
   await screen.findByRole('link', { name: 'Teszt Anna' });
@@ -69,6 +69,10 @@ it('shows a single waiting row per treatment, sorted by wait, and searches the e
   expect(screen.getAllByRole('link', { name: /^Teszt / }).map((link) => link.textContent)).toEqual(['Teszt Anna', 'Teszt Béla']);
   expect(screen.getByRole('link', { name: 'Tervező · Teszt Anna · Felső fogpótlás' })).toHaveAttribute('href', '/patients/patient/planner?episodeId=ep-1');
   expect(screen.getByRole('link', { name: 'Teszt Anna' })).toHaveAttribute('href', '/patients/patient/stages?episodeId=ep-1#akadalyok');
+  fireEvent.click(screen.getByRole('button', { name: 'Teszt Anna akadályainak részletei' }));
+  expect(screen.getByText('Árajánlat egyeztetése')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Akadály rögzítése|Szerkesztés|Feloldás/ })).toBeNull();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Biztosító' } });
   expect(screen.queryByRole('link', { name: 'Teszt Anna' })).not.toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Teszt Béla' })).toBeInTheDocument();

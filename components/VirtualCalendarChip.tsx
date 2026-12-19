@@ -35,7 +35,7 @@ export function VirtualCalendarChip({ item, onClick, compact = false }: VirtualC
     `${item.durationMinutes} perc`,
     item.pool,
     item.assignedProviderName ? `Orvos: ${item.assignedProviderName}` : null,
-    'Még nem foglalt – foglalás a tervezőben',
+    'Még nem foglalt · előnézet a tervezőben',
   ]
     .filter(Boolean)
     .join('\n');
@@ -102,7 +102,7 @@ export function VirtualCalendarChip({ item, onClick, compact = false }: VirtualC
           <div className="font-medium text-amber-900 dark:text-amber-200 truncate">{item.patientName}</div>
           <div className="text-sm text-amber-700 dark:text-amber-300 truncate">{item.stepLabel}</div>
           <div className="text-xs text-amber-600 dark:text-amber-400 mt-0.5">Ablak: {windowLabel}</div>
-          <div className="text-xs text-amber-500 dark:text-amber-500 mt-0.5">Nem foglalt – kattintson a munkalistához</div>
+          <div className="text-xs text-amber-500 dark:text-amber-500 mt-0.5">Még nem foglalt · előnézet a tervezőben</div>
         </div>
       </div>
     </div>

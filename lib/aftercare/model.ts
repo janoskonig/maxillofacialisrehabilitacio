@@ -68,6 +68,7 @@ export const careLinkSchema = z.object({
 });
 export const encounterSchema = z.object({
   action: z.literal('record_visit'), appointmentId: z.string().uuid(),
+  preserveScheduling: z.boolean().optional(),
   expectedVersion: z.number().int().min(0).default(0),
   phase: z.enum(['construction', 'aftercare']), clinicalMinutes: minutes,
   constructionActivities: unique(z.enum(['impression', 'trial', 'registration', 'adjustment', 'delivery', 'other'])).default([]),
@@ -124,7 +125,7 @@ export interface Followup {
   assessedOn: string; status: keyof typeof FOLLOWUP_STATUSES; contactMethod: string;
   unresolved: boolean | null; functionScore: number | null; comfortScore: number | null;
 }
-export interface CareEncounter extends Omit<EncounterInput, 'action' | 'expectedVersion'> {
+export interface CareEncounter extends Omit<EncounterInput, 'action' | 'expectedVersion' | 'preserveScheduling'> {
   id: string; version: number; occurredOn: string; occurredAt?: string; appointmentStatus: string | null;
   clinician: string; links: CareLink[];
 }

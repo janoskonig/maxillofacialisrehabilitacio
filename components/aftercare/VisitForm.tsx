@@ -32,7 +32,6 @@ export function VisitForm({ data, editing, initialAppointmentId, preferredEpisod
     };
   });
   const [separate, setSeparate] = useState(() => !!editing && editing.links.some((l) => finding(l) !== finding(editing.links[0])));
-  const [wantsReturn, setWantsReturn] = useState(!!editing?.returnAfterDays);
   const appointment = data.appointments.find((a) => a.id === value.appointmentId);
   const eligible = data.prostheses.filter((p) => !appointment || (value.phase === 'aftercare'
     ? p.deliveryDate && p.deliveryConfirmed !== false && p.deliveryDate <= appointment.occurredOn && p.deliveryAppointmentId !== appointment.id
@@ -48,9 +47,8 @@ export function VisitForm({ data, editing, initialAppointmentId, preferredEpisod
     setValue((prev) => ({ ...prev, appointmentId: id, phase: delivered.length ? 'aftercare' : 'construction',
       constructionActivities: [], returnAfterDays: null, clinicalMinutes: null, note: '', planDeviation: '', delayReason: 'none',
       links: candidates.length === 1 ? [emptyLink(candidates[0].id)] : [] }));
-    setWantsReturn(false);
   }
-  function submit(e: FormEvent) { e.preventDefault(); void onSave(value); }
+  function submit(e: FormEvent) { e.preventDefault(); void onSave({ ...value, preserveScheduling: true }); }
   function clinicalFields(link: CareLink, ids: string[]) {
     const routine = !link.problems.length && link.interventions.length === 1 && link.interventions[0] === 'advice';
     return <div className="space-y-3">
@@ -78,12 +76,12 @@ export function VisitForm({ data, editing, initialAppointmentId, preferredEpisod
     {!initialAppointmentId && !editing && <Field label="Időpont"><select required className={inputClass} value={value.appointmentId} onChange={(e) => selectAppointment(e.target.value)}>
       <option value="">Válasszon időpontot</option>{appointments.map((a) => <option key={a.id} value={a.id}>{appointmentDate(a.startTime)}</option>)}</select></Field>}
     {!appointments.length && <p className="text-sm text-gray-500 dark:text-gray-400">Nincs még dokumentálható, megjelent időpont.</p>}
-    {appointment && eligible.length > 1 && <fieldset><legend className="mb-1 text-sm font-medium">Érintett fogpótlás</legend>
+    {appointment && eligible.length > 1 && <fieldset disabled={!!editing?.returnAfterDays}><legend className="mb-1 text-sm font-medium">Érintett fogpótlás</legend>
       <div className="flex flex-wrap gap-2">{eligible.map((p) => <label key={p.id} className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-gray-700">
         <input type="checkbox" checked={value.links.some((l) => l.prosthesisId === p.id)} onChange={(e) => {
           if (!e.target.checked) set('links', value.links.filter((l) => l.prosthesisId !== p.id));
           else {
-            const base = !separate && value.links[0] ? { ...value.links[0], prosthesisId: p.id, functionScore: null, comfortScore: null } : emptyLink(p.id);
+            const base = !separate && value.links[0] ? { ...value.links[0], prosthesisId: p.id, nextAction: null, functionScore: null, comfortScore: null } : emptyLink(p.id);
             set('links', [...value.links, base]);
           }
         }} />{p.label}</label>)}</div></fieldset>}
@@ -92,15 +90,12 @@ export function VisitForm({ data, editing, initialAppointmentId, preferredEpisod
       ? value.links.map((l) => <section key={l.prosthesisId} className="space-y-2 border-t border-gray-200 pt-3 dark:border-gray-700"><h3 className="text-sm font-medium">{data.prostheses.find((p) => p.id === l.prosthesisId)?.label}</h3>{clinicalFields(l, [l.prosthesisId])}</section>)
       : clinicalFields(value.links[0], value.links.map((l) => l.prosthesisId)))}
     {value.phase === 'construction' && <Choices compact legend="Elvégzett munka" options={CONSTRUCTION_ACTIVITIES} value={value.constructionActivities} onChange={(v) => set('constructionActivities', v)} />}
-    <div><label className="inline-flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" checked={wantsReturn} onChange={(e) => {
-      setWantsReturn(e.target.checked);
-      setValue((v) => ({ ...v, returnAfterDays: null, links: v.links.map((l) => ({ ...l, nextAction: e.target.checked ? (l.problems.length ? 'further_adjustment' : 'routine_review') : null })) }));
-    }} />Új időpontot kérek</label>
-      {wantsReturn && <div className="mt-2 grid gap-3 sm:grid-cols-2"><Field label="Hány nap múlva?"><input required type="number" min={1} max={730} className={inputClass} value={value.returnAfterDays ?? ''}
-        onChange={(e) => set('returnAfterDays', e.target.value === '' ? null : Number(e.target.value))} /></Field>
-        <Field label="Mire?"><select required className={inputClass} value={value.links[0]?.nextAction ?? ''} onChange={(e) => update(value.links.map((l) => l.prosthesisId), { nextAction: e.target.value as CareLink['nextAction'] })}>
-          <option value="">Válasszon</option><Options options={NEXT_ACTIONS} /></select></Field></div>}
-    </div>
+    {editing?.returnAfterDays && <div className="rounded-lg bg-teal-50 p-3 text-sm text-teal-900 dark:bg-teal-950 dark:text-teal-100">
+      <p>Rögzített visszarendelés · {editing.returnAfterDays} nap múlva · csak olvasás</p>
+      {editing.links.map(link => link.nextAction && <p key={link.prosthesisId}>
+        {data.prostheses.find(p => p.id === link.prosthesisId)?.label} · {NEXT_ACTIONS[link.nextAction]}
+      </p>)}
+    </div>}
     <details><summary className="cursor-pointer text-sm text-gray-500 dark:text-gray-400">Megjegyzés és további adatok</summary>
       <div className="mt-3 space-y-3"><Field label="Megjegyzés"><textarea className={inputClass} maxLength={1000} rows={2} value={value.note} onChange={(e) => set('note', e.target.value)} /></Field>
         <Field label="Mért klinikai idő (perc)"><input type="number" min={1} max={1440} className={inputClass} value={value.clinicalMinutes ?? ''} onChange={(e) => set('clinicalMinutes', e.target.value === '' ? null : Number(e.target.value))} /></Field>

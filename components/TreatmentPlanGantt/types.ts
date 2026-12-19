@@ -2,6 +2,7 @@
 export type TimelineStepStatus = 'completed' | 'booked' | 'planned';
 
 export interface TimelineStep {
+  appointmentConflict?: boolean;
   workPhaseId?: string | null;
   stepCode: string;
   stepSeq: number;
@@ -39,6 +40,7 @@ export interface TimelineEpisode {
   episodeId: string;
   patientId: string;
   patientName: string;
+  patientDeceased?: boolean;
   reason: string;
   status: string;
   openedAt: string;

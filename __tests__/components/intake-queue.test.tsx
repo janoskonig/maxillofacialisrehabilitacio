@@ -18,7 +18,7 @@ it('shows the time until a new treatment starts and requests no names on the pat
   vi.stubGlobal('fetch', request);
   render(<IntakeRecommendationBadge scope="all" refreshKey={0} />);
   const link = await screen.findByRole('link', { name: /10–14 hét múlva/ });
-  expect(link).toHaveAttribute('href', '/treatment-plans');
+  expect(link).toHaveAttribute('href', '/treatment-plans?scope=all');
   expect(link).toHaveTextContent('4 fő');
   expect(request.mock.calls[0][0]).toBe('/api/recommendations/intake?scope=all');
 });
@@ -113,4 +113,17 @@ it('cancels without writing and reloads a changed queue after a conflict', async
   expect(await screen.findByText(/Jelenleg senki/)).toBeVisible();
   expect(request.mock.calls[1][1].method).toBe('POST');
   expect(request).toHaveBeenCalledTimes(3);
+});
+
+it('keeps waiting and completed patients visible in Treatment Flow without exposing edits', async () => {
+  const request = vi.fn().mockResolvedValue({ ok: true, json: async () => projection });
+  vi.stubGlobal('fetch', request);
+  render(<IntakeWaitingList readOnly />);
+  expect(await screen.findByText('Minta Pál')).toBeVisible();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(screen.queryByRole('button', { name: /Késznek jelölés/ })).toBeNull();
+  expect(screen.getByRole('link', { name: 'Tervező · Teszt Anna' })).toHaveAttribute('href', '/patients/1/planner');
+  fireEvent.click(screen.getByRole('button', { name: 'Kész · 0' }));
+  expect(screen.queryByRole('button', { name: /Visszaállítás/ })).toBeNull();
+  expect(request.mock.calls.every(([, options]) => (options?.method ?? 'GET') === 'GET')).toBe(true);
 });

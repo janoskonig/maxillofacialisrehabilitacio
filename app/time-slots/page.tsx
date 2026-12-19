@@ -3,12 +3,11 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { getCurrentUser, type AuthUser } from '@/lib/auth';
-import { TimeSlotsManager } from '@/components/TimeSlotsManager';
-import { CapacityPoolConfigManager } from '@/components/CapacityPoolConfigManager';
-import Link from 'next/link';
+import { OpeningWorkspace } from '@/components/treatment-flow/OpeningWorkspace';
+import { FlowNav } from '@/components/treatment-flow/FlowNav';
 import { AppShell } from '@/components/layout/AppShell';
 
-export default function TimeSlotsPage() {
+export default function TimeSlotsPage({ searchParams }: { searchParams: { slotId?: string; day?: string } }) {
   const router = useRouter();
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
 
@@ -43,28 +42,13 @@ export default function TimeSlotsPage() {
 
   return (
     <AppShell authenticatedUser={currentUser}
-      title="Időpontok kezelése"
+      title="Időablakok"
       backTo="/"
-      maxWidth="xl"
-      actions={<Link className="btn-secondary" href="/calendar">Naptár</Link>}
+      maxWidth="full"
     >
-      <div className="space-y-6">
-          {/* Időablak-kezelő */}
-          <section className="space-y-3">
-            <h2 className="text-heading-4 text-gray-900 dark:text-gray-100">Foglalható időablakok</h2>
-            <div className="card p-4 md:p-6">
-              <TimeSlotsManager />
-            </div>
-          </section>
-
-          {/* Kapacitás-pool — csak admin */}
-          {currentUser.role === 'admin' && (
-            <section className="space-y-3">
-              <h2 className="text-heading-4 text-gray-900 dark:text-gray-100">Kapacitás-pool beállítás</h2>
-              <CapacityPoolConfigManager />
-            </section>
-          )}
-        </div>
+      <FlowNav active="slots" canManageSlots canPlan={!currentUser.restrictedView} />
+      <OpeningWorkspace key={JSON.stringify([searchParams.day, searchParams.slotId])}
+        slotId={searchParams.slotId} day={searchParams.day} canPlan={!currentUser.restrictedView} />
     </AppShell>
   );
 }

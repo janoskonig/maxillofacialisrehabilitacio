@@ -96,9 +96,10 @@ describe('Mai nap', () => {
     expect(screen.queryByRole('button',{name:'Státusz és típus'})).toBeNull();
     expect(screen.queryByRole('button',{name:'Nem jelent meg'})).toBeNull();
   });
-  it('has four chart destinations with a stable appointment context', () => {
+  it('keeps the same appointment across the chart and Treatment Flow', () => {
     render(<PatientTabsNav patientId="patient" episodeId="episode" appointmentId="visit" activeTab="torzsadatok"/>);
-    expect(screen.getAllByRole('link')).toHaveLength(4);
+    expect(screen.getAllByRole('link')).toHaveLength(5);
+    expect(screen.getByRole('link',{name:'Treatment Flow'}).getAttribute('href')).toBe('/patients/patient/planner?episodeId=episode&appointmentId=visit');
     expect(screen.getByRole('link',{name:'Karton'}).getAttribute('aria-current')).toBe('page');
     expect(screen.getByRole('link',{name:'Kezelések'}).getAttribute('href')).toBe('/patients/patient/episodes?episodeId=episode&appointmentId=visit');
   });

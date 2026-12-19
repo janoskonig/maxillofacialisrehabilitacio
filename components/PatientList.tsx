@@ -113,7 +113,7 @@ function PatientListComponent({
   );
   const nextSteps = useRemoteData<{ items: WorklistItemBackend[] }>(
     clinical && patientIds.length
-      ? `/api/worklists/wip-next-appointments?patientIds=${encodeURIComponent(patientIds.join(","))}`
+      ? `/api/worklists/wip-next-appointments?patientIds=${encodeURIComponent(patientIds.join(","))}&readOnly=1`
       : null,
   );
   const appointments = enrichment.data?.appointments;

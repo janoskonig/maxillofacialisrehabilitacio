@@ -24,6 +24,8 @@ export type PlannerSlot = {
   id: string;
   startTime: string;
   durationMinutes?: number | null;
+  dentistUserId?: string | null;
+  slotPurpose?: string | null;
   dentistName?: string | null;
   dentistEmail?: string | null;
 };
@@ -32,6 +34,7 @@ export type SlotSearch = {
   /** Budapest date, or an exact instant when a preceding appointment ends on that date. */
   from: string;
   includeShorter: boolean;
+  readOnly?: boolean;
 };
 
 const zone = 'Europe/Budapest';
@@ -40,11 +43,12 @@ const localTime = new Intl.DateTimeFormat('hu-HU', { timeZone: zone, hour: '2-di
 const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
 export function dayKey(iso: string) { return dateOnly.test(iso) ? iso : localDate.format(new Date(iso)); }
 export function time(iso: string) { return localTime.format(new Date(iso)); }
+const shortLabel = new Intl.DateTimeFormat('hu-HU', { timeZone: zone, month: 'short', day: 'numeric' });
+const longLabel = new Intl.DateTimeFormat('hu-HU', {
+  timeZone: zone, year: 'numeric', month: 'long', day: 'numeric', weekday: 'long',
+});
 export function dateLabel(iso: string, long = false) {
-  return new Date(iso).toLocaleDateString('hu-HU', {
-    timeZone: zone, month: long ? 'long' : 'short', day: 'numeric',
-    ...(long ? { year: 'numeric', weekday: 'long' } : {}),
-  });
+  return (long ? longLabel : shortLabel).format(new Date(iso));
 }
 
 // Date-only arithmetic, so a change of UTC offset never moves a visit by a day.

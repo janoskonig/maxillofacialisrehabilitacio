@@ -76,7 +76,7 @@ export function IntakeRecommendationBadge({ scope, refreshKey }: { scope: Patien
 
   const personal = data.viewMode === 'PERSONAL';
   return (
-    <Link href={personal ? '/treatment-plans?scope=mine' : '/treatment-plans'}
+    <Link href={personal ? '/treatment-plans?scope=mine' : '/treatment-plans?scope=all'}
       className="flex items-center gap-2 rounded-xl border border-teal-200 sm:gap-3 bg-teal-50 px-3 py-2.5 text-sm text-teal-950 hover:border-teal-500 dark:border-teal-800 dark:bg-teal-950 dark:text-teal-100 sm:px-4">
       <CalendarClock className="hidden h-5 w-5 shrink-0 sm:block" aria-hidden />
       <span className="flex min-w-0 flex-1 flex-col items-baseline gap-x-3 sm:flex-row sm:flex-wrap">
@@ -90,7 +90,7 @@ export function IntakeRecommendationBadge({ scope, refreshKey }: { scope: Patien
   );
 }
 
-export function IntakeWaitingList() {
+export function IntakeWaitingList({ readOnly = false }: { readOnly?: boolean }) {
   const [scope, setScope] = useState<PatientScope>(() =>
     typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('scope') === 'mine' ? 'mine' : 'all');
   const { data, failed, reload, refreshing } = useIntake(scope, true);
@@ -147,7 +147,7 @@ export function IntakeWaitingList() {
         <ListHeader refreshing={refreshing} onRefresh={reload} />
         <p className="text-sm">Ebben a nézetben csak az összesítés érhető el.</p>
       </> :
-        <PatientRows rows={data.rows} completed={data.completedRows} reload={reload} refreshing={refreshing} />}
+        <PatientRows readOnly={readOnly} rows={data.rows} completed={data.completedRows} reload={reload} refreshing={refreshing} />}
     </section>
   );
 }
@@ -167,7 +167,8 @@ function ListHeader({ refreshing, onRefresh }: { refreshing: boolean; onRefresh:
   </div>;
 }
 
-function PatientRows({ rows, completed, reload, refreshing }: {
+function PatientRows({ rows, completed, reload, refreshing, readOnly }: {
+  readOnly: boolean;
   rows: IntakeQueueRow[];
   completed?: IntakeCompletedRow[];
   reload: () => void;
@@ -183,7 +184,7 @@ function PatientRows({ rows, completed, reload, refreshing }: {
   const term = search.trim().toLocaleLowerCase('hu');
   const visible = all.filter(p => p.patientName.toLocaleLowerCase('hu').includes(term));
   const checked = all.filter(p => selected.includes(p.patientId));
-  const editable = completed !== undefined;
+  const editable = !readOnly && completed !== undefined;
   const Icon = restore ? Undo2 : Check;
   const action = restore ? 'Visszaállítás' : 'Késznek jelölés';
 
@@ -208,7 +209,7 @@ function PatientRows({ rows, completed, reload, refreshing }: {
   return <>
     <ListHeader refreshing={refreshing} onRefresh={() => { reset(); reload(); }} />
     <div className="flex flex-wrap items-center justify-between gap-2">
-      {editable && <div role="group" aria-label="Várólista állapota" className="inline-flex rounded-lg bg-gray-200/70 p-1 text-sm dark:bg-gray-800">
+      {completed !== undefined && <div role="group" aria-label="Várólista állapota" className="inline-flex rounded-lg bg-gray-200/70 p-1 text-sm dark:bg-gray-800">
         {[false, true].map(done => <button key={String(done)} type="button" aria-pressed={restore === done}
           onClick={() => { if (restore !== done) { reset(); setRestore(done); } }}
           className={`min-h-10 rounded-md px-3 font-medium ${restore === done ? 'bg-white text-medical-primary shadow-sm dark:bg-gray-700 dark:text-teal-300' : 'text-gray-600 dark:text-gray-300'}`}>
@@ -278,7 +279,7 @@ function PatientRows({ rows, completed, reload, refreshing }: {
           </li>;
         })}
       </ol>}
-    {checked.length > 0 && <div className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] z-20 flex flex-wrap items-center justify-between gap-1 rounded-xl border border-teal-400 bg-white p-2 text-sm shadow-lg dark:bg-gray-900 md:bottom-3">
+    {editable && checked.length > 0 && <div className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] z-20 flex flex-wrap items-center justify-between gap-1 rounded-xl border border-teal-400 bg-white p-2 text-sm shadow-lg dark:bg-gray-900 md:bottom-3">
       <span className="pl-1 font-medium" role="status">{checked.length} fő{checked.length === MAX_INTAKE_SELECTION && ' (maximum)'}</span>
       <div className="flex gap-1">
         <button type="button" className="min-h-11 px-2" onClick={reset}>Mégse</button>
@@ -286,6 +287,6 @@ function PatientRows({ rows, completed, reload, refreshing }: {
           onClick={() => setConfirm(checked)}><Icon className="h-4 w-4" aria-hidden />{action}</button>
       </div>
     </div>}
-    {confirm.length > 0 && <div><IntakeSelectionDialog patients={confirm} restore={restore} onClose={() => setConfirm([])} onSaved={saved} /></div>}
+    {editable && confirm.length > 0 && <div><IntakeSelectionDialog patients={confirm} restore={restore} onClose={() => setConfirm([])} onSaved={saved} /></div>}
   </>;
 }

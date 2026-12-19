@@ -1,35 +1,42 @@
 'use client';
 
-import { clinicDay } from '@/lib/appointment-navigation';
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { format, startOfMonth, endOfMonth, addMonths, subMonths, addWeeks, subWeeks, addDays, subDays, startOfWeek, endOfWeek, eachDayOfInterval, isSameMonth, isSameDay } from 'date-fns';
+import Link from 'next/link';
+import { format, startOfMonth, endOfMonth, addMonths, subMonths, addWeeks, subWeeks, addDays, subDays, startOfWeek, endOfWeek, eachDayOfInterval } from 'date-fns';
 import { hu } from 'date-fns/locale';
-import { ChevronLeft, ChevronRight, Calendar as CalendarIcon } from 'lucide-react';
+import { ChevronLeft, ChevronRight, CalendarDays, CalendarRange, RefreshCw, Search, X } from 'lucide-react';
 import { MonthView } from './MonthView';
 import { WeekView } from './WeekView';
 import { DayView } from './DayView';
 import { CalendarFilters } from './CalendarFilters';
-import { calendarStatuses, clinicToday, type CalendarAppointment as Appointment } from '@/lib/calendar-view';
+
+import { clinicToday, calendarStatuses, type CalendarAppointment as Appointment, type CalendarSlot } from '@/lib/calendar-view';
+import { CalendarEvent, CalendarOpening } from './CalendarEvent';
+import type { VirtualAppointmentItem } from './VirtualCalendarChip';
+import './treatment-flow/clinic.css';
 
 type ViewType = 'month' | 'week' | 'day';
 
 interface CalendarViewProps {
+  canManageSlots?: boolean;
+  canPlan?: boolean;
   onAppointmentClick?: (appointment: Appointment) => void;
 }
 
-export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
+export function CalendarView({ onAppointmentClick, canManageSlots = false, canPlan = true }: CalendarViewProps) {
   const [ready, setReady] = useState(false);
-  const [retry, setRetry] = useState(0);
   const [missing, setMissing] = useState(false);
   const requested = useRef<string | null>(null);
   const onSelect = useRef(onAppointmentClick);
   onSelect.current = onAppointmentClick;
-  const [currentDate, setCurrentDate] = useState(new Date());
+  const [currentDate, setCurrentDate] = useState(clinicToday);
   const [viewType, setViewType] = useState<ViewType>('week');
-  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [appointmentCount, setAppointmentCount] = useState(0);
   const [appointmentsByDate, setAppointmentsByDate] = useState<Record<string, Appointment[]>>({});
-  const [virtualAppointments, setVirtualAppointments] = useState<any[]>([]);
-  const [virtualAppointmentsByDate, setVirtualAppointmentsByDate] = useState<Record<string, any[]>>({});
+  const [slots, setSlots] = useState<Record<string, CalendarSlot[]>>({});
+  const [openings, setOpenings] = useState(false);
+  const [query, setQuery] = useState('');
+  const [virtualAppointmentsByDate, setVirtualAppointmentsByDate] = useState<Record<string, VirtualAppointmentItem[]>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [dentists, setDentists] = useState<Array<{ email: string; name: string | null }>>([]);
@@ -42,14 +49,14 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
     const view = params.get('view');
     const date = params.get('date') || '';
     const candidate = new Date(date + 'T12:00:00');
-    setCurrentDate(/^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(candidate.getTime()) ? candidate : new Date(clinicDay(new Date()) + 'T12:00:00'));
-    setViewType(view === 'month' || view === 'week' || view === 'day' ? view : window.matchMedia('(max-width: 767px)').matches ? 'day' : 'week');
+    setCurrentDate(/^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(candidate.getTime()) ? candidate : clinicToday());
+    setViewType(view === 'month' || view === 'week' || view === 'day' ? view : window.matchMedia?.('(max-width: 767px)').matches ? 'day' : 'week');
     setSelectedDentist(params.get('doctor') || null);
     setSelectedStatus(params.get('status') || null);
-    setIncludeVirtual(params.get('virtual') === '1');
+    setIncludeVirtual(canPlan && params.get('virtual') === '1');
     requested.current = params.get('appointmentId');
     setReady(true);
-  }, []);
+  }, [canPlan]);
 
   useEffect(() => {
     if (!ready) return;
@@ -99,9 +106,9 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
 
       try {
         const params = new URLSearchParams({
-          startDate: format(dateRange.start, "yyyy-MM-dd"),
-          endDate: format(addDays(dateRange.end, 1), "yyyy-MM-dd"),
-          includeAvailableSlots: 'false',
+          startDate: format(dateRange.start, 'yyyy-MM-dd'),
+          endDate: format(addDays(dateRange.end, 1), 'yyyy-MM-dd'),
+          includeAvailableSlots: String(canManageSlots),
         });
 
         if (selectedDentist) {
@@ -112,12 +119,14 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
           params.append('status', selectedStatus);
         }
 
-        if (includeVirtual) {
+        if (includeVirtual && canPlan) {
           params.append('includeVirtual', 'true');
         }
 
         const response = await fetch(`/api/appointments/calendar?${params.toString()}`, {
-          credentials: 'include', signal: controller.signal,
+          credentials: 'include',
+          cache: 'no-store',
+          signal: controller.signal,
         });
 
         if (!response.ok) {
@@ -132,17 +141,12 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
           else setMissing(true);
           requested.current = null;
         }
-        setAppointments(data.appointments || []);
+        setAppointmentCount((data.appointments ?? []).length);
         setAppointmentsByDate(data.appointmentsByDate || {});
-        setVirtualAppointments(data.virtualAppointments || []);
+        setSlots(data.slotsByDate || {});
         setVirtualAppointmentsByDate(data.virtualAppointmentsByDate || {});
       } catch (err) {
         if (controller.signal.aborted) return;
-        setAppointments([]);
-        setAppointmentsByDate({});
-        setVirtualAppointments([]);
-        setVirtualAppointmentsByDate({});
-        console.error('Error fetching appointments:', err);
         setError(err instanceof Error ? err.message : 'Hiba történt');
       } finally {
         if (!controller.signal.aborted) setLoading(false);
@@ -151,14 +155,14 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
 
     fetchAppointments();
     return () => controller.abort();
-  }, [ready, retry, dateRange.start, dateRange.end, selectedDentist, selectedStatus, includeVirtual]);
+  }, [ready, dateRange.start, dateRange.end, selectedDentist, selectedStatus, includeVirtual, canManageSlots, canPlan]);
 
   // Orvosok listája (fogpótlástanász + sebész is), hogy mindenki láthassa a naptárt és szűrhessen orvosra
   useEffect(() => {
     const fetchDentists = async () => {
       try {
         const response = await fetch('/api/users/doctors', {
-          credentials: 'include',
+          credentials: 'include', cache: 'no-store',
         });
         if (response.ok) {
           const data = await response.json();
@@ -190,7 +194,7 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
   };
 
   const goToToday = () => {
-    setCurrentDate(new Date(clinicDay(new Date()) + 'T12:00:00'));
+    setCurrentDate(clinicToday());
   };
 
   // Tapping a day (esp. on mobile, where month cells only show a count) opens that
@@ -213,240 +217,112 @@ export function CalendarView({ onAppointmentClick }: CalendarViewProps) {
     }
   };
 
-  if (loading && !ready) {
-    return (
-      <div className="card p-8 text-center">
-        <CalendarIcon className="w-12 h-12 text-gray-400 dark:text-gray-600 mx-auto mb-4 animate-pulse" />
-        <p className="text-gray-500 dark:text-gray-400">Betöltés...</p>
+  const days = eachDayOfInterval(dateRange);
+  const slotCount = Object.values(slots).reduce((sum, items) => sum + items.length, 0);
+  const showOpenings = canManageSlots && openings;
+  const search = query.trim().toLocaleLowerCase('hu-HU');
+  const matches = (entry: Appointment | CalendarSlot) => !search ||
+    ['patientName' in entry ? entry.patientName : '', entry.dentistName, entry.dentistEmail, entry.teremszam]
+      .some(value => value?.toLocaleLowerCase('hu-HU').includes(search));
+  const groups = days.map(day => {
+    const key = format(day, 'yyyy-MM-dd');
+    return { day, key, visits: (appointmentsByDate[key] ?? []).filter(matches), free: (slots[key] ?? []).filter(matches) };
+  }).filter(group => showOpenings ? group.free.length : group.visits.length);
+  const common = {
+    currentDate, appointmentsByDate, onAppointmentClick,
+    includeVirtual: includeVirtual && canPlan,
+    virtualAppointmentsByDate: includeVirtual && canPlan ? virtualAppointmentsByDate : {},
+    slotsByDate: showOpenings ? slots : {},
+  };
+  const views = { month: 'Hónap', week: 'Hét', day: 'Nap' } as const;
+
+  return <section className="cf-workspace" aria-label="Rendelési naptár">
+    <div className="cf-module cf-toolbar">
+      <span className="cf-badge">Rögzített adatok · csak olvasás</span>
+      <div className="cf-group">
+        <button type="button" className="cf-control" onClick={goToToday}>Ma</button>
+        <button type="button" className="cf-control" aria-label="Előző" onClick={() => navigateDate('prev')}><ChevronLeft /></button>
+        <button type="button" className="cf-control" aria-label="Következő" onClick={() => navigateDate('next')}><ChevronRight /></button>
+        <h2>{getDateLabel()}</h2>
       </div>
-    );
-  }
-
-  return (
-    <div className="space-y-4">
-      {/* Header */}
-      <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between flex-wrap gap-3">
-        <div className="flex items-center gap-2 sm:gap-4 flex-1 min-w-0">
-          <button
-            onClick={() => navigateDate('prev')}
-            className="btn-secondary p-2 flex-shrink-0"
-            aria-label="Előző"
-          >
-            <ChevronLeft className="w-5 h-5" />
-          </button>
-          <button
-            onClick={() => navigateDate('next')}
-            className="btn-secondary p-2 flex-shrink-0"
-            aria-label="Következő"
-          >
-            <ChevronRight className="w-5 h-5" />
-          </button>
-          <h2 className="text-base sm:text-xl font-bold text-gray-900 dark:text-gray-100 min-w-0 flex-1">
-            {getDateLabel()}
-          </h2>
-          <button
-            onClick={goToToday}
-            className="btn-secondary text-sm px-3 py-1.5 flex-shrink-0"
-          >
-            Ma
-          </button>
+      <div className="cf-group">
+        <div className="cf-switch">
+          {(Object.keys(views) as ViewType[]).map(view =>
+            <button type="button" key={view} aria-pressed={viewType === view} onClick={() => setViewType(view)}>{views[view]}</button>)}
         </div>
-
-        <div className="flex items-center gap-2 flex-wrap min-w-0">
-          {/* View type switcher */}
-          <div className="flex rounded-lg border border-gray-300 dark:border-gray-700 divide-x divide-gray-300 dark:divide-gray-700 overflow-hidden basis-full sm:basis-auto sm:flex-initial">
-            <button
-              aria-pressed={viewType === 'month'} onClick={() => setViewType('month')}
-              className={`min-h-11 flex-1 px-3 py-1.5 text-sm font-medium transition-colors ${
-                viewType === 'month'
-                  ? 'bg-medical-primary text-white'
-                  : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700'
-              }`}
-            >
-              Hónap
-            </button>
-            <button
-              aria-pressed={viewType === 'week'} onClick={() => setViewType('week')}
-              className={`min-h-11 flex-1 px-3 py-1.5 text-sm font-medium transition-colors ${
-                viewType === 'week'
-                  ? 'bg-medical-primary text-white'
-                  : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700'
-              }`}
-            >
-              Hét
-            </button>
-            <button
-              aria-pressed={viewType === 'day'} onClick={() => setViewType('day')}
-              className={`min-h-11 flex-1 px-3 py-1.5 text-sm font-medium transition-colors ${
-                viewType === 'day'
-                  ? 'bg-medical-primary text-white'
-                  : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700'
-              }`}
-            >
-              Nap
-            </button>
-          </div>
-
-          {/* Virtual appointments toggle */}
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeVirtual}
-              onChange={(e) => setIncludeVirtual(e.target.checked)}
-              className="rounded border-gray-300 dark:border-gray-600 dark:bg-gray-800 text-amber-600 dark:text-amber-300 focus:ring-amber-500"
-            />
-            <span className="text-sm text-gray-700 dark:text-gray-300">Virtuális időpontok</span>
-          </label>
-
-          {/* Filters */}
-          <CalendarFilters
-            dentists={dentists}
-            selectedDentist={selectedDentist}
-            selectedStatus={selectedStatus}
-            onDentistChange={setSelectedDentist}
-            onStatusChange={setSelectedStatus}
-            onClear={() => {
-              setSelectedDentist(null);
-              setSelectedStatus(null);
-            }}
-          />
-        </div>
+        {canPlan && <label className="cf-check">
+          <input type="checkbox" checked={includeVirtual} onChange={event => setIncludeVirtual(event.target.checked)} />
+          Foglalásra váró vizitek
+        </label>}
+        <CalendarFilters dentists={dentists} selectedDentist={selectedDentist} selectedStatus={selectedStatus}
+          onDentistChange={setSelectedDentist} onStatusChange={setSelectedStatus}
+          onClear={() => { setSelectedDentist(null); setSelectedStatus(null); }} />
+        <button type="button" className="cf-control" aria-label="Frissítés" onClick={() => setCurrentDate(d => new Date(d))}>
+          <RefreshCw />
+        </button>
       </div>
-
-      {loading && <p role="status" className="p-3 text-center">Időpontok betöltése…</p>}
-      {missing && <p role="status">A hivatkozott időpont ebben a nézetben nem található.</p>}
-      {/* Error message */}
-      {error && (
-        <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 px-4 py-3 rounded">
-          {error} <button type="button" className="btn-secondary" onClick={() => setRetry(v => v + 1)}>Újrapróbálás</button>
-        </div>
-      )}
-
-      {/* Bal sáv (asztali) + naptár-nézet */}
-      {!loading && !error && <div className="xl:grid xl:grid-cols-[224px_minmax(0,1fr)] xl:gap-4 xl:items-start">
-        <aside className="hidden xl:flex xl:flex-col lg:gap-4 lg:sticky lg:top-4">
-          <MiniMonth
-            currentDate={currentDate}
-            appointmentsByDate={appointmentsByDate}
-            onDateClick={handleDateClick}
-          />
-          <CalendarLegend />
-        </aside>
-
-        <div className="min-w-0">
-          {viewType === 'month' && (
-            <MonthView
-              currentDate={currentDate}
-              appointments={appointments}
-              appointmentsByDate={appointmentsByDate}
-              virtualAppointments={includeVirtual ? virtualAppointments : []}
-              virtualAppointmentsByDate={includeVirtual ? virtualAppointmentsByDate : {}}
-              includeVirtual={includeVirtual}
-              onDateClick={handleDateClick}
-              onAppointmentClick={onAppointmentClick}
-            />
-          )}
-
-          {viewType === 'week' && (
-            <WeekView
-              currentDate={currentDate}
-              appointments={appointments}
-              appointmentsByDate={appointmentsByDate}
-              virtualAppointmentsByDate={includeVirtual ? virtualAppointmentsByDate : {}}
-              includeVirtual={includeVirtual}
-              onAppointmentClick={onAppointmentClick}
-            />
-          )}
-
-          {viewType === 'day' && (
-            <DayView
-              currentDate={currentDate}
-              appointments={appointments}
-              appointmentsByDate={appointmentsByDate}
-              virtualAppointmentsByDate={includeVirtual ? virtualAppointmentsByDate : {}}
-              includeVirtual={includeVirtual}
-              onAppointmentClick={onAppointmentClick}
-            />
-          )}
-        </div>
+      {(selectedStatus || selectedDentist) && <div className="cf-options">
+        {selectedDentist && <button type="button" onClick={() => setSelectedDentist(null)} className="cf-badge">
+          {dentists.find(d => d.email === selectedDentist)?.name || selectedDentist} <X size={14} />
+        </button>}
+        {selectedStatus && <button type="button" onClick={() => setSelectedStatus(null)} className="cf-badge">
+          {calendarStatuses.find(s => s.key === selectedStatus)?.label} <X size={14} />
+        </button>}
       </div>}
     </div>
-  );
-}
 
-// Kompakt hónap-navigátor a bal sávban: a napokon pötty jelzi a foglalást,
-// a mai nap kiemelve, kattintásra az adott nap megnyílik (napi nézet).
-function MiniMonth({
-  currentDate,
-  appointmentsByDate,
-  onDateClick,
-}: {
-  currentDate: Date;
-  appointmentsByDate: Record<string, { id: string }[]>;
-  onDateClick: (date: Date) => void;
-}) {
-  const monthStart = startOfMonth(currentDate);
-  const gridStart = startOfWeek(monthStart, { weekStartsOn: 1 });
-  const gridEnd = endOfWeek(endOfMonth(currentDate), { weekStartsOn: 1 });
-  const days = eachDayOfInterval({ start: gridStart, end: gridEnd });
-  const weekDays = ['H', 'K', 'Sz', 'Cs', 'P', 'Sz', 'V'];
-
-  return (
-    <div className="card !p-3">
-      <p className="text-sm font-bold text-gray-900 dark:text-gray-100 mb-2 capitalize text-center">
-        {format(currentDate, 'yyyy. MMMM', { locale: hu })}
-      </p>
-      <div className="grid grid-cols-7 gap-0.5 mb-1">
-        {weekDays.map((d, i) => (
-          <div key={i} className="text-center text-[10px] font-semibold text-gray-400 dark:text-gray-500">{d}</div>
-        ))}
+    {missing && <p role="status">A hivatkozott időpont ebben a nézetben nem található.</p>}
+    {error && <div role="alert" className="cf-module cf-empty">
+      {error} <button type="button" className="underline" onClick={() => setCurrentDate(d => new Date(d))}>Újrapróbálás</button>
+    </div>}
+    {loading && <div role="status" className="cf-module cf-empty">Időpontok betöltése…</div>}
+    {!loading && !error && <div className="cf-calendar">
+      <div className="cf-module cf-board">
+        <div className="cf-head">
+          <span className="cf-symbol"><CalendarDays /></span>
+          <div className="flex-1">
+            <h3>{viewType === 'day' ? 'Napi' : viewType === 'week' ? 'Heti' : 'Havi'} beosztás</h3>
+            <p>{appointmentCount} időpont{canManageSlots && ' · ' + slotCount + ' szabad idősáv'}</p>
+          </div>
+          <input aria-label="Ugrás dátumra" type="date" className="cf-control" value={format(currentDate, 'yyyy-MM-dd')}
+            onChange={event => {
+              const value = event.currentTarget.value;
+              if (value) setCurrentDate(new Date(value + 'T12:00:00'));
+            }} />
+        </div>
+        {viewType === 'month' && <MonthView {...common} onDateClick={handleDateClick} />}
+        {viewType === 'week' && <WeekView {...common} onDateClick={handleDateClick} />}
+        {viewType === 'day' && <DayView {...common} />}
+        <div className="cf-legend">
+          {calendarStatuses.map(item => <span key={item.key}><i className={item.borderColor} />{item.label}</span>)}
+        </div>
       </div>
-      <div className="grid grid-cols-7 gap-0.5">
-        {days.map((day, i) => {
-          const inMonth = isSameMonth(day, currentDate);
-          const today = isSameDay(day, clinicToday());
-          const selected = isSameDay(day, currentDate);
-          const has = (appointmentsByDate[format(day, 'yyyy-MM-dd')] || []).length > 0;
-          return (
-            <button
-              key={i}
-              onClick={() => onDateClick(day)}
-              className={`relative h-7 rounded-md text-[11px] font-medium transition-colors ${
-                today
-                  ? 'bg-medical-primary text-white'
-                  : selected
-                  ? 'bg-medical-primary/15 text-medical-primary'
-                  : inMonth
-                  ? 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
-                  : 'text-gray-300 dark:text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800'
-              }`}
-            >
-              {format(day, 'd')}
-              {has && !today && (
-                <span className="absolute bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-medical-primary" />
-              )}
+      <aside className="cf-module cf-agenda" aria-label="Időpontlista">
+        <div className="cf-head">
+          <span className="cf-symbol"><CalendarRange /></span>
+          <div className="flex-1">
+            <h3>Időpontlista</h3>
+            <p>{getDateLabel()}</p>
+          </div>
+        </div>
+        {canManageSlots && <div className="cf-switch">
+          <button type="button" aria-pressed={!openings} onClick={() => setOpenings(false)}>Vizitek · {appointmentCount}</button>
+          <button type="button" aria-pressed={openings} onClick={() => setOpenings(true)}>Szabad · {slotCount}</button>
+        </div>}
+        <label className="cf-search"><Search size={16} /><input type="search" aria-label="Keresés a listában"
+          value={query} onChange={event => setQuery(event.target.value)} placeholder={showOpenings ? 'Orvos, terem' : 'Beteg, orvos, terem'} /></label>
+        <div className="cf-list">
+          {groups.map(group => <section key={group.key}>
+            <button type="button" className="cf-day" onClick={() => handleDateClick(group.day)}>
+              {format(group.day, 'MMM d. · EEEE', { locale: hu })}<ChevronRight size={14} />
             </button>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-// Státusz-jelmagyarázat a naptár-blokkok színkódjához (az egységes display-helperből).
-function CalendarLegend() {
-  const items = calendarStatuses;
-  return (
-    <div className="card !p-3">
-      <p className="text-xs font-bold text-gray-700 dark:text-gray-300 mb-2">Jelmagyarázat</p>
-      <ul className="space-y-1.5">
-        {items.map((it) => (
-          <li key={it.key} className="flex items-center gap-2">
-            <span className={`w-3 h-3 rounded-sm border-l-2 ${it.bgColor} ${it.borderColor}`} />
-            <span className="text-xs text-gray-600 dark:text-gray-400">{it.label}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
+            {showOpenings ? group.free.map(slot => <CalendarOpening key={slot.id} slot={slot} />)
+              : group.visits.map(visit => <CalendarEvent compact key={visit.id} appointment={visit} onClick={() => onAppointmentClick?.(visit)} />)}
+          </section>)}
+          {!groups.length && <p className="cf-empty">{search ? 'Nincs találat.' : showOpenings ? 'Nincs szabad idősáv.' : 'Nincs vizit ebben az időszakban.'}</p>}
+        </div>
+        {showOpenings && <Link className="cf-control cf-primary" href="/time-slots">Időablakok tervezése</Link>}
+      </aside>
+    </div>}
+  </section>;
 }

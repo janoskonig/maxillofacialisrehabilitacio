@@ -131,7 +131,7 @@ export function PatientHeaderBar({
     (async () => {
       try {
         const res = await fetch(
-          `/api/worklists/wip-next-appointments?patientId=${encodeURIComponent(patient.id!)}`,
+          `/api/worklists/wip-next-appointments?patientId=${encodeURIComponent(patient.id!)}&readOnly=1`,
           { credentials: 'include' }
         );
         if (!res.ok) return;

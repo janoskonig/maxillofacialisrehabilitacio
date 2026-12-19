@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getDbPool } from '@/lib/db';
 import { roleHandler } from '@/lib/api/route-handler';
 import { canConsumeSlot } from '@/lib/scheduling-service';
+import { clinicianAvailableSql } from '@/lib/queries/calendar-openings';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,7 +18,9 @@ const windowBound = z.string().date().or(z.string().datetime({ offset: true }))
 export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'], async (req) => {
   const searchParams = req.nextUrl.searchParams;
   const pool = searchParams.get('pool') || 'work';
-  const durationMinutes = parseInt(searchParams.get('durationMinutes') || '30', 10);
+  const readOnly = searchParams.get('readOnly') === '1' || searchParams.get('simulation') === '1';
+  // Simulation accepts any positive slot length. Booking still enforces the requested minutes.
+  const durationMinutes = readOnly ? 1 : parseInt(searchParams.get('durationMinutes') || '30', 10);
   const windowStart = searchParams.get('windowStart');
   const windowEnd = searchParams.get('windowEnd');
   const providerId = searchParams.get('providerId');
@@ -59,6 +62,10 @@ export const GET = roleHandler(['admin', 'beutalo_orvos', 'fogpótlástanász'],
     whereClause += ` AND (ats.duration_minutes >= $${paramIndex} OR ats.duration_minutes IS NULL)`;
     params.push(durationMinutes);
     paramIndex++;
+  }
+
+  if (readOnly) {
+    whereClause += ` AND ${clinicianAvailableSql()}`;
   }
 
   // Calendar dates cover whole clinic days. Convert the bounds (never the

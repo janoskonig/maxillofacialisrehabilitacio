@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
+import { isAppointmentActive } from '@/lib/active-appointment';
 import { clinicalWritePaused } from '@/lib/clinical-write-stop';
 import { roleHandler } from '@/lib/api/route-handler';
 import { ensureRecallTasksForEpisode, recallDueAt } from '@/lib/recall-tasks';
@@ -16,11 +17,14 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * Az epizód recall-feladatai (auto + kézi, tetszőleges intervallum) és a
  * kapcsolt időpontjaik, esedékesség szerint.
  */
-export const GET = roleHandler([...ROLES], async (_req, { params }) => {
+export const GET = roleHandler([...ROLES], async (req, { params }) => {
   const episodeId = params.id;
   const pool = getDbPool();
 
-  if (!(await clinicalWritePaused(pool))) {
+  // A read-only view must never generate recall tasks or change their due dates.
+  const { searchParams } = req.nextUrl;
+  const readOnly = searchParams.get('readOnly') === '1' || searchParams.get('simulation') === '1';
+  if (!readOnly && !(await clinicalWritePaused(pool))) {
     // Régi félbemaradt / hiányzó auto sorokat olvasáskor is önjavítjuk, és a
     // horgony-eltolódást (újabb teljesült kontroll) is itt húzzuk utána.
     await ensureRecallTasksForEpisode(episodeId, pool);
@@ -64,7 +68,13 @@ export const GET = roleHandler([...ROLES], async (_req, { params }) => {
     [episodeId],
   );
 
-  return NextResponse.json({ recallTasks: result.rows });
+  // Mirror the normal cleanup in the response only.
+  const recallTasks = readOnly ? result.rows.map(task => {
+    if (isAppointmentActive(task.appointmentStatus)) return task;
+    return { ...task, appointmentId: null, appointmentStart: null, appointmentStatus: null,
+      appointmentType: null, dentistEmail: null, completedAt: null };
+  }) : result.rows;
+  return NextResponse.json({ recallTasks }, { headers: { 'Cache-Control': 'private, no-store' } });
 });
 
 /**

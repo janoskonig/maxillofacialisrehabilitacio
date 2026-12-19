@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   AlertTriangle,
   CalendarCheck2,
@@ -51,7 +52,9 @@ function formatDate(value: string): string {
   return new Date(value).toLocaleDateString('hu-HU', { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
-export function EpisodeRecallPanel({ episodeId, patientId }: { episodeId: string; patientId: string }) {
+export function EpisodeRecallPanel({ episodeId, patientId, readOnly = false, plannerHref }: {
+  episodeId: string; patientId: string; readOnly?: boolean; plannerHref?: string;
+}) {
   const [tasks, setTasks] = useState<RecallTask[]>([]);
   const [riskLevel, setRiskLevel] = useState<RecallRiskLevel | null>(null);
   const [riskLevelKnown, setRiskLevelKnown] = useState(true);
@@ -70,8 +73,8 @@ export function EpisodeRecallPanel({ episodeId, patientId }: { episodeId: string
   const load = useCallback(async () => {
     try {
       const [tasksResponse, episodeResponse] = await Promise.all([
-        fetch(`/api/episodes/${episodeId}/recall-tasks`, { credentials: 'include' }),
-        fetch(`/api/episodes/${episodeId}`, { credentials: 'include' }),
+        fetch(`/api/episodes/${episodeId}/recall-tasks` + (readOnly ? '?readOnly=1' : ''), { credentials: 'include', cache: 'no-store' }),
+        fetch(`/api/episodes/${episodeId}`, { credentials: 'include', cache: 'no-store' }),
       ]);
       if (!tasksResponse.ok) throw new Error('A visszarendelések betöltése sikertelen');
       const data = await tasksResponse.json();
@@ -94,7 +97,7 @@ export function EpisodeRecallPanel({ episodeId, patientId }: { episodeId: string
     } finally {
       setLoading(false);
     }
-  }, [episodeId]);
+  }, [episodeId, readOnly]);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
@@ -104,6 +107,7 @@ export function EpisodeRecallPanel({ episodeId, patientId }: { episodeId: string
   }, [load]);
 
   const mutate = async (taskId: string, action: 'complete' | 'reopen') => {
+    if (readOnly) return;
     setActingTaskId(taskId);
     try {
       const response = await fetch(`/api/episodes/${episodeId}/recall-tasks/${taskId}`, {
@@ -124,7 +128,7 @@ export function EpisodeRecallPanel({ episodeId, patientId }: { episodeId: string
   };
 
   const changeRisk = async (level: RecallRiskLevel) => {
-    if (savingRisk || level === riskLevel) return;
+    if (readOnly || savingRisk || level === riskLevel) return;
     setSavingRisk(true);
     try {
       const response = await fetch(`/api/episodes/${episodeId}`, {
@@ -149,6 +153,7 @@ export function EpisodeRecallPanel({ episodeId, patientId }: { episodeId: string
 
   const submitAdd = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (readOnly) return;
     const intervalDays = Number(addDays);
     if (!Number.isInteger(intervalDays) || intervalDays <= 0) {
       setError('A visszarendeléshez pozitív egész napszám szükséges');
@@ -195,6 +200,7 @@ export function EpisodeRecallPanel({ episodeId, patientId }: { episodeId: string
     : [];
 
   const deleteObsolete = async () => {
+    if (readOnly) return;
     setDeletingObsolete(true);
     try {
       for (const task of obsoleteAutoTasks) {
@@ -234,12 +240,15 @@ export function EpisodeRecallPanel({ episodeId, patientId }: { episodeId: string
           <div>
             <h3 className="text-base font-semibold text-gray-900 dark:text-gray-100">Gondozás</h3>
             <p className="text-sm text-gray-500 dark:text-gray-400">
-              Rövid és hosszú távú visszarendelések egy listában. A foglalás kontrollkapacitásból történik.
+              {readOnly ? 'Visszarendelések · csak olvasás' : 'Rövid és hosszú távú visszarendelések egy listában. A foglalás kontrollkapacitásból történik.'}
             </p>
           </div>
         </div>
 
-        <div className="shrink-0">
+        {readOnly ? <div className="flex flex-wrap gap-3 text-sm">
+          {riskLevelKnown && <span>Rizikócsoport · {riskLevel ? RISK_LABELS[riskLevel] : 'Nincs megadva'}</span>}
+          {plannerHref && <Link prefetch={false} href={plannerHref} className="text-medical-primary underline">Kezeléstervező</Link>}
+        </div> : <div className="shrink-0">
           <div className="flex items-center gap-2">
             <span className="text-xs font-medium text-gray-600 dark:text-gray-400">Rizikócsoport:</span>
             <div
@@ -272,12 +281,12 @@ export function EpisodeRecallPanel({ episodeId, patientId }: { episodeId: string
           <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 max-w-xs">
             A rizikócsoport csak a javasolt kontroll-kadenciát állítja — semmit nem tesz kötelezővé, és magától nem töröl semmit.
           </p>
-        </div>
+        </div>}
       </div>
 
       {error && <p className="mt-3 text-sm text-red-600 dark:text-red-300">{error}</p>}
 
-      {obsoleteAutoTasks.length > 0 && (
+      {!readOnly && obsoleteAutoTasks.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-3 py-2">
           <p className="text-xs text-amber-800 dark:text-amber-200">
             {obsoleteAutoTasks.length} automatikus visszarendelés feleslegessé vált a jelenlegi kadenciában
@@ -297,8 +306,8 @@ export function EpisodeRecallPanel({ episodeId, patientId }: { episodeId: string
 
       {sortedTasks.length === 0 && !error && (
         <p className="mt-3 text-sm text-gray-500 dark:text-gray-400">
-          Ehhez az epizódhoz még nincs visszarendelés. Az automatikus kontrollok az átadás után jönnek
-          létre; kézi visszarendelés bármikor felvehető.
+          Ehhez az epizódhoz még nincs visszarendelés.
+          {!readOnly && ' Az automatikus kontrollok az átadás után jönnek létre. Kézi visszarendelés bármikor felvehető.'}
         </p>
       )}
 
@@ -345,7 +354,7 @@ export function EpisodeRecallPanel({ episodeId, patientId }: { episodeId: string
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                {!readOnly && <div className="flex items-center gap-2">
                   {!task.completedAt && !task.appointmentId && (
                     <>
                       <button
@@ -377,10 +386,10 @@ export function EpisodeRecallPanel({ episodeId, patientId }: { episodeId: string
                       Visszanyitás
                     </button>
                   )}
-                </div>
+                </div>}
               </div>
 
-              {bookingTaskId === task.id && !task.appointmentId && !task.completedAt && (
+              {!readOnly && bookingTaskId === task.id && !task.appointmentId && !task.completedAt && (
                 <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-800">
                   <AppointmentBookingSection
                     patientId={patientId}
@@ -400,7 +409,7 @@ export function EpisodeRecallPanel({ episodeId, patientId }: { episodeId: string
         })}
       </div>
 
-      <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-800">
+      {!readOnly && <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-800">
         {addOpen ? (
           <form onSubmit={submitAdd} className="flex flex-wrap items-end gap-3">
             <label className="flex flex-col gap-1 text-xs font-medium text-gray-600 dark:text-gray-400">
@@ -454,7 +463,7 @@ export function EpisodeRecallPanel({ episodeId, patientId }: { episodeId: string
             Visszarendelés hozzáadása
           </button>
         )}
-      </div>
+      </div>}
     </section>
   );
 }

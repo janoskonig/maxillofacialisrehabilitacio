@@ -20,8 +20,7 @@ import { AppShell } from '@/components/layout/AppShell';
 import { PatientHeaderBar } from '@/components/PatientHeaderBar';
 import { PatientTabsNav } from '@/components/PatientTabsNav';
 import { PatientEpisodePlan } from '@/components/visit-plan/PatientEpisodePlan';
-import { AppointmentBookingSection } from '@/components/AppointmentBookingSection';
-import { ConditionalAppointmentOffers } from '@/components/ConditionalAppointmentOffers';
+import { FlowAppointments } from '@/components/treatment-flow/FlowAppointments';
 import { PatientStageSelector } from '@/components/PatientStageSelector';
 import { PatientStageStepper } from '@/components/PatientStageStepper';
 import { PatientCareTimeline } from '@/components/PatientCareTimeline';
@@ -277,7 +276,6 @@ export default function PatientStagesPage() {
     if (workView === 'prostheses') document.getElementById('fogpotlasok')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [workView, requestedAppointment, linkedAppointment, careLoaded, loading]);
   const isDeceased = Boolean(patient?.halalDatum);
-  const canEditEpisodeSettings = userRole === 'admin' || userRole === 'fogpótlástanász';
   const rawReason = activeEpisode?.reason ?? patient?.kezelesreErkezesIndoka ?? null;
   const patientReason =
     !rawReason ? undefined : (rawReason as 'traumás sérülés' | 'veleszületett rendellenesség' | 'onkológiai kezelés utáni állapot' | 'MRONJ');
@@ -420,26 +418,21 @@ export default function PatientStagesPage() {
               patient={patient}
               episode={activeEpisode}
               onManageAppointments={openAppointments}
-              canEditSettings={canEditEpisodeSettings}
-              onSettingsChanged={() => {
-                refreshStagesAndEpisodes();
-                setSettingsVersion((v) => v + 1);
-              }}
               refreshTrigger={settingsVersion}
-              onStepChanged={refreshStagesAndEpisodes}
             />
           ) : <p className="rounded-lg bg-gray-50 p-4 text-sm text-gray-500 dark:bg-gray-900">Lezárt kezelés · az alkalmak az idővonalon és az előzményekben érhetők el.</p>}
           </div>}
         </>}
 
         <div className="space-y-2">
-          <WorkspaceSection id="gyors-foglalas" title={isDeceased ? 'Időpontok előzményei' : 'Összes időpont · státusz és egyéb foglalás'} open={appointmentsOpen} onToggle={() => setAppointmentsOpen((v) => !v)}>
+          <WorkspaceSection id="gyors-foglalas" title="Összes időpont és előzmény" open={appointmentsOpen} onToggle={() => setAppointmentsOpen((v) => !v)}>
             {isDeceased && <p className="mb-3 text-sm">Az ellátás lezárult. Új időpont nem foglalható.</p>}
-            <AppointmentBookingSection key={activeEpisode?.id ?? 'none'} patientId={patientId} episodeId={activeEpisode?.id ?? null} pool={activeEpisode?.status==='open' ? 'work' : undefined} isViewOnly={isDeceased||!!activeEpisode&&activeEpisode.status!=='open'} standalone openStatusAppointmentId={statusAppointmentId} onStatusOpened={handleStatusOpened} />
-            {!isDeceased && userRole === 'admin' && <div className="mt-4"><ConditionalAppointmentOffers patientId={patientId} patientEmail={patient.email || null} /></div>}
+            <FlowAppointments key={activeEpisode?.id ?? 'none'} patientId={patientId} episodes={episodes}
+              episodeId={activeEpisode?.id ?? null} canPlan={!isDeceased && activeEpisode?.status === 'open'}
+              statusAppointmentId={statusAppointmentId} onStatusOpened={handleStatusOpened} />
           </WorkspaceSection>
           {activeEpisode?.status==='open' && !isDeceased && <WorkspaceSection title="Kontroll és visszarendelés" open={recallOpen} onToggle={() => setRecallOpen((v) => !v)}>
-            <EpisodeRecallPanel key={`recall-${activeEpisode.id}`} episodeId={activeEpisode.id} patientId={patientId} />
+            <EpisodeRecallPanel readOnly key={`recall-${activeEpisode.id}`} episodeId={activeEpisode.id} patientId={patientId} />
           </WorkspaceSection>}
           <WorkspaceSection title="Beteghez kapcsolódó feladatok" open={tasksOpen} onToggle={() => setTasksOpen((v) => !v)}>
             <PatientQuickTaskBlock patientId={patientId} />

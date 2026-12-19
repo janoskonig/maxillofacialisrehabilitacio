@@ -6,7 +6,6 @@ import { CalendarDays, ChevronDown, Loader2 } from 'lucide-react';
 import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import { BLOCK_LABELS, blockLabel } from '@/lib/episode-block-taxonomy';
 import { obstacleDate, obstacleWaitingDays, obstacleWaitlistRows, type WaitingObstacle } from '@/lib/episode-obstacles';
-import { EpisodeObstaclesPanel } from './EpisodeObstaclesPanel';
 
 const inputClass = 'mt-1 block w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100';
 const formatDate = (date: string) => new Date(date).toLocaleDateString('hu-HU', { timeZone: 'Europe/Budapest' });
@@ -79,9 +78,12 @@ export function ObstacleWaitingList() {
             <td className="min-w-[230px] px-4 py-3 align-top"><ul className="space-y-2">{row.obstacles.map((block) => <li key={block.id}><p className="font-medium">{blockLabel(block.key)}</p><p className="break-words text-xs text-gray-600 dark:text-gray-400">{block.waitingOn || 'A várt személy / intézmény még nincs megadva'}</p></li>)}</ul></td>
             <td className="whitespace-nowrap px-4 py-3 align-top"><strong>{obstacleWaitingDays(row.waitingSince, serverNow)} nap</strong><p className="mt-1 text-xs text-gray-500">{formatDate(row.waitingSince)} óta</p></td>
             <td className="min-w-[130px] px-4 py-3 align-top"><ul className="space-y-2">{row.obstacles.map((block) => <li key={block.id} className={block.expectedUnblockDate && obstacleDate(block.expectedUnblockDate) < obstacleDate(serverNow) ? 'text-red-700 dark:text-red-300' : 'text-gray-500'}>{block.expectedUnblockDate ? <>{formatDate(block.expectedUnblockDate)}{obstacleDate(block.expectedUnblockDate) < obstacleDate(serverNow) && <p className="text-xs">Elmúlt a várt dátum</p>}</> : 'Nincs megadva'}</li>)}</ul></td>
-            <td className="px-3 py-3 align-top"><button type="button" aria-expanded={expandedId === row.episodeId} aria-label={`${row.patientName} akadályainak kezelése`} onClick={() => setExpandedId((current) => current === row.episodeId ? null : row.episodeId)} className="inline-flex items-center gap-1 text-xs text-medical-primary">Kezelés<ChevronDown className={`h-4 w-4 ${expandedId === row.episodeId ? 'rotate-180' : ''}`} /></button></td>
+            <td className="px-3 py-3 align-top"><button type="button" aria-expanded={expandedId === row.episodeId} aria-label={`${row.patientName} akadályainak részletei`} onClick={() => setExpandedId((current) => current === row.episodeId ? null : row.episodeId)} className="inline-flex items-center gap-1 text-xs text-medical-primary">Részletek<ChevronDown className={`h-4 w-4 ${expandedId === row.episodeId ? 'rotate-180' : ''}`} /></button></td>
           </tr>
-          {expandedId === row.episodeId && <tr><td colSpan={5} className="p-3"><EpisodeObstaclesPanel key={row.episodeId} episodeId={row.episodeId} onChanged={() => void load()} /></td></tr>}
+          {expandedId === row.episodeId && <tr><td colSpan={5} className="p-3"><ul>{row.obstacles.map(block => <li key={block.id} className="py-2">
+            <strong>{blockLabel(block.key)}</strong> · {formatDate(block.waitingSince)} óta · {block.waitingOn || 'Nincs megadva'}
+            <p>{block.note || 'Nincs további megjegyzés.'}</p>
+          </li>)}</ul></td></tr>}
         </Fragment>)}</tbody>
       </table>
     </div>}

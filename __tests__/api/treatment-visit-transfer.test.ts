@@ -44,8 +44,11 @@ beforeEach(()=>{
 });
 
 describe('Clinical plan to visit',()=>{
-  it('does not reassign bookings or repair records just by opening the workspace',async()=>{
-    const result=await GET(new NextRequest(url,{headers:{'X-Plan-Read-Only':'1'}}),{params:{id}});
+  it.each(['header', 'readOnly', 'simulation'])('does not reassign bookings or repair records when opening the workspace via %s',async mode=>{
+    const request = mode === 'header'
+      ? new NextRequest(url,{headers:{'X-Plan-Read-Only':'1'}})
+      : new NextRequest(url+'?'+mode+'=1');
+    const result=await GET(request,{params:{id}});
     expect(result.status).toBe(200);
     expect(m.slide).not.toHaveBeenCalled();
     expect(m.repair).not.toHaveBeenCalled();

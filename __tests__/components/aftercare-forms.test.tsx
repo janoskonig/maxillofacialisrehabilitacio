@@ -11,6 +11,16 @@ const p: Prosthesis = { id: '11111111-1111-4111-8111-111111111111', patientId: '
 const data: AftercareWorkspace = { patientName: 'Test', deceased: false, episodes: [], prostheses: [p], encounters: [], requests: [],
   appointments: [{ id: '22222222-2222-4222-8222-222222222222', episodeId: 'episode', startTime: '2025-02-10T10:00:00Z', occurredOn: '2025-02-10', clinician: 'Doctor', appointmentStatus: 'completed' }] };
 
+it('links to the selected episode in Treatment Flow without offering to book or change appointment status', () => {
+  const workspace = { ...data, appointments: [], prostheses: [{ ...p, deliveryDate: null, deliveryAppointmentId: null }] };
+  render(<PatientAftercare patientId="patient" selectedEpisodeId="episode" embedded workspace={workspace} />);
+  const planner = '/patients/patient/planner?episodeId=episode';
+  expect(screen.getByRole('link', { name: 'Treatment Flow · Időpontok' }).getAttribute('href')).toBe(planner);
+  fireEvent.click(screen.getByRole('button', { name: 'Felső obturátor · Átadás rögzítése' }));
+  expect(screen.getByRole('link', { name: 'Időpontok megtekintése a Treatment Flow-ban' }).getAttribute('href')).toBe(planner);
+  expect(screen.queryByText('Időpont és teljesülés rögzítése')).toBeNull();
+});
+
 it('reports an unsaved care draft to the shared page and resets it for a newly opened visit',async()=>{
   const second={...data.appointments[0],id:'44444444-4444-4444-8444-444444444444'};
   const workspace={...data,appointments:[...data.appointments,second]};const onStateChange=vi.fn();
@@ -49,19 +59,33 @@ it('records a problem-free review with one choice and no manufactured result or 
   fireEvent.click(screen.getByLabelText('Nincs panasz'));
   expect(screen.queryByText('Elvégzett munka')).toBeNull();
   fireEvent.submit(screen.getByRole('form', { name: 'Klinikai vizit dokumentálása' }));
-  expect(onSave.mock.calls[0][0]).toMatchObject({ returnAfterDays: null, links: [{ problems: [], interventions: ['advice'], result: null, nextAction: null }] });
+  expect(screen.queryByLabelText('Új időpontot kérek')).toBeNull();
+  expect(onSave.mock.calls[0][0]).toMatchObject({ preserveScheduling: true, returnAfterDays: null, links: [{ problems: [], interventions: ['advice'], result: null, nextAction: null }] });
   expect(encounterSchema.safeParse(onSave.mock.calls[0][0]).success).toBe(true);
 });
 
-it('only asks for the interval when the doctor requests a new slot', () => {
+it('can correct the clinical note without editing an existing return request or its devices', () => {
   const onSave = vi.fn().mockResolvedValue(undefined);
-  render(<VisitForm data={data} initialAppointmentId={data.appointments[0].id} busy={false} onSave={onSave} onCancel={() => {}} />);
-  fireEvent.click(screen.getByLabelText('Nincs panasz'));
-  fireEvent.click(screen.getByLabelText('Új időpontot kérek'));
-  fireEvent.change(screen.getByLabelText('Hány nap múlva?'), { target: { value: '14' } });
+  const lower = { ...p, id: '33333333-3333-4333-8333-333333333333', jaw: 'also' as const, label: 'Alsó híd' };
+  const editing: CareEncounter = {
+    id: 'existing', version: 3, appointmentId: data.appointments[0].id, phase: 'aftercare',
+    occurredOn: '2025-02-10', appointmentStatus: 'completed', clinician: 'Doctor',
+    clinicalMinutes: null, constructionActivities: [], planDeviation: '', delayReason: 'none', note: '', returnAfterDays: 14,
+    links: [{ prosthesisId: p.id, problems: [], interventions: ['advice'], result: null,
+      nextAction: 'routine_review', functionScore: null, comfortScore: null }],
+  };
+  render(<VisitForm data={{ ...data, prostheses: [p, lower], encounters: [editing] }} editing={editing}
+    busy={false} onSave={onSave} onCancel={() => {}} />);
+  expect(screen.getByText('Rögzített visszarendelés · 14 nap múlva · csak olvasás')).toBeTruthy();
+  expect(screen.getByText(/Rutin kontroll/)).toBeTruthy();
+  expect(screen.queryByLabelText('Új időpontot kérek')).toBeNull();
+  expect(screen.queryByLabelText('Hány nap múlva?')).toBeNull();
+  expect(screen.getByLabelText('Alsó híd').closest('fieldset')?.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('Megjegyzés'), { target: { value: 'Javított lelet' } });
   fireEvent.submit(screen.getByRole('form', { name: 'Klinikai vizit dokumentálása' }));
-  expect(onSave.mock.calls[0][0]).toMatchObject({ returnAfterDays: 14, links: [{ nextAction: 'routine_review' }] });
-  expect(encounterSchema.safeParse(onSave.mock.calls[0][0]).success).toBe(true);
+  expect(encounterSchema.parse(onSave.mock.calls[0][0])).toMatchObject({
+    note: 'Javított lelet', preserveScheduling: true, expectedVersion: 3, returnAfterDays: 14, links: editing.links,
+  });
 });
 
 it('requires an explicit follow-up interpretation and keeps unknown scores blank', () => {

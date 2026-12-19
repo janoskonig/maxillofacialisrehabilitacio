@@ -1,6 +1,7 @@
 import { VISIT_PHASES_SQL } from '@/lib/queries/todays-appointments';
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
+import { clinicianAvailableSql } from '@/lib/queries/calendar-openings';
 import { authedHandler } from '@/lib/api/route-handler';
 import { fetchVirtualAppointments } from '@/lib/virtual-appointments-service';
 
@@ -91,6 +92,10 @@ export const GET = authedHandler(async (req, { auth }) => {
       a.type_label as "typeLabel",
       ${VISIT_PHASES_SQL},
       a.patient_id as "patientId",
+      a.work_phase_id as "workPhaseId",
+      ats.user_id as "providerId",
+      GREATEST(CASE WHEN a.start_time = ats.start_time THEN a.end_time END,
+        ats.start_time + make_interval(mins => COALESCE(ats.duration_minutes, a.duration_minutes, 30))) as "endTime",
       a.time_slot_id as "timeSlotId",
       a.created_by as "createdBy",
       a.dentist_email as "dentistEmail",
@@ -141,6 +146,8 @@ export const GET = authedHandler(async (req, { auth }) => {
     }
 
     slotsWhereConditions.push(`ats.status = $${slotsParamIndex}`);
+    slotsWhereConditions.push(`ats.state = 'free' AND ats.start_time > CURRENT_TIMESTAMP`);
+    slotsWhereConditions.push(clinicianAvailableSql());
     slotsQueryParams.push('available');
     slotsParamIndex++;
 
@@ -148,6 +155,10 @@ export const GET = authedHandler(async (req, { auth }) => {
       slotsWhereConditions.push(`ats.user_id = (SELECT id FROM users WHERE email = $${slotsParamIndex})`);
       slotsQueryParams.push(auth.email);
       slotsParamIndex++;
+    }
+    if (dentistEmail) {
+      slotsWhereConditions.push(`u.email = $${slotsParamIndex++}`);
+      slotsQueryParams.push(dentistEmail);
     }
 
     const slotsWhereClause = slotsWhereConditions.length > 0
@@ -158,6 +169,9 @@ export const GET = authedHandler(async (req, { auth }) => {
       SELECT 
         ats.id,
         ats.start_time as "startTime",
+        ats.duration_minutes as "durationMinutes",
+        ats.user_id as "providerId",
+        ats.slot_purpose as "slotPurpose",
         ats.status,
         ats.cim,
         ats.teremszam,
@@ -236,5 +250,5 @@ export const GET = authedHandler(async (req, { auth }) => {
     response.virtualAppointmentsByDate = virtualAppointmentsByDate;
   }
 
-  return NextResponse.json(response);
+  return NextResponse.json(response, { headers: { 'Cache-Control': 'private, no-store' } });
 });

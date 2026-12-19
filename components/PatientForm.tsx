@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import type { BeforeLeave } from '@/components/layout/AppShell';
 import { useForm, useWatch, type FieldErrors } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Patient, patientQuickIntakeSchema, patientSchema } from '@/lib/types';
+import { Patient, type PatientEpisode, patientQuickIntakeSchema, patientSchema } from '@/lib/types';
 import { hasReferral, formatPatientPhone } from '@/lib/patient-form-values';
 import { formatDateForInput } from '@/lib/dateUtils';
 import { X, Calendar, User, MapPin, FileText, AlertTriangle, History, ClipboardList } from 'lucide-react';
@@ -26,9 +26,8 @@ import {
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useUnsavedNavigation } from '@/hooks/useUnsavedNavigation';
-import { AppointmentBookingSection } from './AppointmentBookingSection';
-import { ConditionalAppointmentBooking } from './ConditionalAppointmentBooking';
-import { ChainBookingCallout } from './ChainBookingCallout';
+import { resolveTreatment } from '@/lib/episode-overview';
+import { FlowAppointments } from './treatment-flow/FlowAppointments';
 import { useStaffUser } from '@/contexts/StaffUserContext';
 import { savePatient, ApiError } from '@/lib/storage';
 import { tajHasChecksumError } from '@/lib/taj-validation';
@@ -181,13 +180,67 @@ const fieldToSectionMap: Record<string, string> = {
   // Note: betegvizsgalat section has many fields, we'll count all errors that don't belong to other sections
 };
 
+function PatientFormAppointments({ patientId, episodeId, deceased }: {
+  patientId: string;
+  episodeId: string | null;
+  deceased: boolean;
+}) {
+  const [episodes, setEpisodes] = useState<PatientEpisode[] | null>(null);
+  const [selectedId, setSelectedId] = useState(episodeId);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const response = await fetch(`/api/patients/${patientId}/episodes`, {
+          credentials: 'include', cache: 'no-store', signal: controller.signal,
+        });
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        if (!Array.isArray(data.episodes)) throw new Error();
+        if (!controller.signal.aborted) {
+          setEpisodes(data.episodes.filter((entry: PatientEpisode) => entry.patientId === patientId));
+        }
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [patientId, attempt]);
+
+  if (failed) return <p role="alert">A kezelések nem tölthetők be. <button type="button" className="underline"
+    onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>Újrapróbálás</button></p>;
+  if (!episodes) return <p role="status">Időpontok betöltése…</p>;
+
+  const { episode, issue } = resolveTreatment(episodes, selectedId);
+  return <div className="space-y-3">
+    {issue === 'episode' && <p role="alert">A hivatkozott kezelés nem található a beteg kartonján.</p>}
+    {(episodes.length > 1 || (episodes.length === 1 && !episode)) && (
+      <label className="block text-sm font-medium">Kezelés kiválasztása
+        <select className="form-input mt-1 block w-full sm:max-w-md" aria-label="Ellátási epizód kiválasztása"
+          value={episode?.id ?? ''} onChange={event => setSelectedId(event.target.value)}>
+          <option value="" disabled>Válasszon kezelést…</option>
+          {episodes.map(entry => <option key={entry.id} value={entry.id}>
+            {entry.caseTitle || entry.chiefComplaint || 'Kezelés'} · {entry.status === 'open' ? 'Folyamatban' : entry.status === 'closed' ? 'Lezárt' : 'Szünetel'} · {entry.id.slice(0, 8)}
+          </option>)}
+        </select>
+      </label>
+    )}
+    {!issue && <FlowAppointments patientId={patientId} episodeId={episode?.id ?? null} episodes={episodes}
+      canPlan={!deceased && episode?.status === 'open'} />}
+  </div>;
+}
+
 export function PatientForm({
   unsavedChangesRef,
   episodeId=null,clinicalReviewId=null,
   patient,
   onSave,
   onCancel,
-  isViewOnly = false,
+  isViewOnly: readOnly = false,
   showOnlySections,
   minimalNewPatient = false,
   highlightDocumentId = null,
@@ -195,6 +248,7 @@ export function PatientForm({
   beforeLeaveRef,
   onCompletenessChange,
 }: PatientFormProps) {
+  const isViewOnly = readOnly || (showOnlySections?.length === 1 && showOnlySections[0] === 'idopont');
   const router = useRouter();
   const { confirm: confirmDialog, showToast } = useToast();
   
@@ -245,7 +299,6 @@ export function PatientForm({
   }>>([]);
   const [newQuoteSzoveg, setNewQuoteSzoveg] = useState<string>('');
   const [newQuoteDatuma, setNewQuoteDatuma] = useState<Date | null>(null);
-  const [activeEpisodeId, setActiveEpisodeId] = useState<string | null>(null);
 
   // State for "vanBeutalo" toggle (default true if bármely beutaló-adat van, or always true for new patients if surgeon role)
   // Note: userRole might not be loaded yet, so we'll update it in useEffect
@@ -307,29 +360,6 @@ export function PatientForm({
     };
     loadInstitutionOptions();
   }, []);
-
-  // The legacy booking section requires an unambiguous active episode.
-  useEffect(() => {
-    if (!patientId || saveScope || currentPatient?.halalDatum) {
-      setActiveEpisodeId(null);
-      return;
-    }
-    let cancelled = false;
-    const loadEpisodes = async () => {
-      try {
-        const res = await fetch(`/api/patients/${patientId}/episodes`, { credentials: 'include' });
-        if (!res.ok) throw new Error('Az epizódok nem tölthetők be.');
-        const data = await res.json();
-        const open = (data.episodes ?? []).filter((entry: { status?: string }) => entry.status === 'open');
-        const selected = episodeId ? open.find((entry: { id: string }) => entry.id === episodeId) : open.length === 1 ? open[0] : null;
-        if (!cancelled) setActiveEpisodeId(selected?.id ?? null);
-      } catch {
-        if (!cancelled) setActiveEpisodeId(null);
-      }
-    };
-    void loadEpisodes();
-    return () => { cancelled = true; };
-  }, [patientId, saveScope, episodeId, currentPatient?.halalDatum]);
 
   // Load doctor options from API (for beutaló orvos autocomplete)
   useEffect(() => {
@@ -938,14 +968,11 @@ export function PatientForm({
   }, [isViewOnly]);
 
   // Keep the lock token and the draft in sync when a dependent action saves.
-  const savePatientForBooking = useCallback(async (): Promise<Patient> => {
+  const savePatientSilently = useCallback(async () => {
     const saved = await performSave('manual', getValues());
     if (!saved) throw new Error('A beteg mentése sikertelen.');
-    return saved;
+    return saved.id ?? null;
   }, [performSave, getValues]);
-
-  const savePatientSilently = useCallback(async () =>
-    (await savePatientForBooking()).id ?? null, [savePatientForBooking]);
 
   const compareFieldValues = useCallback((field: keyof Patient, currentValue: any, originalValue: any): boolean => {
     // Normalize dates for comparison - do this BEFORE normalizeValue
@@ -1650,36 +1677,12 @@ export function PatientForm({
           />
         )}
 
-        {/* Appointment Booking Section */}
-        {/* For surgeons, always allow editing appointments even if form is view-only */}
-        {shouldShowSection('idopont') && (
-        <div id="section-idopont" className="scroll-mt-20 sm:scroll-mt-24">
-          {activeEpisodeId && (userRole === 'admin' || userRole === 'beutalo_orvos' || userRole === 'fogpótlástanász') && (
-            <ChainBookingCallout episodeId={activeEpisodeId} />
-          )}
-          <AppointmentBookingSection 
-            patientId={patientId} 
-            episodeId={activeEpisodeId}
-            pool={activeEpisodeId ? 'work' : undefined}
-            isViewOnly={userRole === 'beutalo_orvos' ? false : isViewOnly}
-            onSavePatientBeforeBooking={!isViewOnly ? savePatientForBooking : undefined}
-            isPatientDirty={!isViewOnly && hasUnsavedChanges}
-            isNewPatient={isNewPatient}
-            onPatientSaved={(savedPatient) => {
-              updateCurrentPatient(savedPatient);
-              // Also notify parent component
-              onSave(savedPatient);
-            }}
-          />
-
-          {/* Conditional Appointment Booking Section - Only for admins */}
-          {userRole === 'admin' && patientId && (
-            <ConditionalAppointmentBooking 
-              patientId={patientId}
-              patientEmail={currentPatient?.email || null}
-            />
-          )}
-        </div>
+        {shouldShowSection('idopont') && ['admin', 'fogpótlástanász', 'beutalo_orvos'].includes(userRole) && (
+          <div id="section-idopont" className="scroll-mt-24">
+            {patientId ? <PatientFormAppointments key={JSON.stringify([patientId, episodeId])}
+              patientId={patientId} episodeId={episodeId} deceased={!!currentPatient?.halalDatum} />
+              : <p>A kezelési terv és az időpontok a beteg mentése után érhetők el.</p>}
+          </div>
         )}
 
         {/* STÁDIUM — utolsó szekció a menüben; új betegnél mentés után epizód + stádium */}

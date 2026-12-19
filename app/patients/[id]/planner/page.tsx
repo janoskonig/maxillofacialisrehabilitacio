@@ -3,90 +3,119 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, ChevronRight, Users } from 'lucide-react';
+import { CalendarDays, ChevronRight, Users } from 'lucide-react';
 import { getCurrentUser, type AuthUser } from '@/lib/auth';
 import { episodeOverviewHref } from '@/lib/episode-overview';
-import { treatmentPlannerHref, treatmentWorkspaceHref } from '@/lib/treatment-workspace';
+import { treatmentPlannerHref } from '@/lib/treatment-workspace';
 import type { Patient, PatientEpisode } from '@/lib/types';
 import { useRemoteData } from '@/hooks/useRemoteData';
-import { ThemeToggle } from '@/components/ThemeToggle';
+import { AppShell } from '@/components/layout/AppShell';
+import { PatientHeaderBar } from '@/components/PatientHeaderBar';
+import { PatientTabsNav } from '@/components/PatientTabsNav';
+import { FlowAppointments } from '@/components/treatment-flow/FlowAppointments';
 import { PatientEpisodePlan } from '@/components/visit-plan/PatientEpisodePlan';
-import { PlannerFrame } from '@/components/visit-plan/planner/PlannerFrame';
 
 type Props = {
   params: { id: string };
-  searchParams: { episodeId?: string; workPhaseId?: string; stepCode?: string; pool?: string };
+  searchParams: { episodeId?: string; appointmentId?: string; workPhaseId?: string; stepCode?: string; pool?: string };
 };
 
 export default function PatientPlannerPage({ params: { id }, searchParams }: Props) {
   const router = useRouter();
-  const [role, setRole] = useState<AuthUser['role']>();
+  const [user, setUser] = useState<AuthUser>();
   useEffect(() => {
     let cancelled = false;
     getCurrentUser().then(user => {
       if (cancelled) return;
       if (!user) router.replace('/login');
       else if (!['admin', 'fogpótlástanász', 'beutalo_orvos'].includes(user.role)) router.replace('/');
-      else setRole(user.role);
+      else setUser(user);
     });
     return () => { cancelled = true; };
   }, [router]);
 
-  const patientRequest = useRemoteData<{ patient: Patient }>(role ? `/api/patients/${encodeURIComponent(id)}` : null);
-  const episodeRequest = useRemoteData<{ episodes: PatientEpisode[] }>(role ? `/api/patients/${encodeURIComponent(id)}/episodes` : null);
+  const patientRequest = useRemoteData<{ patient: Patient }>(user ? `/api/patients/${encodeURIComponent(id)}` : null);
+  const episodeRequest = useRemoteData<{ episodes: PatientEpisode[] }>(user ? `/api/patients/${encodeURIComponent(id)}/episodes` : null);
+  const { appointmentId } = searchParams;
+  const appointment = useRemoteData<{ appointments: { id: string; patientId: string; episodeId?: string | null }[] }>(
+    user && appointmentId ? '/api/appointments?' + new URLSearchParams({ patientId: id, appointmentId }) : null
+  );
+  const visit = appointment.data?.appointments?.find(row => row.id === appointmentId && row.patientId === id &&
+    row.episodeId && (!searchParams.episodeId || searchParams.episodeId === row.episodeId));
   const patient = patientRequest.data?.patient;
   const episodes = episodeRequest.data?.episodes;
-  const pending = patientRequest.status === 'loading' || episodeRequest.status === 'loading';
-  const open = Array.isArray(episodes) ? episodes.filter(ep => ep.status === 'open' && ep.patientId === id) : [];
-  // A stale link must never lead to a booking for a different treatment.
-  const episode = searchParams.episodeId ? open.find(ep => ep.id === searchParams.episodeId)
+  const pending = patientRequest.status === 'loading' || episodeRequest.status === 'loading' || (appointmentId && appointment.status === 'loading');
+  const own = Array.isArray(episodes) ? episodes.filter(ep => ep.patientId === id) : [];
+  const open = own.filter(ep => ep.status === 'open');
+  // Keep stale links distinct from a request for the only open treatment.
+  const selected = appointmentId ? own.find(ep => ep.id === visit?.episodeId)
+    : searchParams.episodeId ? own.find(ep => ep.id === searchParams.episodeId)
     : open.length === 1 ? open[0] : undefined;
-  const workspace = treatmentWorkspaceHref(id, episode?.id);
-  const noTreatment = !episode && !open.length;
+  const context = new URLSearchParams();
+  if (selected) context.set('episodeId', selected.id);
+  if (selected && appointmentId) context.set('appointmentId', appointmentId);
+  const chart = '/patients/' + encodeURIComponent(id) + '/view' + (context.size ? '?' + context : '');
 
-  return <PlannerFrame actions={<>
-    <div className="ml-auto flex min-w-0 items-center gap-2">
-      {episode && open.length > 1 && <select aria-label="Aktív kezelés" value={episode.id}
-        className="vp-episode-select" onChange={event => router.push(treatmentPlannerHref(id, event.target.value))}>
-        {open.map(ep => <option key={ep.id} value={ep.id}>{ep.caseTitle || ep.chiefComplaint} · {new Date(ep.openedAt).toLocaleDateString('hu-HU')}</option>)}
-      </select>}
-      <Link href="/treatment-plans" className="vp-icon" title="Kezelési tervek" aria-label="Kezelési tervek"><Users /></Link>
-      <Link href={episodeOverviewHref(id, episode?.id)} className="vp-secondary" aria-label="Vissza a betegkartonra">
-        <ArrowLeft size={16} /><span className="hidden sm:inline">Betegkarton</span>
-      </Link>
-      <ThemeToggle variant="icon" />
-    </div>
-  </>}>
+  if (!user) return null;
+  return <AppShell authenticatedUser={user} title="Treatment Flow" backTo={chart} maxWidth="full"
+    actions={<Link href="/treatment-plans" className="btn-secondary inline-flex items-center gap-2" aria-label="Kezelési tervek">
+      <Users size={16} /><span className="hidden sm:inline">Kezelési tervek</span>
+    </Link>}>
     {pending ? <p role="status" className="py-12 text-center text-sm">Kezelési terv betöltése…</p>
-      : !patient || patient.id !== id || !Array.isArray(episodes) ? <div className="vp-empty" role="alert">
+      : !patient || patient.id !== id || !Array.isArray(episodes) || appointment.status === 'error' ? <div className="card space-y-3" role="alert">
         <p>A beteg vagy a kezelés adatai nem tölthetők be.</p>
-        <button type="button" className="vp-secondary" onClick={() => { patientRequest.retry(); episodeRequest.retry(); }}>Újrapróbálás</button>
+        <button type="button" className="btn-secondary" onClick={() => { patientRequest.retry(); episodeRequest.retry(); appointment.retry(); }}>Újrapróbálás</button>
       </div>
-      : !episode || patient.halalDatum ? <div className="vp-empty">
-        <h2 className="text-xl font-semibold">{patient.nev}</h2>
+      : <>
+        <PatientHeaderBar patient={patient} episodeId={selected?.id} currentStage={null} canSeeNextStep={false} />
+        <PatientTabsNav patientId={id} episodeId={selected?.id} appointmentId={selected && appointmentId} activeTab="planner" />
+        <ChartPlan key={JSON.stringify([id, searchParams, selected?.id])} patientId={id}
+          patient={patient} episodes={own} selected={selected} searchParams={searchParams} />
+      </>}
+  </AppShell>;
+}
+
+function ChartPlan({ patientId: id, patient, episodes, selected, searchParams }: {
+  patientId: string; patient: Patient; episodes: PatientEpisode[]; selected?: PatientEpisode;
+  searchParams: Props['searchParams'];
+}) {
+  const router = useRouter();
+  const episode = selected?.status === 'open' && !patient.halalDatum ? selected : undefined;
+  const open = episodes.filter(ep => ep.status === 'open');
+  const workspace = episodeOverviewHref(id, selected?.id);
+  const [history, setHistory] = useState(false);
+  return <>
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      {episode && open.length > 1 ?
+        <select aria-label="Aktív kezelés" value={episode.id} className="input-field max-w-full sm:max-w-sm"
+          onChange={event => router.push(treatmentPlannerHref(id, event.target.value))}>
+          {open.map(ep => <option key={ep.id} value={ep.id}>{ep.caseTitle || ep.chiefComplaint} · {new Date(ep.openedAt).toLocaleDateString('hu-HU')}</option>)}
+        </select> : <h2 className="font-semibold">{selected?.caseTitle || selected?.chiefComplaint || 'Kezelési terv'}</h2>}
+      <button type="button" className="tf-btn" onClick={() => setHistory(!history)} aria-expanded={history} aria-controls="chart-appointments">
+        <CalendarDays />{history ? 'Vissza a tervhez' : 'Összes időpont és előzmény'}
+      </button>
+    </div>
+    <div id="chart-appointments" hidden={!history}>
+      {history && <FlowAppointments patientId={id} episodes={episodes} episodeId={selected?.id ?? null} canPlan={false} />}
+    </div>
+    <div hidden={history}>
+      {!episode ? <div className="card space-y-3">
         {patient.halalDatum ? <p>Az ellátás lezárult.</p> : <>
-          {searchParams.episodeId && <p role="alert">A hivatkozott kezelés nem elérhető vagy már nem aktív.</p>}
-          {noTreatment ? <Link className="vp-primary" href={episodeOverviewHref(id)}>Kezelések megnyitása</Link>
-            : <><p>Melyik kezelést szeretnéd megtervezni?</p>
-              {open.map(ep => <Link className="vp-secondary" href={treatmentPlannerHref(id, ep.id)} key={ep.id}>
+          {searchParams.appointmentId && !selected ? <p role="alert">Az időpont nem található ennél a betegnél vagy másik kezeléshez tartozik.</p>
+            : searchParams.episodeId && <p role="alert">A hivatkozott kezelés nem elérhető vagy már nem aktív.</p>}
+          {!open.length ? <Link className="btn-primary" href={workspace}>Kezelések megnyitása</Link>
+            : <><p>Melyik kezelést szeretnéd megnyitni?</p>
+              {open.map(ep => <Link className="btn-secondary flex w-fit items-center gap-2" href={treatmentPlannerHref(id, ep.id)} key={ep.id}>
                 {ep.caseTitle || ep.chiefComplaint} · {new Date(ep.openedAt).toLocaleDateString('hu-HU')}<ChevronRight size={16} />
               </Link>)}</>}
         </>}
-      </div> : <PatientEpisodePlan
-        key={JSON.stringify([episode.id, searchParams.workPhaseId, searchParams.stepCode, searchParams.pool])}
-        focused
-        episode={episode}
-        patientId={id}
-        patient={patient}
+      </div> : <PatientEpisodePlan patientId={id} episode={episode} patient={patient}
+        appointmentId={searchParams.appointmentId}
         workPhaseId={searchParams.workPhaseId}
         requestedStep={searchParams.stepCode && !searchParams.workPhaseId
           ? { code: searchParams.stepCode, pool: searchParams.pool }
           : undefined}
-        canEditSettings={role === 'admin' || role === 'fogpótlástanász'}
-        onSettingsChanged={episodeRequest.retry}
-        onManageAppointments={appointmentId => router.push(
-          workspace + (appointmentId ? '&statusAppointmentId=' + encodeURIComponent(appointmentId) : '') + '#gyors-foglalas'
-        )}
       />}
-  </PlannerFrame>;
+    </div>
+  </>;
 }

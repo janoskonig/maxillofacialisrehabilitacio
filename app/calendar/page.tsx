@@ -5,14 +5,18 @@ import { useRouter } from 'next/navigation';
 import { getCurrentUser, type AuthUser } from '@/lib/auth';
 import { CalendarView } from '@/components/CalendarView';
 import { AppShell } from '@/components/layout/AppShell';
-import { Download, X, Calendar, ArrowRight, Plus } from 'lucide-react';
-import { useToast } from '@/contexts/ToastContext';
-import { useModalA11y } from '@/hooks/useModalA11y';
-import { visitLabel, appointmentChartHref, visitTime } from '@/lib/appointment-navigation';
+import { ArrowRight, CalendarClock, CalendarDays, Download, ListTree, MapPin, Stethoscope, X } from 'lucide-react';
+import { FlowNav } from '@/components/treatment-flow/FlowNav';
 import { PreviousAppointmentTime } from '@/components/appointments/PreviousAppointmentTime';
-import { calendarStatus, type CalendarAppointment as Appointment } from '@/lib/calendar-view';
-import { canDownloadCalendar } from '@/lib/appointment-actions';
+import { appointmentChartHref, visitLabel, visitTime } from '@/lib/appointment-navigation';
+import { appointmentDateLabel } from '@/lib/appointment-date-label';
+import { treatmentPlannerHref } from '@/lib/treatment-workspace';
+import { useToast } from '@/contexts/ToastContext';
 import Link from 'next/link';
+import { useModalA11y } from '@/hooks/useModalA11y';
+import { canDownloadCalendar } from '@/lib/appointment-actions';
+
+import { calendarStatus, type CalendarAppointment as Appointment } from '@/lib/calendar-view';
 
 export default function CalendarPage() {
   const router = useRouter();
@@ -73,37 +77,49 @@ export default function CalendarPage() {
   if (loading || !authorized) return <p role="status" className="p-6">Naptár betöltése…</p>;
   const visit = selectedAppointment;
   const time = visit && visitTime(visit);
-  const canBook = currentUser && currentUser.role !== 'technikus';
+  const canManageSlots = currentUser?.role === 'admin' || currentUser?.role === 'fogpótlástanász';
+  const canPlan = !currentUser?.restrictedView && (canManageSlots || currentUser?.role === 'beutalo_orvos');
+  const patient = visit?.patientId;
+  const close = () => select(null);
+
   return (
-    <AppShell authenticatedUser={currentUser ?? undefined} title="Naptár" maxWidth="xl" actions={<>
-      {(currentUser?.role === 'admin' || currentUser?.role === 'fogpótlástanász') && <Link href="/time-slots" className="btn-secondary px-3 inline-flex gap-2 items-center"><Calendar size={16}/>Szabad sávok</Link>}
-      {canBook && <button className="btn-primary px-3 inline-flex items-center gap-2" onClick={() => window.dispatchEvent(new Event('maxrehab:book'))}><Plus size={16}/>Új időpont</button>}
-    </>}>
-      <CalendarView onAppointmentClick={select}/>
-      {visit && time && (
-        <div className="fixed inset-0 z-[80] flex justify-end items-end sm:items-stretch bg-slate-950/40" onClick={e => { if (e.target === e.currentTarget) select(null); }}>
-          <div role="dialog" aria-modal="true" aria-labelledby="selected-appointment-title" ref={dialog} tabIndex={-1}
-            className="w-full sm:max-w-md max-h-[92dvh] sm:max-h-[100dvh] bg-white dark:bg-slate-900 rounded-t-2xl sm:rounded-none p-5 sm:p-7 pb-[max(1.5rem,env(safe-area-inset-bottom))] overflow-auto shadow-xl [overflow-wrap:anywhere]">
-            <div className="flex items-center justify-between mb-5">
-              <h2 id="selected-appointment-title" className="font-semibold">Időpont részletei</h2>
-              <button aria-label="Bezárás" className="mobile-touch-target grid place-items-center" onClick={() => select(null)}><X size={20}/></button>
+    <AppShell authenticatedUser={currentUser ?? undefined} title="Naptár" backTo="/" maxWidth="full">
+      <FlowNav active="calendar" canManageSlots={canManageSlots} canPlan={canPlan} />
+      <CalendarView onAppointmentClick={select} canManageSlots={canManageSlots} canPlan={canPlan} />
+      {visit && (
+        <div className="cf-workspace cf-overlay" onClick={close}>
+          <div ref={dialog} tabIndex={-1} role="dialog" aria-labelledby="calendar-detail-heading"
+            aria-modal="true" className="cf-module cf-detail" onClick={event => event.stopPropagation()}>
+            <div className="cf-head">
+              <span className="cf-symbol"><CalendarClock /></span>
+              <div className="min-w-0 flex-1">
+                <h2 id="calendar-detail-heading">{visit.patientName || 'Név nélküli beteg'}</h2>
+                {visit.patientTaj && <p>TAJ ••• ••• {visit.patientTaj.slice(-3)}</p>}
+              </div>
+              <button type="button" className="cf-control" aria-label="Bezárás" onClick={close}><X size={18} /></button>
             </div>
-            <h3 className="text-xl font-bold">{visit.patientName || 'Név nélküli beteg'}</h3>
-            {visit.patientTaj && <p className="text-sm mt-1">TAJ ••• ••• {visit.patientTaj.slice(-3)}</p>}
-            <section className="p-4 my-5 bg-[#e7f6f1] text-[#00574e] dark:bg-teal-950 dark:text-teal-100 rounded-xl">
-              {visit.timePrecision !== 'day' && (
-                <PreviousAppointmentTime previousStartTime={visit.previousStartTime} startTime={visit.startTime} />
+            <div className="cf-details">
+              <span className="cf-badge">{calendarStatus(visit).label}</span>
+              <strong>{visitLabel(visit)}</strong>
+              {visit.timePrecision !== 'day' && <PreviousAppointmentTime previousStartTime={visit.previousStartTime} startTime={visit.startTime} />}
+              <p><CalendarDays />{appointmentDateLabel(visit)}{time?.until && ' – ' + time.until + ' · ' + visit.durationMinutes + ' perc'}</p>
+              <p><Stethoscope />{visit.dentistName || visit.dentistEmail}</p>
+              {(visit.cim || visit.teremszam) && <p><MapPin />
+                {[visit.cim, visit.teremszam && visit.teremszam + '. terem'].filter(Boolean).join(' · ')}
+              </p>}
+            </div>
+            <div className="cf-detail-actions">
+              {patient && <Link className="cf-control cf-primary" href={appointmentChartHref({ ...visit, patientId: patient })}>
+                <ArrowRight />Betegkarton megnyitása
+              </Link>}
+              {patient && canPlan && !visit.patientDeceased && (
+                <Link className="cf-control" href={treatmentPlannerHref(patient, visit.episodeId, visit.workPhaseId)}>
+                  <ListTree />Kezelési terv
+                </Link>
               )}
-              <p>{visit.occurredOn || new Date(visit.startTime).toLocaleDateString('hu-HU',{timeZone:'Europe/Budapest', dateStyle:'long'})}</p>
-              <p className="font-bold text-lg">{visit.timePrecision === 'day' ? 'Pontos idő nem ismert' : time.from + (time.until ? ' – ' + time.until + ' · ' + visit.durationMinutes + ' perc' : '')}</p>
-              <p className="text-sm">{calendarStatus(visit).label}</p>
-            </section>
-            <p className="font-semibold">{visitLabel(visit)}</p>
-            <p className="text-sm my-2">{[visit.dentistName || visit.dentistEmail, visit.cim, visit.teremszam && visit.teremszam + '. terem'].filter(Boolean).join(' · ')}</p>
-            <div className="grid gap-3 mt-6">
-              {visit.patientId && <Link href={appointmentChartHref({ ...visit, patientId:visit.patientId })} className="btn-primary flex items-center justify-center gap-2"><ArrowRight size={17}/>Betegkarton megnyitása</Link>}
-              {canBook && !visit.patientDeceased && visit.patientId && <Link href={`/patients/${visit.patientId}/stages?statusAppointmentId=${encodeURIComponent(visit.id)}${visit.episodeId ? '&episodeId=' + encodeURIComponent(visit.episodeId) : ''}#gyors-foglalas`} className="btn-secondary text-center">Időpont kezelése</Link>}
-              {canDownloadCalendar(visit) && <button onClick={() => handleDownloadCalendar(visit.id)} className="btn-secondary flex items-center gap-2 justify-center"><Download size={17}/>Naptárfájl letöltése</button>}
+              {canDownloadCalendar(visit) && <button type="button" className="cf-control" onClick={() => handleDownloadCalendar(visit.id)}>
+                <Download />Naptár letöltése
+              </button>}
             </div>
           </div>
         </div>

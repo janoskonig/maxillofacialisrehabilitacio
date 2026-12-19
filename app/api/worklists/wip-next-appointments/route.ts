@@ -783,7 +783,9 @@ export const GET = authedHandler(async (req, { auth }) => {
   const forecastEpisodeIds = items.filter((i) => i.status !== 'blocked').map((i) => i.episodeId);
   const forecastMap: Record<string, { p50: string | null; p80: string | null; rem50: number; rem80: number }> = {};
 
-  if (forecastEpisodeIds.length > 0) {
+  // Treatment Flow calculates estimates locally. A cache miss here must not trigger writes.
+  const readOnly = searchParams.get('readOnly') === '1' || searchParams.get('simulation') === '1';
+  if (!readOnly && forecastEpisodeIds.length > 0) {
     const cacheRows = await pool.query(
       `SELECT episode_id, completion_end_p50, completion_end_p80, remaining_visits_p50, remaining_visits_p80, status, inputs_hash
        FROM episode_forecast_cache WHERE episode_id = ANY($1)`,
