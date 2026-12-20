@@ -595,3 +595,23 @@ html.portal-scale-extra {
   .chat-reply { opacity: 0; }
   [data-message-id]:hover .chat-reply, .chat-reply:focus-visible { opacity: 1; }
 }
+
+/* Only on the separate V2 pilot branch. */
+@media screen {
+  body::after {
+    content: "V2 STAGING  ·  CSAK OLVASÁS";
+    position: fixed;
+    bottom: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #713508;
+    color: #fff7ed;
+    border-radius: 6px 6px 0 0;
+    padding: 3px 12px;
+    font: bold 11px/1.5 system-ui, sans-serif;
+    letter-spacing: .06em;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 2147483647;
+  }
+}
