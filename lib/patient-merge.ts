@@ -121,19 +121,31 @@ async function assertNoDependents(db: PoolClient, ids: string[]) {
       UNION ALL SELECT ('public.' || name)::regclass, 'patient_id' FROM unnest($1::text[]) name
     ), incoming AS (
       SELECT c.conrelid AS rel, c.conkey[1] AS col,
-        cardinality(c.conkey)=1 AND parent.attname=p.key AS supported
+        cardinality(c.conkey)=1 AND parent.attname=p.key AS supported,
+        c.confrelid='public.patients'::regclass AS patient_fk
       FROM pg_constraint c
       JOIN protected_tables p ON c.confrelid=p.rel
       JOIN pg_attribute parent ON parent.attrelid=p.rel AND parent.attnum=c.confkey[1]
       WHERE c.contype='f'
     ), refs AS (
       SELECT * FROM incoming
-      UNION SELECT a.attrelid,a.attnum,true FROM pg_attribute a
+      UNION SELECT a.attrelid,a.attnum,true,false FROM pg_attribute a
         JOIN pg_class t ON a.attrelid=t.oid
         WHERE t.relnamespace='public'::regnamespace AND t.relkind IN ('r','p')
           AND a.attname IN ('patient_id','assignee_patient_id','entity_id') AND NOT a.attisdropped
     )
-    SELECT DISTINCT CASE WHEN r.supported AND a.atttypid='uuid'::regtype
+    SELECT DISTINCT CASE
+      -- Only the V2 mirror of this exact FK belongs to the source registration.
+      -- NULL and false flags remain protected. The deletion guard checks for
+      -- independent normalized history under the registration lock.
+      WHEN r.supported AND r.patient_fk AND a.atttypid='uuid'::regtype
+        AND n.nspname='registry' AND t.relname='patients' AND a.attname='source_uuid'
+        AND current_database() ~ '^maxrehab_v2(_[a-z0-9]+_test)?$'
+        AND pg_catalog.to_regnamespace('v2_sync') IS NOT NULL
+        AND EXISTS (SELECT FROM pg_attribute flag WHERE flag.attrelid=r.rel
+          AND flag.attname='app_managed' AND flag.atttypid='boolean'::regtype AND NOT flag.attisdropped)
+      THEN 'SELECT 1 FROM registry.patients WHERE source_uuid=ANY($1::uuid[]) AND app_managed IS NOT TRUE'
+      WHEN r.supported AND a.atttypid='uuid'::regtype
       THEN format('SELECT 1 FROM %I.%I WHERE %I=ANY($1::uuid[])',n.nspname,t.relname,a.attname)
       WHEN r.supported AND a.atttypid IN ('text'::regtype, 'varchar'::regtype)
       THEN format('SELECT 1 FROM %I.%I WHERE lower(%I)=ANY($1::uuid[]::text[])',n.nspname,t.relname,a.attname)
@@ -202,7 +214,11 @@ export async function mergeRegistrations(db: PoolClient, input: MergeRequest, ac
     WHERE active_id=ANY($1::uuid[])`, [ids]);
   const retired = await db.query(`DELETE FROM patients p USING patient_merge_archive a
     WHERE p.id=a.original_id AND p.id=ANY($1::uuid[]) AND a.primary_patient_id=$2
-      AND a.original_registration=to_jsonb(p)`, [ids, primaryId]);
+      AND a.original_registration=to_jsonb(p)`, [ids, primaryId]).catch((error: unknown) => {
+    // Let the caller roll back the archive and the entire merge batch.
+    if ((error as { code?: string })?.code === '23503') throw new MergeConflict(review);
+    throw error;
+  });
   if (retired.rowCount !== ids.length) throw new MergeConflict(review);
 
   // Only names from transferFields reach the SET list. Copy in one update to

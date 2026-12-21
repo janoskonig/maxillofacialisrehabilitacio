@@ -6,6 +6,27 @@ export async function ensureAdminNotificationQueueSchema(): Promise<void> {
   if (!queueSchemaReady) {
     queueSchemaReady = (async () => {
       const pool = getDbPool();
+      // V2 installs its public queue and singleton in the owner migration.
+      // Test schemas with their own search path retain the isolated setup below.
+      const { rows } = await pool.query<{ managed: boolean }>(`
+        SELECT current_database() ~ '^maxrehab_v2(_[a-z0-9]+_test)?$'
+          AND current_schema() = 'public' AS managed
+      `);
+      if (rows[0]?.managed) {
+        const ready = await pool.query(`
+          SELECT s.last_sent_at, s.last_owner_sent_at
+            FROM public.admin_notification_batch_state s
+           WHERE s.id = 1
+             AND EXISTS (
+               SELECT 1 FROM pg_catalog.pg_index
+                WHERE indexrelid='public.idx_admin_notif_pending_key'::regclass
+                  AND indrelid='public.admin_notification_queue'::regclass
+                  AND indisunique AND indisvalid AND indisready
+             )
+        `);
+        if (ready.rowCount !== 1) throw new Error('V2 notification migration incomplete');
+        return;
+      }
       await pool.query(`
         CREATE TABLE IF NOT EXISTS admin_notification_queue (
           id SERIAL PRIMARY KEY,
